@@ -92,7 +92,12 @@ public class JointEditor : ModuleRules
 			"GameplayTags",
 			"GameplayTasks",
 			"GameplayAbilities",
-			
+
+			//Text scripting
+			"Json",
+			"DirectoryWatcher",
+			"EditorSubsystem",
+
 			//Test
 			"SessionServices",
 			"MessageLog", 

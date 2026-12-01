@@ -38,6 +38,7 @@
 #include "Asset/Thumbnail/JointManagerThumbnailRenderer.h"
 #include "Sequencer/JointMovieTrackEditor.h"
 #include "UObject/CoreRedirects.h"
+#include "Editor/Text/JointTextSync.h"
 
 #define LOCTEXT_NAMESPACE "JointEditorModule"
 
@@ -59,11 +60,14 @@ void FJointEditorModule::StartupModule()
 
 	RegisterModuleCommand();
 
+	JointTextSourceTagHandle = FJointTextSync::RegisterAssetRegistryTags();
+
 	FJointEditorStyle::ResetToDefault();
 
 	RegisterAssetTools();
 	RegisterMenuExtensions();
 	RegisterSequencerTrack();
+	CacheClassLayoutNames();
 	UnregisterClassLayout(); // Remove Default Layout;
 	RegisterClassLayout();
 	
@@ -109,6 +113,8 @@ void FJointEditorModule::StartupModule()
 
 void FJointEditorModule::ShutdownModule()
 {
+	FJointTextSync::UnregisterAssetRegistryTags(JointTextSourceTagHandle);
+
 	FlushClassCaches();
 
 	UnregisterAssetTools();
@@ -160,9 +166,11 @@ void FJointEditorModule::RegisterSequencerTrack()
 
 void FJointEditorModule::UnregisterSequencerTrack()
 {
-	ISequencerModule& SequencerModule = FModuleManager::Get().GetModuleChecked<ISequencerModule>( "Sequencer" );
-
-	SequencerModule.UnRegisterTrackEditor( JointNativeMovieTrackCreateEditorHandle );
+	if (ISequencerModule* SequencerModule = FModuleManager::GetModulePtr<ISequencerModule>("Sequencer"))
+	{
+		SequencerModule->UnRegisterTrackEditor(JointNativeMovieTrackCreateEditorHandle);
+	}
+	JointNativeMovieTrackCreateEditorHandle.Reset();
 }
 
 void FJointEditorModule::RegisterAssetTypeAction(IAssetTools& AssetTools, TSharedRef<IAssetTypeActions> Action)
@@ -332,56 +340,57 @@ void FJointEditorModule::UnregisterAssetTools()
 
 void FJointEditorModule::RegisterClassLayout()
 {
+	CacheClassLayoutNames();
 	FPropertyEditorModule& PropertyModule = FModuleManager::LoadModuleChecked<FPropertyEditorModule>("PropertyEditor");
 
 	//Class Detail Customization
 
-	PropertyModule.RegisterCustomClassLayout(FName(*UJointNodeBase::StaticClass()->GetName())
+	PropertyModule.RegisterCustomClassLayout(JointNodeBaseLayoutName
 	                                         , FOnGetDetailCustomizationInstance::CreateStatic(
 		                                         &FJointNodeInstanceCustomizationBase::MakeInstance));
 
-	PropertyModule.RegisterCustomClassLayout(FName(*UJointEdGraphNode::StaticClass()->GetName())
+	PropertyModule.RegisterCustomClassLayout(JointEdGraphNodeLayoutName
 	                                         , FOnGetDetailCustomizationInstance::CreateStatic(
 		                                         &FJointEdGraphNodesCustomizationBase::MakeInstance));
 
-	PropertyModule.RegisterCustomClassLayout(FName(*UJointEdGraph::StaticClass()->GetName())
+	PropertyModule.RegisterCustomClassLayout(JointEdGraphLayoutName
 	                                         , FOnGetDetailCustomizationInstance::CreateStatic(
 		                                         &FJointEdGraphCustomization::MakeInstance));
 
-	PropertyModule.RegisterCustomClassLayout(FName(*UJointManager::StaticClass()->GetName())
+	PropertyModule.RegisterCustomClassLayout(JointManagerLayoutName
 	                                         , FOnGetDetailCustomizationInstance::CreateStatic(
 		                                         &FJointManagerCustomization::MakeInstance));
 
 
-	PropertyModule.RegisterCustomClassLayout(FName(*UJointBuildPreset::StaticClass()->GetName())
+	PropertyModule.RegisterCustomClassLayout(JointBuildPresetLayoutName
 	                                         , FOnGetDetailCustomizationInstance::CreateStatic(
 		                                         &FJointBuildPresetCustomization::MakeInstance));
 	
-	PropertyModule.RegisterCustomClassLayout(FName(*UJointNodePreset::StaticClass()->GetName())
+	PropertyModule.RegisterCustomClassLayout(JointNodePresetLayoutName
 	                                         , FOnGetDetailCustomizationInstance::CreateStatic(
 		                                         &FJointNodePresetCustomization::MakeInstance));
 	
 
-	PropertyModule.RegisterCustomPropertyTypeLayout(FName(*FJointNodePointer::StaticStruct()->GetName()),
+	PropertyModule.RegisterCustomPropertyTypeLayout(JointNodePointerLayoutName,
 	                                                FOnGetPropertyTypeCustomizationInstance::CreateStatic(
 		                                                &FJointNodePointerStructCustomization::MakeInstance));
 	
-	PropertyModule.RegisterCustomPropertyTypeLayout(FName(*FJointScriptLinkerFileEntry::StaticStruct()->GetName()),
+	PropertyModule.RegisterCustomPropertyTypeLayout(JointScriptLinkerFileEntryLayoutName,
 	                                                FOnGetPropertyTypeCustomizationInstance::CreateStatic(
 		                                                &FJointScriptLinkerFileEntryCustomization::MakeInstance));
 	
 	
-	PropertyModule.RegisterCustomPropertyTypeLayout(FName(*FJointScriptLinkerDataElement::StaticStruct()->GetName()),
+	PropertyModule.RegisterCustomPropertyTypeLayout(JointScriptLinkerDataElementLayoutName,
 	                                                FOnGetPropertyTypeCustomizationInstance::CreateStatic(
 		                                                &FJointScriptLinkerDataElementCustomization::MakeInstance));
 		                                                
 	
-	PropertyModule.RegisterCustomPropertyTypeLayout(FName(*FJointScriptLinkerMapping::StaticStruct()->GetName()),
+	PropertyModule.RegisterCustomPropertyTypeLayout(JointScriptLinkerMappingLayoutName,
 	                                                FOnGetPropertyTypeCustomizationInstance::CreateStatic(
 		                                                &FJointScriptLinkerMappingCustomization::MakeInstance));
 	
 	
-	PropertyModule.RegisterCustomPropertyTypeLayout(FName(*FJointScriptLinkerData::StaticStruct()->GetName()),
+	PropertyModule.RegisterCustomPropertyTypeLayout(JointScriptLinkerDataLayoutName,
 	                                                FOnGetPropertyTypeCustomizationInstance::CreateStatic(
 		                                                &FJointScriptLinkerDataCustomization::MakeInstance));
 	
@@ -389,30 +398,65 @@ void FJointEditorModule::RegisterClassLayout()
 		                                                
 }
 
+void FJointEditorModule::CacheClassLayoutNames()
+{
+	if (bClassLayoutNamesCached)
+	{
+		return;
+	}
+
+	// Never resolve these reflection objects again from ShutdownModule. Depending on
+	// engine shutdown/module reload order, their UObject storage may already be gone.
+	JointNodeBaseLayoutName = UJointNodeBase::StaticClass()->GetFName();
+	JointEdGraphNodeLayoutName = UJointEdGraphNode::StaticClass()->GetFName();
+	JointEdGraphLayoutName = UJointEdGraph::StaticClass()->GetFName();
+	JointManagerLayoutName = UJointManager::StaticClass()->GetFName();
+	JointBuildPresetLayoutName = UJointBuildPreset::StaticClass()->GetFName();
+	JointNodePresetLayoutName = UJointNodePreset::StaticClass()->GetFName();
+	JointNodePointerLayoutName = FJointNodePointer::StaticStruct()->GetFName();
+	JointScriptLinkerFileEntryLayoutName = FJointScriptLinkerFileEntry::StaticStruct()->GetFName();
+	JointScriptLinkerDataElementLayoutName = FJointScriptLinkerDataElement::StaticStruct()->GetFName();
+	JointScriptLinkerMappingLayoutName = FJointScriptLinkerMapping::StaticStruct()->GetFName();
+	JointScriptLinkerDataLayoutName = FJointScriptLinkerData::StaticStruct()->GetFName();
+	bClassLayoutNamesCached = true;
+}
+
 void FJointEditorModule::UnregisterClassLayout()
 {
-	FPropertyEditorModule& PropertyModule = FModuleManager::LoadModuleChecked<FPropertyEditorModule>("PropertyEditor");
+	if (!bClassLayoutNamesCached)
+	{
+		return;
+	}
+
+	// Loading an editor module while modules are already shutting down is unsafe.
+	FPropertyEditorModule* PropertyModule = FModuleManager::GetModulePtr<FPropertyEditorModule>("PropertyEditor");
+	if (!PropertyModule)
+	{
+		return;
+	}
 
 	//Class Detail Customization
-	PropertyModule.UnregisterCustomClassLayout(FName(*UJointNodeBase::StaticClass()->GetName()));
+	PropertyModule->UnregisterCustomClassLayout(JointNodeBaseLayoutName);
 
-	PropertyModule.UnregisterCustomClassLayout(FName(*UJointEdGraphNode::StaticClass()->GetName()));
+	PropertyModule->UnregisterCustomClassLayout(JointEdGraphNodeLayoutName);
 
-	PropertyModule.UnregisterCustomClassLayout(FName(*UJointEdGraph::StaticClass()->GetName()));
+	PropertyModule->UnregisterCustomClassLayout(JointEdGraphLayoutName);
 
-	PropertyModule.UnregisterCustomClassLayout(FName(*UJointManager::StaticClass()->GetName()));
+	PropertyModule->UnregisterCustomClassLayout(JointManagerLayoutName);
 
-	PropertyModule.UnregisterCustomClassLayout(FName(*UJointBuildPreset::StaticClass()->GetName()));
+	PropertyModule->UnregisterCustomClassLayout(JointBuildPresetLayoutName);
 
-	PropertyModule.UnregisterCustomPropertyTypeLayout(FName(*FJointNodePointer::StaticStruct()->GetName()));
+	PropertyModule->UnregisterCustomClassLayout(JointNodePresetLayoutName);
+
+	PropertyModule->UnregisterCustomPropertyTypeLayout(JointNodePointerLayoutName);
 	
-	PropertyModule.UnregisterCustomPropertyTypeLayout(FName(*FJointScriptLinkerFileEntry::StaticStruct()->GetName()));
+	PropertyModule->UnregisterCustomPropertyTypeLayout(JointScriptLinkerFileEntryLayoutName);
 	
-	PropertyModule.UnregisterCustomPropertyTypeLayout(FName(*FJointScriptLinkerDataElement::StaticStruct()->GetName()));
+	PropertyModule->UnregisterCustomPropertyTypeLayout(JointScriptLinkerDataElementLayoutName);
 	
-	PropertyModule.UnregisterCustomPropertyTypeLayout(FName(*FJointScriptLinkerMapping::StaticStruct()->GetName()));
+	PropertyModule->UnregisterCustomPropertyTypeLayout(JointScriptLinkerMappingLayoutName);
 	
-	PropertyModule.UnregisterCustomPropertyTypeLayout(FName(*FJointScriptLinkerData::StaticStruct()->GetName()));
+	PropertyModule->UnregisterCustomPropertyTypeLayout(JointScriptLinkerDataLayoutName);
 }
 
 

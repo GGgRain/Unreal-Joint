@@ -20,6 +20,7 @@
 
 #include "ToolMenu.h"
 #include "Engine/Blueprint.h"
+#include "Misc/EngineVersionComparison.h"
 
 #include "EditorWidget/SJointGraphEditorActionMenu.h"
 #include "GraphNode/SJointGraphNodeBase.h"
@@ -1067,7 +1068,12 @@ void UJointEdGraphNode::DestroyNode()
 	//Mark the instance's outer to transient package, to make sure it will be GCed
 	if (UJointNodeBase* CastedNodeInstance = GetCastedNodeInstance())
 	{
-		CastedNodeInstance->Rename(nullptr, GetTransientPackage(),REN_DontCreateRedirectors | REN_ForceNoResetLoaders);
+		CastedNodeInstance->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors |
+#if UE_VERSION_OLDER_THAN(5, 8, 0)
+			REN_ForceNoResetLoaders);
+#else
+			REN_AllowPackageLinkerMismatch);
+#endif
 	}
 
 	//Propagate the action to the children nodes as well.
@@ -2091,6 +2097,15 @@ bool UJointEdGraphNode::CanHaveBreakpoint() const
 UObject* UJointEdGraphNode::GetNodeInstance() const
 {
 	return NodeInstance;
+}
+
+void UJointEdGraphNode::SetNodeInstanceGuid(const FGuid& NewGuid)
+{
+	if (UJointNodeBase* CastedNodeInstance = GetCastedNodeInstance())
+	{
+		CastedNodeInstance->Modify();
+		CastedNodeInstance->NodeGuid = NewGuid;
+	}
 }
 
 bool UJointEdGraphNode::CheckClassDataIsKnown()

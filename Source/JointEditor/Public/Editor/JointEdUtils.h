@@ -79,15 +79,15 @@ public:
 public:
 	
 	template <typename Type>
-	static void GetAssetOfType(TArray<FAssetData>& OutAssets)
+	static void GetAssetOfType(TArray<FAssetData>& OutAssets, bool bSearchSubclasses = false)
 	{
 		FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry");
 		IAssetRegistry& AssetRegistry = AssetRegistryModule.Get();
 
 #if (UE_VERSION_OLDER_THAN(5, 1, 0))
-		AssetRegistryModule.Get().GetAssetsByClass(Type::StaticClass()->GetFName(), OutAssets);
+		AssetRegistryModule.Get().GetAssetsByClass(Type::StaticClass()->GetFName(), OutAssets, bSearchSubclasses);
 #else
-		AssetRegistryModule.Get().GetAssetsByClass(Type::StaticClass()->GetClassPathName(), OutAssets);
+		AssetRegistryModule.Get().GetAssetsByClass(Type::StaticClass()->GetClassPathName(), OutAssets, bSearchSubclasses);
 #endif
 	
 	}

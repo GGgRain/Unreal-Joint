@@ -5,8 +5,11 @@
 
 #include "JointLogChannels.h"
 #include "JointManager.h"
+#include "Framework/Application/SlateApplication.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "Node/JointNodeBase.h"
+#include "UObject/UObjectHash.h"
+#include "Misc/EngineVersionComparison.h"
 #include "Misc/MessageDialog.h"
 #include "Misc/UObjectToken.h"
 #include "Widgets/Notifications/SNotificationList.h"
@@ -361,7 +364,7 @@ void FJointNodePointer::PostSerialize(const FArchive& Ar)
 		{
 			FSoftObjectPath NodePath = Node.ToSoftObjectPath();
 
-			if (!NodePath.GetAssetPathString().StartsWith(PackageName))
+			if (IsExternalReferenceToReset(CurrentPackage, NodePath))
 			{
 				Node.Reset();
 
@@ -378,7 +381,13 @@ void FJointNodePointer::PostSerialize(const FArchive& Ar)
 				NotificationInfo.FadeOutDuration = 1.3f;
 				NotificationInfo.ExpireDuration = 10;
 				NotificationInfo.WidthOverride = FOptionalSize();
-				FSlateNotificationManager::Get().AddNotification(NotificationInfo)->SetCompletionState(SNotificationItem::CS_Fail);
+				if (IsInGameThread() && FSlateApplication::IsInitialized())
+				{
+					if (const TSharedPtr<SNotificationItem> Notification = FSlateNotificationManager::Get().AddNotification(NotificationInfo))
+					{
+						Notification->SetCompletionState(SNotificationItem::CS_Fail);
+					}
+				}
 
 				UE_LOG(LogJoint, Warning, TEXT("%s"), *MessageDetailed.ToString());
 
@@ -389,6 +398,26 @@ void FJointNodePointer::PostSerialize(const FArchive& Ar)
 	}
 }
 
+
+bool FJointNodePointer::IsExternalReferenceToReset(const UPackage* Package, const FSoftObjectPath& NodePath)
+{
+	if (!Package || NodePath.IsNull()) return false;
+
+	// Only the pointers of a Joint manager's nodes must stay in their manager (ex, a node copied into another manager).
+	// Other assets point into Joint managers on purpose: a level sequence's Joint section refers to a node of a manager.
+	bool bHasJointManager = false;
+	ForEachObjectWithOuter(Package, [&bHasJointManager](const UObject* Object)
+	{
+		bHasJointManager |= Object->IsA<UJointManager>();
+	},
+#if UE_VERSION_OLDER_THAN(5, 8, 0)
+		false);
+#else
+		EGetObjectsFlags::None);
+#endif
+
+	return bHasJointManager && FName(*NodePath.GetLongPackageName()) != Package->GetFName();
+}
 
 #endif
 

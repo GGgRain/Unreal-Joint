@@ -1,0 +1,694 @@
+//Copyright 2022~2024 DevGrain. All Rights Reserved.
+
+#include "Tests/JointScriptingTestTypes.h"
+
+#include "EdGraphNode_Comment.h"
+#include "JointEdGraph.h"
+#include "JointEdGraphNode.h"
+#include "JointEdGraphSchemaActions.h"
+#include "JointEditorFunctionLibrary.h"
+#include "JointManager.h"
+#include "JointManagerFactory.h"
+#include "Dom/JsonObject.h"
+#include "Editor/Script/JointScriptingLibrary.h"
+#include "Editor/Text/JointCatalogExporter.h"
+#include "Editor/Text/JointPropertyCodec.h"
+#include "Misc/AutomationTest.h"
+#include "Node/Derived/JN_Foundation.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+namespace JointTextApplyTests
+{
+	/**
+	 * Managers live in real (never saved) packages, so the text ids get a package namespace like the managers of the project.
+	 */
+	UJointManager* CreateManager(const FString& Name)
+	{
+		UPackage* Package = CreatePackage(*(TEXT("/Game/JointScriptingTests/") + Name));
+		UJointManager* Manager = NewObject<UJointManager>(Package, *Name, RF_Public | RF_Standalone | RF_Transactional);
+		UJointManagerFactory::CreateDefaultRootGraphForJointManager(Manager);
+		return Manager;
+	}
+
+	void DestroyManager(UJointManager* Manager)
+	{
+		if (!Manager) return;
+
+		UPackage* Package = Manager->GetPackage();
+		Manager->ClearFlags(RF_Public | RF_Standalone);
+		Manager->MarkAsGarbage();
+		Package->SetDirtyFlag(false);
+		Package->MarkAsGarbage();
+	}
+
+	FString Export(UJointManager* Manager)
+	{
+		FString Text;
+		UJointScriptingLibrary::ExportJointManagerToText(Manager, FJointTextExportOptions(), Text);
+		return Text;
+	}
+
+	TSharedPtr<FJsonObject> ParseJson(const FString& Text)
+	{
+		TSharedPtr<FJsonObject> Object;
+		FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Object);
+		return Object;
+	}
+
+	int32 CountOperations(const FString& Plan, const FString& Operation)
+	{
+		int32 Count = 0;
+		const TSharedPtr<FJsonObject> PlanObject = ParseJson(Plan);
+		if (!PlanObject.IsValid()) return 0;
+
+		for (const TSharedPtr<FJsonValue>& Value : PlanObject->GetArrayField(TEXT("operations")))
+		{
+			if (Value->AsObject()->GetStringField(TEXT("op")) == Operation) ++Count;
+		}
+
+		return Count;
+	}
+
+	int32 CountGraphNodes(const UJointManager* Manager)
+	{
+		const UJointEdGraph* Graph = Manager->GetJointGraphAs<UJointEdGraph>();
+		return Graph ? Graph->Nodes.Num() : 0;
+	}
+
+	FString DescribeMessages(const FJointScriptResult& Result)
+	{
+		FString Description = Result.Message;
+		for (const FJointScriptMessage& Message : Result.Messages) Description += TEXT("\n  ") + Message.Message;
+		return Description;
+	}
+
+	/**
+	 * Source graph: two base nodes, a fragment with every main property encoding, a link and a comment.
+	 */
+	UJointManager* CreateSourceManager(const FString& Name)
+	{
+		UJointManager* Manager = CreateManager(Name);
+		UJointEdGraph* Graph = Manager->GetJointGraphAs<UJointEdGraph>();
+
+		UJointEdGraphNode* First = UJointEditorFunctionLibrary::AddBaseNode(Manager, nullptr, UJN_Foundation::StaticClass(), FVector2D(0, 0));
+		UJointEdGraphNode* Second = UJointEditorFunctionLibrary::AddBaseNode(Manager, nullptr, UJN_Foundation::StaticClass(), FVector2D(700, 100));
+		UJointEdGraphNode* FragmentNode = UJointEditorFunctionLibrary::AddFragment(Manager, First, UJointScriptingTestFragment_Properties::StaticClass());
+		UJointEditorFunctionLibrary::AddFragment(Manager, First, UJointScriptingTestFragment::StaticClass());
+
+		UJointScriptingTestFragment_Properties* Fragment = FragmentNode->GetCastedNodeInstance<UJointScriptingTestFragment_Properties>();
+		Fragment->IntValue = 7;
+		Fragment->FloatValue = 0.2f;
+		Fragment->LocalizedText = FText::ChangeKey(FTextKey(TEXT("TestNamespace")), FTextKey(TEXT("TestKey")), FText::FromString(TEXT("Hello")));
+		Fragment->InvariantText = FText::AsCultureInvariant(TEXT("Invariant"));
+		Fragment->EnumValue = EJointScriptingTestEnum::Second;
+		Fragment->Structs.Add(FJointScriptingTestStruct{3, TEXT("Label")});
+		Fragment->Instanced = NewObject<UJointScriptingTestInstancedObject>(Fragment);
+		Fragment->Instanced->Value = 3;
+		Fragment->Pointer.Node = Second->GetCastedNodeInstance();
+
+		UJointEditorFunctionLibrary::ConnectToRootNode(First, UJointEditorFunctionLibrary::GetInputPin(First));
+		UJointEditorFunctionLibrary::ConnectPins(First, UJointEditorFunctionLibrary::GetOutputPin(First), Second, UJointEditorFunctionLibrary::GetInputPin(Second));
+
+		UEdGraphNode_Comment* Comment = FEdGraphSchemaAction_NewNode::SpawnNodeFromTemplate<UEdGraphNode_Comment>(Graph, NewObject<UEdGraphNode_Comment>(), FVector2D(-400, -300), false);
+		Comment->NodeComment = TEXT("Greeting");
+
+		return Manager;
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointTextApplyRoundTripTest, "Joint.Editor.Scripting.Apply.RoundTripToEmptyManager", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FJointTextApplyRoundTripTest::RunTest(const FString& Parameters)
+{
+	using namespace JointTextApplyTests;
+
+	UJointManager* Source = CreateSourceManager(TEXT("JM_RoundTripSource"));
+	UJointManager* Copy = CreateManager(TEXT("JM_RoundTripCopy"));
+
+	const FString SourceText = Export(Source);
+
+	FJointTextApplyOptions Options;
+	Options.bAllowAssetMismatch = true;
+
+	FString Plan;
+	const FJointScriptResult Result = UJointScriptingLibrary::ApplyTextToJointManager(Copy, SourceText, Options, Plan);
+	TestTrue(TEXT("Apply succeeds: ") + DescribeMessages(Result), Result.bSucceeded);
+
+	//The copy must export exactly the same document, except the asset it is for.
+	const FString ExpectedText = SourceText.Replace(*Source->GetPackage()->GetName(), *Copy->GetPackage()->GetName());
+	const FString CopyText = Export(Copy);
+	TestEqual(TEXT("Exported copy equals the source document"), CopyText, ExpectedText);
+
+	if (CopyText != ExpectedText)
+	{
+		AddInfo(TEXT("Source:\n") + ExpectedText);
+		AddInfo(TEXT("Copy:\n") + CopyText);
+	}
+
+	//Applying the same document again changes nothing.
+	FString SecondPlan;
+	const FJointScriptResult SecondResult = UJointScriptingLibrary::ApplyTextToJointManager(Copy, CopyText, FJointTextApplyOptions(), SecondPlan);
+	TestTrue(TEXT("Re-apply succeeds"), SecondResult.bSucceeded);
+	TestEqual(TEXT("Re-apply has no operation"), CountOperations(SecondPlan, TEXT("create")) + CountOperations(SecondPlan, TEXT("remove")) + CountOperations(SecondPlan, TEXT("update")) + CountOperations(SecondPlan, TEXT("link")) + CountOperations(SecondPlan, TEXT("unlink")), 0);
+
+	//Applying the source's own export to the source changes nothing either.
+	FString SourcePlan;
+	UJointScriptingLibrary::ApplyTextToJointManager(Source, SourceText, FJointTextApplyOptions(), SourcePlan);
+	TestEqual(TEXT("Source re-apply plan is empty"), ParseJson(SourcePlan)->GetArrayField(TEXT("operations")).Num(), 0);
+
+	DestroyManager(Source);
+	DestroyManager(Copy);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointTextApplyAuthoringTest, "Joint.Editor.Scripting.Apply.AuthoredDocument", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FJointTextApplyAuthoringTest::RunTest(const FString& Parameters)
+{
+	using namespace JointTextApplyTests;
+
+	UJointManager* Manager = CreateManager(TEXT("JM_Authored"));
+	const FString Asset = Manager->GetPackage()->GetName();
+	const FString FragmentClass = UJointScriptingTestFragment_Properties::StaticClass()->GetPathName();
+	const FString PlainFragmentClass = UJointScriptingTestFragment::StaticClass()->GetPathName();
+	const FString FoundationClass = UJN_Foundation::StaticClass()->GetPathName();
+
+	//What an agent writes: author ids, no guids, no layout, a plain string for a text.
+	const FString Authored = FString::Printf(TEXT(R"JSON({
+		"format": "joint-text", "version": 1, "asset": "%s",
+		"graphs": [{
+			"id": "root",
+			"nodes": [
+				{ "id": "manager", "kind": "manager" },
+				{ "id": "greet", "class": "%s", "fragments": [
+					{ "id": "greet.line", "class": "%s", "props": { "IntValue": 5, "LocalizedText": "Hello there", "Pointer": { "Node": { "$node": "reply" } } } },
+					{ "id": "greet.extra", "class": "%s" }
+				] },
+				{ "id": "reply", "class": "%s" }
+			],
+			"links": [
+				{ "from": "manager", "fromPin": "Start", "to": "greet", "toPin": "In" },
+				{ "from": "greet", "fromPin": "Out", "to": "reply", "toPin": "In" }
+			]
+		}]
+	})JSON"), *Asset, *FoundationClass, *FragmentClass, *PlainFragmentClass, *FoundationClass);
+
+	FString Plan;
+	const FJointScriptResult Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager, Authored, FJointTextApplyOptions(), Plan);
+
+	if (!TestTrue(TEXT("Apply succeeds: ") + DescribeMessages(Result), Result.bSucceeded)) { DestroyManager(Manager); return false; }
+
+	TestEqual(TEXT("Creates the four nodes"), CountOperations(Plan, TEXT("create")), 4);
+	TestEqual(TEXT("Creates the two links"), CountOperations(Plan, TEXT("link")), 2);
+
+	const FString Exported = Export(Manager);
+	const TSharedPtr<FJsonObject> Document = ParseJson(Exported);
+	const TArray<TSharedPtr<FJsonValue>>& Nodes = Document->GetArrayField(TEXT("graphs"))[0]->AsObject()->GetArrayField(TEXT("nodes"));
+
+	TSharedPtr<FJsonObject> Greet;
+	TSharedPtr<FJsonObject> Reply;
+	for (const TSharedPtr<FJsonValue>& Value : Nodes)
+	{
+		if (Value->AsObject()->GetStringField(TEXT("id")) == TEXT("greet")) Greet = Value->AsObject();
+		if (Value->AsObject()->GetStringField(TEXT("id")) == TEXT("reply")) Reply = Value->AsObject();
+	}
+
+	if (!TestNotNull(TEXT("Author id [greet] is kept"), Greet.Get()) || !TestNotNull(TEXT("Author id [reply] is kept"), Reply.Get())) { DestroyManager(Manager); return false; }
+
+	TestEqual(TEXT("Guid is derived from the asset and the id"), Greet->GetStringField(TEXT("guid")),
+		FJointPropertyCodec::MakeDeterministicGuid(Asset + TEXT("|greet")).ToString(EGuidFormats::DigitsWithHyphens));
+	TestTrue(TEXT("Nodes without a layout are placed"), Greet->HasField(TEXT("layout")) && Reply->HasField(TEXT("layout")));
+	TestTrue(TEXT("The linked node is placed right of its predecessor"),
+		Reply->GetObjectField(TEXT("layout"))->GetNumberField(TEXT("x")) > Greet->GetObjectField(TEXT("layout"))->GetNumberField(TEXT("x")));
+
+	const TArray<TSharedPtr<FJsonValue>>& Fragments = Greet->GetArrayField(TEXT("fragments"));
+	if (TestEqual(TEXT("Fragments"), Fragments.Num(), 2))
+	{
+		const TSharedPtr<FJsonObject> Line = Fragments[0]->AsObject();
+		TestEqual(TEXT("Fragment order is kept"), Line->GetStringField(TEXT("id")), FString(TEXT("greet.line")));
+
+		const TSharedPtr<FJsonObject> Props = Line->GetObjectField(TEXT("props"));
+		TestEqual(TEXT("Int"), Props->GetNumberField(TEXT("IntValue")), 5.0);
+		TestEqual(TEXT("Node reference"), Props->GetObjectField(TEXT("Pointer"))->GetObjectField(TEXT("Node"))->GetStringField(TEXT("$node")), FString(TEXT("reply")));
+
+		const TSharedPtr<FJsonObject> Text = Props->GetObjectField(TEXT("LocalizedText"));
+		TestEqual(TEXT("Text source"), Text->GetStringField(TEXT("$text")), FString(TEXT("Hello there")));
+		TestEqual(TEXT("New text gets the deterministic key"), Text->GetStringField(TEXT("key")),
+			FJointPropertyCodec::MakeDeterministicGuid(Asset + TEXT("|greet.line|LocalizedText")).ToString(EGuidFormats::Digits));
+	}
+
+	//Change the source only: the existing key must stay.
+	FString Edited = Exported.Replace(TEXT("\"$text\": \"Hello there\""), TEXT("\"$text\": \"Hi!\""));
+	const FString KeyBefore = Fragments[0]->AsObject()->GetObjectField(TEXT("props"))->GetObjectField(TEXT("LocalizedText"))->GetStringField(TEXT("key"));
+
+	//Remove the second fragment and reorder nothing else.
+	const TSharedPtr<FJsonObject> EditedDocument = ParseJson(Edited);
+	TArray<TSharedPtr<FJsonValue>> EditedNodes = EditedDocument->GetArrayField(TEXT("graphs"))[0]->AsObject()->GetArrayField(TEXT("nodes"));
+	for (const TSharedPtr<FJsonValue>& Value : EditedNodes)
+	{
+		if (Value->AsObject()->GetStringField(TEXT("id")) != TEXT("greet")) continue;
+		TArray<TSharedPtr<FJsonValue>> EditedFragments = Value->AsObject()->GetArrayField(TEXT("fragments"));
+		EditedFragments.RemoveAt(1);
+
+		//Drop the key too: the property's current key must be kept when only the source changes.
+		EditedFragments[0]->AsObject()->GetObjectField(TEXT("props"))->GetObjectField(TEXT("LocalizedText"))->RemoveField(TEXT("key"));
+		Value->AsObject()->SetArrayField(TEXT("fragments"), EditedFragments);
+	}
+
+	FString EditedText;
+	FJsonSerializer::Serialize(EditedDocument.ToSharedRef(), TJsonWriterFactory<>::Create(&EditedText));
+
+	FString EditPlan;
+	const FJointScriptResult EditResult = UJointScriptingLibrary::ApplyTextToJointManager(Manager, EditedText, FJointTextApplyOptions(), EditPlan);
+	TestTrue(TEXT("Edit apply succeeds: ") + DescribeMessages(EditResult), EditResult.bSucceeded);
+	TestEqual(TEXT("Removes the fragment"), CountOperations(EditPlan, TEXT("remove")), 1);
+
+	const TSharedPtr<FJsonObject> AfterEdit = ParseJson(Export(Manager));
+	for (const TSharedPtr<FJsonValue>& Value : AfterEdit->GetArrayField(TEXT("graphs"))[0]->AsObject()->GetArrayField(TEXT("nodes")))
+	{
+		if (Value->AsObject()->GetStringField(TEXT("id")) != TEXT("greet")) continue;
+
+		const TArray<TSharedPtr<FJsonValue>>& AfterFragments = Value->AsObject()->GetArrayField(TEXT("fragments"));
+		TestEqual(TEXT("One fragment left"), AfterFragments.Num(), 1);
+
+		const TSharedPtr<FJsonObject> Text = AfterFragments[0]->AsObject()->GetObjectField(TEXT("props"))->GetObjectField(TEXT("LocalizedText"));
+		TestEqual(TEXT("Changed source"), Text->GetStringField(TEXT("$text")), FString(TEXT("Hi!")));
+		TestEqual(TEXT("Key stays when only the source changes"), Text->GetStringField(TEXT("key")), KeyBefore);
+	}
+
+	DestroyManager(Manager);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointTextApplySpecialNodesTest, "Joint.Editor.Scripting.Apply.SpecialNodes", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FJointTextApplySpecialNodesTest::RunTest(const FString& Parameters)
+{
+	using namespace JointTextApplyTests;
+
+	UJointManager* Manager = CreateManager(TEXT("JM_SpecialNodes"));
+
+	const FString Authored = FString::Printf(TEXT(R"JSON({
+		"format": "joint-text", "version": 1, "asset": "%s",
+		"graphs": [{ "id": "root", "nodes": [
+			{ "id": "manager", "kind": "manager" },
+			{ "id": "note", "kind": "comment", "comment": "Section", "layout": { "x": -500, "y": -500, "w": 600, "h": 300 } },
+			{ "id": "hop", "kind": "reroute", "layout": { "x": 300, "y": 0 } },
+			{ "id": "gate", "kind": "connector", "layout": { "x": 600, "y": 0 } }
+		] }]
+	})JSON"), *Manager->GetPackage()->GetName());
+
+	FString Plan;
+	const FJointScriptResult Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager, Authored, FJointTextApplyOptions(), Plan);
+	TestTrue(TEXT("Apply succeeds: ") + DescribeMessages(Result), Result.bSucceeded);
+	TestEqual(TEXT("Creates the three nodes"), CountOperations(Plan, TEXT("create")), 3);
+
+	const FString Exported = Export(Manager);
+	TestTrue(TEXT("Comment keeps its id and text"), Exported.Contains(TEXT("\"id\": \"note\"")) && Exported.Contains(TEXT("\"comment\": \"Section\"")));
+	TestTrue(TEXT("Reroute keeps its id"), Exported.Contains(TEXT("\"id\": \"hop\"")));
+	TestTrue(TEXT("Connector keeps its id"), Exported.Contains(TEXT("\"id\": \"gate\"")));
+
+	FString SecondPlan;
+	UJointScriptingLibrary::ApplyTextToJointManager(Manager, Exported, FJointTextApplyOptions(), SecondPlan);
+	TestEqual(TEXT("Re-applying the export plans nothing"), ParseJson(SecondPlan)->GetArrayField(TEXT("operations")).Num(), 0);
+
+	//Removing them from the text removes them from the graph.
+	FString RemovePlan;
+	const FString OnlyManager = FString::Printf(TEXT(R"JSON({ "format": "joint-text", "version": 1, "asset": "%s", "graphs": [{ "id": "root", "nodes": [ { "id": "manager", "kind": "manager" } ] }] })JSON"), *Manager->GetPackage()->GetName());
+	const FJointScriptResult RemoveResult = UJointScriptingLibrary::ApplyTextToJointManager(Manager, OnlyManager, FJointTextApplyOptions(), RemovePlan);
+	TestTrue(TEXT("Remove apply succeeds: ") + DescribeMessages(RemoveResult), RemoveResult.bSucceeded);
+	TestEqual(TEXT("Removes the three nodes"), CountOperations(RemovePlan, TEXT("remove")), 3);
+	TestEqual(TEXT("Only the manager node is left"), CountGraphNodes(Manager), 1);
+
+	DestroyManager(Manager);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointTextApplyFailureTest, "Joint.Editor.Scripting.Apply.FailuresChangeNothing", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FJointTextApplyFailureTest::RunTest(const FString& Parameters)
+{
+	using namespace JointTextApplyTests;
+
+	UJointManager* Manager = CreateManager(TEXT("JM_Failures"));
+	const FString Asset = Manager->GetPackage()->GetName();
+	const FString FoundationClass = UJN_Foundation::StaticClass()->GetPathName();
+	const int32 InitialNodeCount = CountGraphNodes(Manager);
+
+	auto MakeDocument = [&Asset](const FString& Nodes)
+	{
+		return FString::Printf(TEXT(R"JSON({ "format": "joint-text", "version": 1, "asset": "%s", "graphs": [{ "id": "root", "nodes": [ { "id": "manager", "kind": "manager" }, %s ] }] })JSON"), *Asset, *Nodes);
+	};
+
+	FString Plan;
+
+	//Errors found before the execution: nothing is touched.
+	FJointScriptResult Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager,
+		MakeDocument(TEXT(R"({ "id": "a", "class": "/Script/Joint.NoSuchNode" })")), FJointTextApplyOptions(), Plan);
+	TestTrue(TEXT("Unknown class is an invalid text"), !Result.bSucceeded && Result.ErrorCode == JointScriptErrorCodes::InvalidText);
+
+	Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager,
+		MakeDocument(TEXT(R"({ "id": "a", "kind": "composite", "graph": "root" })")), FJointTextApplyOptions(), Plan);
+	TestTrue(TEXT("Creating a composite is reported as unsupported"), !Result.bSucceeded && Result.ErrorCode == JointScriptErrorCodes::Unsupported);
+
+	Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager,
+		MakeDocument(TEXT(R"({ "id": "a", "clas": "typo" })")), FJointTextApplyOptions(), Plan);
+	TestTrue(TEXT("Unknown field is an invalid text"), !Result.bSucceeded && Result.ErrorCode == JointScriptErrorCodes::InvalidText);
+
+	//Value and attachment errors are found by the validation, before the manager is touched.
+	Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager,
+		MakeDocument(FString::Printf(TEXT(R"({ "id": "a", "class": "%s", "props": { "NoSuchProperty": 1 } })"), *FoundationClass)), FJointTextApplyOptions(), Plan);
+	TestTrue(TEXT("Unknown property is an invalid text"), !Result.bSucceeded && Result.ErrorCode == JointScriptErrorCodes::InvalidText);
+	TestEqual(TEXT("Invalid text leaves no node behind"), CountGraphNodes(Manager), InitialNodeCount);
+
+	Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager,
+		MakeDocument(FString::Printf(TEXT(R"({ "id": "a", "class": "%s", "fragments": [ { "id": "a.f", "class": "%s" } ] })"),
+			*FoundationClass, *UJointScriptingTestFragment_RejectParent::StaticClass()->GetPathName())), FJointTextApplyOptions(), Plan);
+	TestTrue(TEXT("Attachment rule violation is an invalid text"), !Result.bSucceeded && Result.ErrorCode == JointScriptErrorCodes::InvalidText);
+	TestEqual(TEXT("Invalid text leaves no node behind"), CountGraphNodes(Manager), InitialNodeCount);
+
+	//Errors found during the execution (here, a pin that does not exist): the apply is undone.
+	Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager,
+		FString::Printf(TEXT(R"JSON({ "format": "joint-text", "version": 1, "asset": "%s", "graphs": [{ "id": "root",
+			"nodes": [ { "id": "manager", "kind": "manager" }, { "id": "a", "class": "%s" } ],
+			"links": [ { "from": "manager", "fromPin": "Start", "to": "a", "toPin": "NoSuchPin" } ] }] })JSON"), *Asset, *FoundationClass),
+		FJointTextApplyOptions(), Plan);
+	TestTrue(TEXT("Missing pin fails the apply"), !Result.bSucceeded && Result.ErrorCode == JointScriptErrorCodes::ApplyFailed);
+	TestEqual(TEXT("Failed apply is undone"), CountGraphNodes(Manager), InitialNodeCount);
+
+	//Dry run plans without changing anything.
+	FJointTextApplyOptions DryRun;
+	DryRun.bDryRun = true;
+	Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager,
+		MakeDocument(FString::Printf(TEXT(R"({ "id": "a", "class": "%s" })"), *FoundationClass)), DryRun, Plan);
+	TestTrue(TEXT("Dry run succeeds"), Result.bSucceeded);
+	TestEqual(TEXT("Dry run plans the creation"), CountOperations(Plan, TEXT("create")), 1);
+	TestEqual(TEXT("Dry run changes nothing"), CountGraphNodes(Manager), InitialNodeCount);
+
+	//A document for another asset is refused unless allowed.
+	Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager,
+		MakeDocument(TEXT("{ \"id\": \"x\", \"kind\": \"comment\" }")).Replace(*Asset, TEXT("/Game/Other/JM_Other")), FJointTextApplyOptions(), Plan);
+	TestTrue(TEXT("Asset mismatch is refused"), !Result.bSucceeded && Result.ErrorCode == JointScriptErrorCodes::AssetMismatch);
+
+	const FString CompileErrorDocument = MakeDocument(FString::Printf(TEXT(R"({ "id": "a", "class": "%s", "fragments": [ { "id": "broken", "class": "%s" } ] })"),
+		*FoundationClass, *UJointScriptingTestFragment_CompileError::StaticClass()->GetPathName()));
+	Manager->GetPackage()->SetDirtyFlag(false);
+	const FString InitialText = Export(Manager);
+	Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager, CompileErrorDocument, FJointTextApplyOptions(), Plan);
+	TestTrue(TEXT("Compile error fails the apply"), !Result.bSucceeded && Result.ErrorCode == JointScriptErrorCodes::CompileFailed);
+	TestEqual(TEXT("Compile failure restores the graph"), Export(Manager), InitialText);
+	TestFalse(TEXT("Compile failure restores package dirty state"), Manager->GetPackage()->IsDirty());
+
+	FJointTextApplyOptions SkipCompile;
+	SkipCompile.bCompile = false;
+	Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager, CompileErrorDocument, SkipCompile, Plan);
+	TestTrue(TEXT("Compiler failures do not block apply when compile is disabled"), Result.bSucceeded);
+	Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager, Export(Manager), FJointTextApplyOptions(), Plan);
+	TestTrue(TEXT("A matching document still reports a requested compile failure"),
+		!Result.bSucceeded && Result.ErrorCode == JointScriptErrorCodes::CompileFailed);
+
+	DestroyManager(Manager);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointTextApplyFragmentPinsTest, "Joint.Editor.Scripting.Apply.FragmentPins", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+/**
+ * The branch fragment supports text authoring: its pins are in the catalog,
+ * links to its pins fill its connection properties, they are not written as props, and a fragment without links reports a compile warning.
+ */
+bool FJointTextApplyFragmentPinsTest::RunTest(const FString& Parameters)
+{
+	using namespace JointTextApplyTests;
+
+	FString PinNames;
+	for (const TSharedPtr<FJsonValue>& Pin : FJointCatalogExporter::DescribeDefaultPins(UJointScriptingTestFragment_Branch::StaticClass()))
+	{
+		PinNames += Pin->AsObject()->GetStringField(TEXT("name")) + TEXT(",");
+	}
+	TestEqual(TEXT("Catalog pins of the template"), PinNames, FString(TEXT("Pass,Fail,")));
+
+	UJointManager* Manager = CreateManager(TEXT("JM_GuideTemplate"));
+	const FString Foundation = UJN_Foundation::StaticClass()->GetPathName();
+	const FString Branch = UJointScriptingTestFragment_Branch::StaticClass()->GetPathName();
+
+	const FString Authored = FString::Printf(TEXT(R"JSON({
+		"format": "joint-text", "version": 1, "asset": "%s",
+		"graphs": [{
+			"id": "root",
+			"nodes": [
+				{ "id": "manager", "kind": "manager" },
+				{ "id": "roll", "class": "%s", "fragments": [ { "id": "roll.branch", "class": "%s", "props": { "PassChance": 0.25 } } ] },
+				{ "id": "lucky", "class": "%s" },
+				{ "id": "unlucky", "class": "%s" },
+				{ "id": "lonely", "class": "%s", "fragments": [ { "id": "lonely.branch", "class": "%s" } ] }
+			],
+			"links": [
+				{ "from": "manager", "fromPin": "Start", "to": "roll", "toPin": "In" },
+				{ "from": "roll.branch", "fromPin": "Pass", "to": "lucky", "toPin": "In" },
+				{ "from": "roll.branch", "fromPin": "Fail", "to": "unlucky", "toPin": "In" }
+			]
+		}]
+	})JSON"), *Manager->GetPackage()->GetName(), *Foundation, *Branch, *Foundation, *Foundation, *Foundation, *Branch);
+
+	FString Plan;
+	const FJointScriptResult Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager, Authored, FJointTextApplyOptions(), Plan);
+
+	//The lonely branch has nothing linked, so the compile reports its warning. Warnings don't fail the apply.
+	if (!TestTrue(TEXT("Apply succeeds: ") + DescribeMessages(Result), Result.bSucceeded)) { DestroyManager(Manager); return false; }
+
+	TestTrue(TEXT("Compile warning of the template"), Result.Messages.ContainsByPredicate([](const FJointScriptMessage& Message)
+	{
+		return Message.Severity == EJointScriptMessageSeverity::Warning && Message.Message.Contains(TEXT("nothing is linked to Pass or Fail"));
+	}));
+
+	UJointScriptingTestFragment_Branch* RollBranch = nullptr;
+	for (UJointNodeBase* Node : Manager->Nodes)
+	{
+		for (UJointNodeBase* SubNode : Node ? Node->SubNodes : TArray<TObjectPtr<UJointNodeBase>>())
+		{
+			UJointScriptingTestFragment_Branch* Candidate = Cast<UJointScriptingTestFragment_Branch>(SubNode);
+			if (Candidate && Candidate->PassChance == 0.25f) RollBranch = Candidate;
+		}
+	}
+
+	if (TestNotNull(TEXT("Branch fragment"), RollBranch))
+	{
+		TestEqual(TEXT("Pass link fills PassNodes"), RollBranch->PassNodes.Nodes.Num(), 1);
+		TestEqual(TEXT("Fail link fills FailNodes"), RollBranch->FailNodes.Nodes.Num(), 1);
+		TestTrue(TEXT("Pass and Fail lead to different nodes"),
+			RollBranch->PassNodes.Nodes.Num() == 1 && RollBranch->FailNodes.Nodes.Num() == 1 && RollBranch->PassNodes.Nodes[0] != RollBranch->FailNodes.Nodes[0]);
+	}
+
+	const FString Exported = Export(Manager);
+	TestFalse(TEXT("Connection properties are not written as props"), Exported.Contains(TEXT("PassNodes")) || Exported.Contains(TEXT("FailNodes")));
+	TestTrue(TEXT("Links name the fragment pins"), Exported.Contains(TEXT("\"fromPin\": \"Pass\"")) && Exported.Contains(TEXT("\"fromPin\": \"Fail\"")));
+
+	FJointTextApplyOptions DryRun;
+	DryRun.bDryRun = true;
+	FString SecondPlan;
+	UJointScriptingLibrary::ApplyTextToJointManager(Manager, Exported, DryRun, SecondPlan);
+	TestEqual(TEXT("Applying the export again plans nothing"), CountOperations(SecondPlan, TEXT("update")) + CountOperations(SecondPlan, TEXT("link"))
+		+ CountOperations(SecondPlan, TEXT("unlink")) + CountOperations(SecondPlan, TEXT("create")), 0);
+
+	DestroyManager(Manager);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointTextApplyHierarchyRulesTest, "Joint.Editor.Scripting.Apply.HierarchyAttachRules", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+/**
+ * Attachment rules that look up the fragment's own parent hierarchy are judged on the structure of the document.
+ */
+bool FJointTextApplyHierarchyRulesTest::RunTest(const FString& Parameters)
+{
+	using namespace JointTextApplyTests;
+
+	const FString Foundation = UJN_Foundation::StaticClass()->GetPathName();
+	const FString Marker = UJointScriptingTestFragment::StaticClass()->GetPathName();
+	const FString Requires = UJointScriptingTestFragment_RequiresAncestor::StaticClass()->GetPathName();
+
+	UJointManager* Manager = CreateManager(TEXT("JM_HierarchyRules"));
+	const FString Asset = Manager->GetPackage()->GetName();
+
+	const FString Allowed = FString::Printf(TEXT(R"JSON({ "format": "joint-text", "version": 1, "asset": "%s", "graphs": [{ "id": "root", "nodes": [
+		{ "id": "manager", "kind": "manager" },
+		{ "id": "a", "class": "%s", "fragments": [ { "id": "a.marker", "class": "%s", "fragments": [ { "id": "a.requires", "class": "%s" } ] } ] } ] }] })JSON"),
+		*Asset, *Foundation, *Marker, *Requires);
+
+	FString Plan;
+	const FJointScriptResult AllowedResult = UJointScriptingLibrary::ApplyTextToJointManager(Manager, Allowed, FJointTextApplyOptions(), Plan);
+	TestTrue(TEXT("A fragment whose required ancestor is in the document is created: ") + DescribeMessages(AllowedResult), AllowedResult.bSucceeded);
+	TestEqual(TEXT("Creates the node and its two fragments"), CountOperations(Plan, TEXT("create")), 3);
+
+	FJointTextApplyOptions DryRun;
+	DryRun.bDryRun = true;
+	FString SecondPlan;
+	TestTrue(TEXT("The applied document validates against the asset"), UJointScriptingLibrary::ApplyTextToJointManager(Manager, Export(Manager), DryRun, SecondPlan).bSucceeded);
+
+	UJointManager* Other = CreateManager(TEXT("JM_HierarchyRulesDenied"));
+	const FString Denied = FString::Printf(TEXT(R"JSON({ "format": "joint-text", "version": 1, "asset": "%s", "graphs": [{ "id": "root", "nodes": [
+		{ "id": "manager", "kind": "manager" },
+		{ "id": "b", "class": "%s", "fragments": [ { "id": "b.requires", "class": "%s" } ] } ] }] })JSON"),
+		*Other->GetPackage()->GetName(), *Foundation, *Requires);
+
+	FString DeniedPlan;
+	const FJointScriptResult DeniedResult = UJointScriptingLibrary::ApplyTextToJointManager(Other, Denied, FJointTextApplyOptions(), DeniedPlan);
+	TestFalse(TEXT("Without the ancestor, the rule still refuses"), DeniedResult.bSucceeded);
+	TestEqual(TEXT("Nothing was created"), CountGraphNodes(Other), 1);
+
+	DestroyManager(Manager);
+	DestroyManager(Other);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointTextApplyDefaultValuesTest, "Joint.Editor.Scripting.Apply.WrittenDefaultValues", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FJointTextApplyDefaultValuesTest::RunTest(const FString& Parameters)
+{
+	using namespace JointTextApplyTests;
+
+	UJointManager* Manager = CreateManager(TEXT("JM_DefaultValues"));
+	const FString Asset = Manager->GetPackage()->GetName();
+	const FString FragmentClass = UJointScriptingTestFragment_Properties::StaticClass()->GetPathName();
+	const FString FoundationClass = UJN_Foundation::StaticClass()->GetPathName();
+
+	auto MakeDocument = [&](const FString& Props)
+	{
+		return FString::Printf(TEXT(R"JSON({
+			"format": "joint-text", "version": 1, "asset": "%s",
+			"graphs": [{ "id": "root", "nodes": [
+				{ "id": "manager", "kind": "manager" },
+				{ "id": "greet", "class": "%s", "fragments": [ { "id": "greet.line", "class": "%s", "props": %s } ] }
+			] }]
+		})JSON"), *Asset, *FoundationClass, *FragmentClass, *Props);
+	};
+
+	FString Plan;
+	const FJointScriptResult Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager, MakeDocument(TEXT(R"({ "IntValue": 5 })")), FJointTextApplyOptions(), Plan);
+	if (!TestTrue(TEXT("Apply succeeds: ") + DescribeMessages(Result), Result.bSucceeded)) { DestroyManager(Manager); return false; }
+
+	FJointTextApplyOptions DryRun;
+	DryRun.bDryRun = true;
+
+	//An explicitly written class default is equivalent to an omitted property.
+	UJointScriptingLibrary::ApplyTextToJointManager(Manager, MakeDocument(TEXT(R"({ "IntValue": 5, "FloatValue": 0, "EnumValue": "First" })")), DryRun, Plan);
+	TestEqual(TEXT("Written class defaults change nothing"), CountOperations(Plan, TEXT("update")), 0);
+
+	UJointScriptingLibrary::ApplyTextToJointManager(Manager, MakeDocument(TEXT(R"({ "IntValue": 5, "FloatValue": 0.5 })")), DryRun, Plan);
+	TestEqual(TEXT("Another value is an update"), CountOperations(Plan, TEXT("update")), 1);
+
+	UJointScriptingLibrary::ApplyTextToJointManager(Manager, MakeDocument(TEXT(R"({ "IntValue": 0 })")), DryRun, Plan);
+	TestEqual(TEXT("Going back to the default value is an update"), CountOperations(Plan, TEXT("update")), 1);
+
+	const FString BeforeInvalidValues = Export(Manager);
+	const FJointScriptResult InvalidValues = UJointScriptingLibrary::ApplyTextToJointManager(Manager,
+		MakeDocument(TEXT(R"({ "FloatValue": "garbage", "ByteValue": 256, "LargeValue": "9223372036854775808", "IntValue": 2147483648 })")),
+		FJointTextApplyOptions(), Plan);
+	TestFalse(TEXT("Invalid numeric properties fail validation"), InvalidValues.bSucceeded);
+	TestEqual(TEXT("Each invalid numeric property is diagnosed"), InvalidValues.CountMessages(EJointScriptMessageSeverity::Error), 4);
+	TestEqual(TEXT("Rejected numbers leave the asset unchanged"), Export(Manager), BeforeInvalidValues);
+
+	const FJointScriptResult ValidValues = UJointScriptingLibrary::ApplyTextToJointManager(Manager,
+		MakeDocument(TEXT(R"({ "FloatValue": 0.125, "ByteValue": 255, "LargeValue": "-9223372036854775808" })")),
+		FJointTextApplyOptions(), Plan);
+	TestTrue(TEXT("Numeric boundary values are accepted: ") + DescribeMessages(ValidValues), ValidValues.bSucceeded);
+	TestTrue(TEXT("Large integers round-trip exactly"), Export(Manager).Contains(TEXT("-9223372036854775808")));
+
+	DestroyManager(Manager);
+	return true;
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointTextApplyLinkIntegrityTest, "Joint.Editor.Scripting.Apply.LinkIntegrity", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FJointTextApplyLinkIntegrityTest::RunTest(const FString& Parameters)
+{
+	using namespace JointTextApplyTests;
+
+	UJointManager* Manager = CreateManager(TEXT("JM_LinkIntegrity"));
+	const FString InitialText = Export(Manager);
+	const FString Asset = Manager->GetPackage()->GetName();
+	const FString NodeClass = UJN_Foundation::StaticClass()->GetPathName();
+	auto MakeDocument = [&](const TCHAR* Links)
+	{
+		return FString::Printf(TEXT(R"JSON({ "format": "joint-text", "version": 1, "asset": "%s", "graphs": [{ "id": "root",
+			"nodes": [{ "id": "manager", "kind": "manager" }, { "id": "a|start", "class": "%s" }, { "id": "b", "class": "%s" }],
+			"links": [%s] }] })JSON"), *Asset, *NodeClass, *NodeClass, Links);
+	};
+
+	FString Plan;
+	const FJointScriptResult FanOut = UJointScriptingLibrary::ApplyTextToJointManager(Manager,
+		MakeDocument(TEXT(R"({ "from": "manager", "fromPin": "Start", "to": "a|start", "toPin": "In" },
+			{ "from": "manager", "fromPin": "Start", "to": "b", "toPin": "In" })")), FJointTextApplyOptions(), Plan);
+	TestFalse(TEXT("Schema-rejected fan-out cannot partially apply"), FanOut.bSucceeded);
+	TestEqual(TEXT("A failed link transaction restores the graph"), Export(Manager), InitialText);
+
+	const FJointScriptResult SingleLink = UJointScriptingLibrary::ApplyTextToJointManager(Manager,
+		MakeDocument(TEXT(R"({ "from": "manager", "fromPin": "Start", "to": "a|start", "toPin": "In" })")),
+		FJointTextApplyOptions(), Plan);
+	TestTrue(TEXT("A link whose node id contains a pipe applies: ") + DescribeMessages(SingleLink), SingleLink.bSucceeded);
+	const TSharedPtr<FJsonObject> Document = ParseJson(Export(Manager));
+	const auto& Links = Document->GetArrayField(TEXT("graphs"))[0]->AsObject()->GetArrayField(TEXT("links"));
+	if (TestEqual(TEXT("Exactly one link is preserved"), Links.Num(), 1))
+	{
+		TestEqual(TEXT("The complete target id is exported"), Links[0]->AsObject()->GetStringField(TEXT("to")), FString(TEXT("a|start")));
+	}
+
+	DestroyManager(Manager);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointTextApplyReferenceReplacementTest, "Joint.Editor.Scripting.Apply.ReferenceReplacement", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FJointTextApplyReferenceReplacementTest::RunTest(const FString& Parameters)
+{
+	using namespace JointTextApplyTests;
+
+	UJointManager* Manager = CreateManager(TEXT("JM_ReferenceReplacement"));
+	const FString Asset = Manager->GetPackage()->GetName();
+	const FString Foundation = UJN_Foundation::StaticClass()->GetPathName();
+	const FString HolderClass = UJointScriptingTestFragment_Properties::StaticClass()->GetPathName();
+	auto MakeDocument = [&](const UClass* TargetClass)
+	{
+		return FString::Printf(TEXT(R"JSON({ "format": "joint-text", "version": 1, "asset": "%s", "graphs": [{ "id": "root",
+			"nodes": [{ "id": "manager", "kind": "manager" }, { "id": "a", "class": "%s", "fragments": [
+				{ "id": "holder", "class": "%s", "props": { "Pointer": { "Node": { "$node": "target" } } } },
+				{ "id": "target", "class": "%s" }
+			] }] }] })JSON"), *Asset, *Foundation, *HolderClass, *TargetClass->GetPathName());
+	};
+
+	FString Plan;
+	FJointTextApplyOptions Options;
+	Options.bCompile = false;
+	const FJointScriptResult Initial = UJointScriptingLibrary::ApplyTextToJointManager(Manager,
+		MakeDocument(UJointScriptingTestFragment::StaticClass()), Options, Plan);
+	TestTrue(TEXT("Initial node reference applies: ") + DescribeMessages(Initial), Initial.bSucceeded);
+
+	UJointScriptingTestFragment_Properties* Holder = nullptr;
+	for (UJointNodeBase* Node : Manager->Nodes)
+	{
+		if (!Node) continue;
+		for (UJointNodeBase* Fragment : Node->SubNodes)
+		{
+			if (auto* Candidate = Cast<UJointScriptingTestFragment_Properties>(Fragment)) Holder = Candidate;
+		}
+	}
+	const UJointNodeBase* InitialTarget = Holder ? Holder->Pointer.Node.Get() : nullptr;
+	TestNotNull(TEXT("Initial node target is resolved"), InitialTarget);
+
+	const FJointScriptResult Replacement = UJointScriptingLibrary::ApplyTextToJointManager(Manager,
+		MakeDocument(UJointScriptingTestFragment_DedicatedEd::StaticClass()), Options, Plan);
+	TestTrue(TEXT("Class replacement applies: ") + DescribeMessages(Replacement), Replacement.bSucceeded);
+	const UJointNodeBase* NewTarget = Holder ? Holder->Pointer.Node.Get() : nullptr;
+	TestTrue(TEXT("The unchanged reference now resolves to the new instance"),
+		NewTarget && NewTarget != InitialTarget && NewTarget->IsA<UJointScriptingTestFragment_DedicatedEd>());
+
+	DestroyManager(Manager);
+	return true;
+}
+
+#endif

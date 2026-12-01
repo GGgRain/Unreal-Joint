@@ -601,6 +601,12 @@ public:
 public:
 	UObject* GetNodeInstance() const;
 
+	/**
+	 * Set the Guid of the node instance. The text scripting uses it to keep the node Guids written in the text.
+	 * The Guid must be unique in the Joint manager.
+	 */
+	void SetNodeInstanceGuid(const FGuid& NewGuid);
+
 	//Get cast version of the node instance. this is just for the clean code.
 	template <typename NodeClass=UJointNodeBase>
 	FORCEINLINE NodeClass* GetCastedNodeInstance() const

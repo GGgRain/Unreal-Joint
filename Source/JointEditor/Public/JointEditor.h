@@ -91,6 +91,9 @@ private:
 	void UnregisterAssetTools();
 
 	void RegisterClassLayout();
+
+	/** Cache reflected type names while UObject reflection is guaranteed to be available. */
+	void CacheClassLayoutNames();
 	
 	void UnregisterSequencerTrack();
 	
@@ -124,6 +127,9 @@ public:
 public:
 
 	FDelegateHandle JointNativeMovieTrackCreateEditorHandle;
+
+	/** Adds the "JointTextSource" asset registry tag of the Joint managers linked to a Joint text document. */
+	FDelegateHandle JointTextSourceTagHandle;
 
 private:
 
@@ -161,6 +167,19 @@ private:
 	TSharedPtr<FJointGraphNodeClassHelper> EdClassCache;
 	
 	TSharedPtr<FJointGraphNodeClassHelper> ClassCache;
+
+	bool bClassLayoutNamesCached = false;
+	FName JointNodeBaseLayoutName;
+	FName JointEdGraphNodeLayoutName;
+	FName JointEdGraphLayoutName;
+	FName JointManagerLayoutName;
+	FName JointBuildPresetLayoutName;
+	FName JointNodePresetLayoutName;
+	FName JointNodePointerLayoutName;
+	FName JointScriptLinkerFileEntryLayoutName;
+	FName JointScriptLinkerDataElementLayoutName;
+	FName JointScriptLinkerMappingLayoutName;
+	FName JointScriptLinkerDataLayoutName;
 
 public:
 	
