@@ -234,10 +234,14 @@ UJointEdGraphNode* UJointEditorFunctionLibrary::AddBaseNode(
 			EJointMDAdmonitionType::Error,
 			10
 		);
+
+		return nullptr;
 	}
 
 	UJointEdGraph* FinalTargetGraph;
 	UJointEdGraph* RootGraph = TargetJointManager->GetJointGraphAs<UJointEdGraph>();
+
+	if (!RootGraph) return nullptr;
 
 	if (OptionalTargetGraph)
 	{
@@ -273,13 +277,19 @@ UJointEdGraphNode* UJointEditorFunctionLibrary::AddBaseNode(
 
 	if (TargetEdClass)
 	{
+		FinalTargetGraph->Modify();
+
 		UJointEdGraphNode* NewEdNode = NewObject<UJointEdGraphNode>(FinalTargetGraph, TargetEdClass, NAME_None, RF_Transactional);
 		NewEdNode->NodeInstance = NewNodeInstance;
 		NewEdNode->CreateNewGuid();
 		NewEdNode->NodePosX = NodePosition.X;
 		NewEdNode->NodePosY = NodePosition.Y;
-		NewEdNode->ResizeNode(NodeSize);
 		NewEdNode->NodeClassData = FJointEdUtils::FindClassDataForNodeClass(NodeClass);
+		NewEdNode->OptionalToolkit = FinalTargetGraph->GetToolkit();
+
+		//Let the node instance apply its placement defaults (ex, EdNodeSetting) before sizing - same as the fragments.
+		NewEdNode->PostPlacedNewNode();
+		NewEdNode->ResizeNode(NodeSize);
 
 		//Set up pins after placing node
 		NewEdNode->AllocateDefaultPins();
@@ -349,6 +359,28 @@ UJointEdGraphNode* UJointEditorFunctionLibrary::AddFragment(
 		NewEdNode->PostPlacedNewNode();
 		NewEdNode->AllocateDefaultPins();
 		NewEdNode->NodeClassData = FJointEdUtils::FindClassDataForNodeClass(NodeClass);
+
+		//Attachment rules can look up the parent hierarchy of the fragment (ex, "a Break node must be somewhere above this node"), so judge it as attached.
+		NewNodeInstance->ParentNode = ParentEdNode->GetCastedNodeInstance();
+
+		//AddSubNode() silently ignores the attachment denied by the node attachment rules, so check it here to avoid returning a node that is not attached anywhere.
+		FPinConnectionResponse AttachResponse;
+		if (!ParentEdNode->CheckCanAddSubNode(NewEdNode, AttachResponse, FSlateApplication::IsInitialized()))
+		{
+			NewNodeInstance->ParentNode = nullptr;
+
+			UE_LOG(LogJointEditor, Warning, TEXT("AddFragment: [%s] can not be attached to [%s]: %s"),
+				*NodeClass->GetName(),
+				*ParentEdNode->GetName(),
+				*AttachResponse.Message.ToString());
+
+			NewEdNode->MarkAsGarbage();
+			NewNodeInstance->MarkAsGarbage();
+
+			return nullptr;
+		}
+
+		ParentEdNode->Modify();
 
 		// Add to parent node
 		ParentEdNode->AddSubNode(NewEdNode);
@@ -424,8 +456,11 @@ bool UJointEditorFunctionLibrary::RemoveNode(
 			}
 		}
 		
-		//clear script linkage here.
-		ClearNodeGuidFromScriptLinkage(OptionalFileEntry, CastedNode->GetCastedNodeInstance()->GetNodeGuid());
+		//clear script linkage here. Editor nodes without a node instance (ex, reroute, connector, broken nodes) have nothing to clear.
+		if (const UJointNodeBase* NodeInstance = CastedNode->GetCastedNodeInstance())
+		{
+			ClearNodeGuidFromScriptLinkage(OptionalFileEntry, NodeInstance->GetNodeGuid());
+		}
 
 		const bool bShouldRefreshParent = SavedParentNode && SavedParentNode != CastedNode;
 		
