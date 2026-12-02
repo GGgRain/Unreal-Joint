@@ -51,6 +51,12 @@ namespace JointTextSyncSubsystemHelpers
 	{
 		FJointEdUtils::FireNotification(Title, FText::FromString(Message), Type, Type == EJointMDAdmonitionType::Error ? 10.f : 5.f);
 	}
+
+	bool IsJointManager(const FAssetData& AssetData)
+	{
+		const UClass* AssetClass = AssetData.GetClass();
+		return AssetClass && AssetClass->IsChildOf(UJointManager::StaticClass());
+	}
 }
 
 void UJointTextSyncSubsystem::Initialize(FSubsystemCollectionBase& Collection)
@@ -152,15 +158,18 @@ void UJointTextSyncSubsystem::UpdateLink(UJointManager* Manager)
 
 void UJointTextSyncSubsystem::SetLink(const FSoftObjectPath& Manager, const FString& FilePath)
 {
+	const FString Key = FilePath.IsEmpty() ? FString() : FJointTextSync::NormalizePath(FilePath);
+
 	if (const FString* OldFile = ManagerToFile.Find(Manager))
 	{
+		if (*OldFile == Key) return;
+
+		FJointTextSync::ForgetPendingSync(Manager, *OldFile);
 		FileToManager.Remove(*OldFile);
 		ManagerToFile.Remove(Manager);
 	}
 
-	if (FilePath.IsEmpty()) return;
-
-	const FString Key = FJointTextSync::NormalizePath(FilePath);
+	if (Key.IsEmpty()) return;
 
 	//One document feeds one manager. A second link to the same document would make them overwrite each other.
 	if (const FSoftObjectPath* Existing = FileToManager.Find(Key); Existing && *Existing != Manager)
@@ -261,7 +270,7 @@ EJointTextSyncAction UJointTextSyncSubsystem::HandleDocumentChanged(const FStrin
 	if (!FFileHelper::LoadFileToString(Text, *Document)) return EJointTextSyncAction::Unchanged;
 
 	//Our own exports, and documents applied before.
-	if (FJointTextSync::HashText(Text) == FJointTextSync::GetRecordedHash(Document, true)) return EJointTextSyncAction::Unchanged;
+	if (FJointTextSync::HashText(Text) == FJointTextSync::GetRecordedHash(ManagerPath, Document, true)) return EJointTextSyncAction::Unchanged;
 
 	UJointManager* Manager = Cast<UJointManager>(ManagerPath.TryLoad());
 
@@ -376,15 +385,16 @@ EJointTextSyncAction UJointTextSyncSubsystem::ExportSavedManager(UJointManager* 
 	const FString Document = FJointTextSync::GetLinkedFile(Manager);
 	if (Document.IsEmpty()) return EJointTextSyncAction::NotLinked;
 
+	const FSoftObjectPath ManagerPath(Manager);
 	const FSoftObjectPath Owner = FindLinkedManager(Document);
-	if (!Owner.IsNull() && Owner != FSoftObjectPath(Manager))
+	if (!Owner.IsNull() && Owner != ManagerPath)
 	{
 		return EJointTextSyncAction::Conflict;
 	}
 
 	FString Text;
 
-	if (FFileHelper::LoadFileToString(Text, *Document) && FJointTextSync::HashText(Text) != FJointTextSync::GetRecordedHash(Document)
+	if (FFileHelper::LoadFileToString(Text, *Document) && FJointTextSync::HashText(Text) != FJointTextSync::GetRecordedHash(ManagerPath, Document)
 		&& !FJointTextSync::MatchesPendingSync(Manager, Document, Text))
 	{
 		//The document changed since the last recorded sync. Preserve changes that are missing from the manager.
@@ -421,9 +431,10 @@ EJointTextSyncAction UJointTextSyncSubsystem::ExportSavedManager(UJointManager* 
 void UJointTextSyncSubsystem::OnAssetRemoved(const FAssetData& AssetData)
 {
 	const FSoftObjectPath AssetPath = AssetData.ToSoftObjectPath();
-	if (!ManagerToFile.Contains(AssetPath)) return;
+	if (!ManagerToFile.Contains(AssetPath) && !JointTextSyncSubsystemHelpers::IsJointManager(AssetData)) return;
 
 	SetLink(AssetPath, FString());
+	FJointTextSync::UpdateManagerPath(AssetPath, FSoftObjectPath(), FString());
 	UpdateWatchedDirectories();
 }
 
@@ -431,11 +442,18 @@ void UJointTextSyncSubsystem::OnAssetRenamed(const FAssetData& AssetData, const 
 {
 	const FString FilePath = FJointTextSync::GetLinkedFile(AssetData);
 	const FSoftObjectPath OldAssetPath(OldObjectPath);
-	if (FilePath.IsEmpty() && !ManagerToFile.Contains(OldAssetPath)) return;
+	const FSoftObjectPath AssetPath = AssetData.ToSoftObjectPath();
+	if (FilePath.IsEmpty() && !ManagerToFile.Contains(OldAssetPath) && !JointTextSyncSubsystemHelpers::IsJointManager(AssetData)) return;
 
-	//The link stays with the asset. Only the key of the manager changes.
-	SetLink(OldAssetPath, FString());
-	SetLink(AssetData.ToSoftObjectPath(), FilePath);
+	const bool bRetainsLink = !FilePath.IsEmpty() && FindLinkedManager(FilePath) == OldAssetPath;
+	if (OldAssetPath != AssetPath) SetLink(OldAssetPath, FString());
+	SetLink(AssetPath, FilePath);
+
+	if (OldAssetPath != AssetPath)
+	{
+		const FString RetainedFile = bRetainsLink && FindLinkedManager(FilePath) == AssetPath ? FilePath : FString();
+		FJointTextSync::UpdateManagerPath(OldAssetPath, AssetPath, RetainedFile);
+	}
 	UpdateWatchedDirectories();
 }
 

@@ -6,6 +6,7 @@
 #include "JointManager.h"
 #include "JointManagerFactory.h"
 #include "AssetRegistry/AssetData.h"
+#include "AssetRegistry/AssetRegistryModule.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
 #include "Editor/Script/JointScriptingLibrary.h"
@@ -17,6 +18,7 @@
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
 #include "Node/Derived/JN_Foundation.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -141,6 +143,7 @@ bool FJointTextSyncLinkTest::RunTest(const FString& Parameters)
 	using namespace JointTextSyncTests;
 
 	UJointManager* Manager = CreateManager(TEXT("JM_SyncLinkTest"));
+	const FSoftObjectPath ManagerPath(Manager);
 	const FString Document = FJointTextSync::NormalizePath(GetDocumentDirectory() / TEXT("JM_SyncLinkTest.joint.json"));
 	IFileManager::Get().Delete(*Document, false, true, true);
 
@@ -157,8 +160,8 @@ bool FJointTextSyncLinkTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Linked manager uses its document"), UJointScriptingLibrary::GetTextFilePath(Manager), Document);
 	TestTrue(TEXT("The link is stored relative to the project"), FPaths::IsRelative(Manager->GetJointGraphAs<UJointEdGraph>()->TextSource));
 	TestTrue(TEXT("Missing document is exported"), IFileManager::Get().FileExists(*Document));
-	TestEqual(TEXT("The watcher recognizes its export"), FJointTextSync::GetRecordedHash(Document, true), FJointTextSync::HashText(ReadFile(Document)));
-	TestTrue(TEXT("An unsaved export is not recorded on disk"), FJointTextSync::GetRecordedHash(Document).IsEmpty());
+	TestEqual(TEXT("The watcher recognizes its export"), FJointTextSync::GetRecordedHash(ManagerPath, Document, true), FJointTextSync::HashText(ReadFile(Document)));
+	TestTrue(TEXT("An unsaved export is not recorded on disk"), FJointTextSync::GetRecordedHash(ManagerPath, Document).IsEmpty());
 	TestTrue(TEXT("Linking marks the manager dirty"), Manager->GetPackage()->IsDirty());
 
 	TestEqual(TEXT("Asset registry tag"), FJointTextSync::GetLinkedFile(FAssetData(Manager)), Document);
@@ -185,7 +188,7 @@ bool FJointTextSyncLinkTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Relink warns about the different document"), RelinkResult.CountMessages(EJointScriptMessageSeverity::Warning) > 0);
 	TestEqual(TEXT("Relink doesn't overwrite the document"), ReadFile(Document), Changed);
 	TestEqual(TEXT("Relink doesn't apply the document"), CountGraphNodes(Manager), NodeCount);
-	TestNotEqual(TEXT("The different document is not recorded as synced"), FJointTextSync::GetRecordedHash(Document), FJointTextSync::HashText(Changed));
+	TestNotEqual(TEXT("The different document is not recorded as synced"), FJointTextSync::GetRecordedHash(ManagerPath, Document), FJointTextSync::HashText(Changed));
 
 	TestTrue(TEXT("Unlink succeeds"), UJointScriptingLibrary::UnlinkJointManager(Manager).bSucceeded);
 	TestTrue(TEXT("Unlinked"), UJointScriptingLibrary::GetLinkedTextFilePath(Manager).IsEmpty());
@@ -213,6 +216,7 @@ bool FJointTextSyncHandlersTest::RunTest(const FString& Parameters)
 
 	const TArray<FString> BackupsBefore = GetBackups();
 	UJointManager* Manager = CreateManager(TEXT("JM_SyncHandlersTest"));
+	const FSoftObjectPath ManagerPath(Manager);
 	const FString Document = FJointTextSync::NormalizePath(GetDocumentDirectory() / TEXT("JM_SyncHandlersTest.joint.json"));
 	IFileManager::Get().Delete(*Document, false, true, true);
 
@@ -235,7 +239,7 @@ bool FJointTextSyncHandlersTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Applied node"), CountGraphNodes(Manager), NodeCount + 1);
 	TestTrue(TEXT("The same document again is ignored"), Subsystem->HandleDocumentChanged(Document) == EJointTextSyncAction::Unchanged);
 	TestEqual(TEXT("The document is not rewritten by the apply"), ReadFile(Document), WithNode);
-	TestNotEqual(TEXT("The unapplied saved asset does not claim the changed document"), FJointTextSync::GetRecordedHash(Document), FJointTextSync::HashText(WithNode));
+	TestNotEqual(TEXT("The unapplied saved asset does not claim the changed document"), FJointTextSync::GetRecordedHash(ManagerPath, Document), FJointTextSync::HashText(WithNode));
 
 	//Saving exports, which writes the canonical form with the decided guid.
 	Manager->GetPackage()->SetDirtyFlag(false);
@@ -272,11 +276,128 @@ bool FJointTextSyncHandlersTest::RunTest(const FString& Parameters)
 
 	UJointScriptingLibrary::UnlinkJointManager(Manager);
 	TestTrue(TEXT("Unlinked document is ignored"), Subsystem->HandleDocumentChanged(Document) == EJointTextSyncAction::NotLinked);
-	TestTrue(TEXT("Unlinking forgets the sync record"), FJointTextSync::GetRecordedHash(Document).IsEmpty());
+	TestTrue(TEXT("Unlinking forgets the sync record"), FJointTextSync::GetRecordedHash(ManagerPath, Document).IsEmpty());
 
 	IFileManager::Get().Delete(*Document, false, true, true);
 	DestroyManager(Manager);
 	CleanUp(BackupsBefore);
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointTextSyncOwnershipTransferTest, "Joint.Editor.Scripting.Sync.OwnershipTransfer", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FJointTextSyncOwnershipTransferTest::RunTest(const FString& Parameters)
+{
+	using namespace JointTextSyncTests;
+
+	UJointTextSyncSubsystem* Subsystem = GEditor ? GEditor->GetEditorSubsystem<UJointTextSyncSubsystem>() : nullptr;
+	if (!TestNotNull(TEXT("Sync subsystem"), Subsystem)) return false;
+
+	const FString Suffix = FGuid::NewGuid().ToString(EGuidFormats::Digits);
+	const FString Directory = GetDocumentDirectory() / Suffix;
+	if (!TestTrue(TEXT("Create an isolated document directory"), IFileManager::Get().MakeDirectory(*Directory, true))) return false;
+
+	const FString Document = FJointTextSync::NormalizePath(Directory / TEXT("Transfer.joint.json"));
+	const FString NewDocument = FJointTextSync::NormalizePath(Directory / TEXT("Moved.joint.json"));
+	UJointManager* Original = CreateManager(TEXT("JM_SyncOriginal_") + Suffix);
+	UJointManager* Recipient = CreateManager(TEXT("JM_SyncRecipient_") + Suffix);
+	UPackage* OriginalRecipientPackage = Recipient->GetPackage();
+	const FSoftObjectPath OriginalPath(Original);
+	const FSoftObjectPath RecipientPath(Recipient);
+	bool bOriginalDeleted = false;
+
+	ON_SCOPE_EXIT
+	{
+		if (!bOriginalDeleted) FAssetRegistryModule::AssetDeleted(Original);
+		FAssetRegistryModule::AssetDeleted(Recipient);
+		IFileManager::Get().Delete(*Document, false, true, true);
+		IFileManager::Get().DeleteDirectory(*Directory, false, false);
+		if (Recipient->GetPackage() != OriginalRecipientPackage)
+		{
+			OriginalRecipientPackage->SetDirtyFlag(false);
+			OriginalRecipientPackage->MarkAsGarbage();
+		}
+		DestroyManager(Recipient);
+		DestroyManager(Original);
+	};
+
+	if (!TestTrue(TEXT("Link the original manager"), UJointScriptingLibrary::LinkJointManagerToTextFile(Original, Document, false).bSucceeded)) return false;
+
+	FString RecipientText;
+	if (!TestTrue(TEXT("Export the recipient as a base for document edits"),
+		UJointScriptingLibrary::ExportJointManagerToText(Recipient, FJointTextExportOptions(), RecipientText).bSucceeded)) return false;
+
+	//Manual apply supports sharing a document with a differently named manager.
+	const FString SavedText = AddNode(RecipientText, TEXT("saved_node"));
+	WriteFile(Document, SavedText);
+	FJointTextApplyOptions ApplyOptions;
+	ApplyOptions.bAllowAssetMismatch = true;
+	FString Plan;
+	if (!TestTrue(TEXT("Apply the document to the original manager"), UJointScriptingLibrary::ApplyTextFileToJointManager(Original, Document, ApplyOptions, Plan).bSucceeded)) return false;
+	Original->GetPackage()->SetDirtyFlag(false);
+	FJointTextSync::RecordSavedLink(Original);
+
+	const FString PendingText = AddNode(SavedText, TEXT("pending_node"));
+	WriteFile(Document, PendingText);
+	if (!TestTrue(TEXT("Apply another edit without saving the original manager"),
+		UJointScriptingLibrary::ApplyTextFileToJointManager(Original, Document, ApplyOptions, Plan).bSucceeded)) return false;
+
+	TestEqual(TEXT("The original manager has a saved hash"), FJointTextSync::GetRecordedHash(OriginalPath, Document), FJointTextSync::HashText(SavedText));
+	TestEqual(TEXT("The original manager has a pending hash"), FJointTextSync::GetRecordedHash(OriginalPath, Document, true), FJointTextSync::HashText(PendingText));
+	TestTrue(TEXT("The recipient has no saved hash"), FJointTextSync::GetRecordedHash(RecipientPath, Document).IsEmpty());
+	TestTrue(TEXT("The recipient has no pending hash"), FJointTextSync::GetRecordedHash(RecipientPath, Document, true).IsEmpty());
+	TestTrue(TEXT("The watcher skips a duplicate notification for the original manager"), Subsystem->HandleDocumentChanged(Document) == EJointTextSyncAction::Unchanged);
+
+	if (!TestTrue(TEXT("Relink the original manager to another document"),
+		UJointScriptingLibrary::LinkJointManagerToTextFile(Original, NewDocument, false).bSucceeded)) return false;
+	TestEqual(TEXT("An unsaved relink retains the original manager's saved baseline"),
+		FJointTextSync::GetRecordedHash(OriginalPath, Document, true), FJointTextSync::HashText(SavedText));
+
+	if (!TestTrue(TEXT("Link the recipient to the original document"),
+		UJointScriptingLibrary::LinkJointManagerToTextFile(Recipient, Document, false).bSucceeded)) return false;
+	TestEqual(TEXT("The recipient owns the document"), Subsystem->FindLinkedManager(Document), RecipientPath);
+
+	Recipient->GetPackage()->SetDirtyFlag(false);
+	WriteFile(Document, SavedText);
+	const FString ConflictMessage = Recipient->GetName() + TEXT("\\], so the save did not overwrite it\\.");
+	AddExpectedError(ConflictMessage, EAutomationExpectedErrorFlags::Contains, 2);
+	TestTrue(TEXT("Saving the recipient checks changes in the document"), Subsystem->ExportSavedManager(Recipient) == EJointTextSyncAction::Conflict);
+	TestEqual(TEXT("The save preserves the document"), ReadFile(Document), SavedText);
+
+	const int32 NodeCount = CountGraphNodes(Recipient);
+	WriteFile(Document, PendingText);
+	TestTrue(TEXT("The watcher processes the document for its new owner"), Subsystem->HandleDocumentChanged(Document) == EJointTextSyncAction::Applied);
+	TestEqual(TEXT("The recipient receives both nodes"), CountGraphNodes(Recipient), NodeCount + 2);
+	TestTrue(TEXT("The watcher skips a duplicate notification for the recipient"), Subsystem->HandleDocumentChanged(Document) == EJointTextSyncAction::Unchanged);
+
+	UJointScriptingLibrary::UnlinkJointManager(Original);
+	FAssetRegistryModule::AssetDeleted(Original);
+	bOriginalDeleted = true;
+	TestTrue(TEXT("Deleting the unlinked original manager clears its historical saved baseline"), FJointTextSync::GetRecordedHash(OriginalPath, Document).IsEmpty());
+	TestEqual(TEXT("Deleting the original manager preserves the recipient's pending hash"),
+		FJointTextSync::GetRecordedHash(RecipientPath, Document, true), FJointTextSync::HashText(PendingText));
+
+	Recipient->GetPackage()->SetDirtyFlag(false);
+	FJointTextSync::RecordSavedLink(Recipient);
+	const FString RenamedRecipient = TEXT("JM_SyncRenamed_") + Suffix;
+	UPackage* RenamedPackage = CreatePackage(*(TEXT("/Game/JointScriptingTests/") + RenamedRecipient));
+	if (!TestTrue(TEXT("Rename the recipient"), Recipient->Rename(*RenamedRecipient, RenamedPackage, REN_DontCreateRedirectors | REN_NonTransactional)))
+	{
+		RenamedPackage->MarkAsGarbage();
+		return false;
+	}
+	FAssetRegistryModule::AssetRenamed(Recipient, RecipientPath.ToString());
+	const FSoftObjectPath RenamedPath(Recipient);
+
+	TestEqual(TEXT("The watcher tracks the renamed asset"), Subsystem->FindLinkedManager(Document), RenamedPath);
+	TestTrue(TEXT("The old asset path loses its baseline"), FJointTextSync::GetRecordedHash(RecipientPath, Document, true).IsEmpty());
+	TestEqual(TEXT("The renamed asset retains its saved baseline"), FJointTextSync::GetRecordedHash(RenamedPath, Document), FJointTextSync::HashText(PendingText));
+	TestTrue(TEXT("The watcher skips a duplicate notification after rename"), Subsystem->HandleDocumentChanged(Document) == EJointTextSyncAction::Unchanged);
+
+	Recipient->GetPackage()->SetDirtyFlag(false);
+	TestTrue(TEXT("Saving the renamed asset exports its new path"), Subsystem->ExportSavedManager(Recipient) == EJointTextSyncAction::Exported);
+	TestTrue(TEXT("The exported document names the renamed asset"), ReadFile(Document).Contains(RenamedPackage->GetName()));
 
 	return true;
 }
@@ -336,7 +457,7 @@ bool FJointTextSyncEventsTest::RunTest(const FString& Parameters)
 	{
 		const FString Text = ReadFile(State->Document);
 		const bool bExported = Text.Contains(TEXT("\"guid\"")) && Text.Contains(TEXT("from_disk"))
-			&& FJointTextSync::GetRecordedHash(State->Document) == FJointTextSync::HashText(Text);
+			&& FJointTextSync::GetRecordedHash(FSoftObjectPath(State->Manager.Get()), State->Document) == FJointTextSync::HashText(Text);
 
 		if (!bExported && FPlatformTime::Seconds() - State->StartTime < Timeout) return false;
 

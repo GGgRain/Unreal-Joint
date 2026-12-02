@@ -19,6 +19,7 @@
 #if !UE_VERSION_OLDER_THAN(5, 4, 0)
 #include "UObject/AssetRegistryTagsContext.h"
 #endif
+#include "UObject/SoftObjectPath.h"
 #include "UObject/UObjectIterator.h"
 
 const FName FJointTextSync::AssetRegistryTag(TEXT("JointTextSource"));
@@ -49,25 +50,47 @@ namespace JointTextSyncHelpers
 		return FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("JointText/SyncState.json"));
 	}
 
+	struct FRecordedSync
+	{
+		FSoftObjectPath Owner;
+		FString DocumentHash;
+	};
+
 	struct FPendingSync
 	{
-		FString DocumentHash;
+		FRecordedSync Record;
 		FString GraphHash;
 	};
 
-	/** The sync record, keyed by the document path relative to the project directory. */
+	/** Records indexed by project-relative document path and checked against the linked manager. */
 	struct FState
 	{
+		static constexpr int32 Version = 2;
+
 		FCriticalSection Lock;
 		bool bLoaded = false;
-		TMap<FString, FString> SavedHashes;
+		TMap<FString, FRecordedSync> SavedSyncs;
 		TMap<FString, FPendingSync> PendingSyncs;
 
-		void RecordSaved(const FString& Key, const FString& Hash)
+		void ForgetPending(const FSoftObjectPath& Owner, const FString& Key)
+		{
+			const FPendingSync* Pending = PendingSyncs.Find(Key);
+			if (Pending && Pending->Record.Owner == Owner) PendingSyncs.Remove(Key);
+		}
+
+		bool ForgetSaved(const FSoftObjectPath& Owner, const FString& Key)
+		{
+			const FRecordedSync* Saved = SavedSyncs.Find(Key);
+			return Saved && Saved->Owner == Owner && SavedSyncs.Remove(Key) > 0;
+		}
+
+		void RecordSaved(const FString& Key, const FSoftObjectPath& Owner, const FString& Hash)
 		{
 			PendingSyncs.Remove(Key);
-			if (const FString* Existing = SavedHashes.Find(Key); Existing && *Existing == Hash) return;
-			SavedHashes.Add(Key, Hash);
+			const FRecordedSync* Existing = SavedSyncs.Find(Key);
+			if (Existing && Existing->Owner == Owner && Existing->DocumentHash == Hash) return;
+
+			SavedSyncs.Add(Key, {Owner, Hash});
 			Save();
 		}
 
@@ -82,28 +105,47 @@ namespace JointTextSyncHelpers
 			TSharedPtr<FJsonObject> Root;
 			if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Root) || !Root.IsValid()) return;
 
+			//Older records have no owner. Let the next successful sync establish a new baseline.
+			double StateVersion;
+			if (!Root->TryGetNumberField(TEXT("version"), StateVersion) || StateVersion != Version) return;
+
 			const TSharedPtr<FJsonObject>* Documents;
 			if (!Root->TryGetObjectField(TEXT("documents"), Documents)) return;
 
 			for (const auto& Pair : (*Documents)->Values)
 			{
+				const TSharedPtr<FJsonObject>* Document;
+				if (!Pair.Value->TryGetObject(Document)) continue;
+
+				FString OwnerPath;
 				FString Hash;
-				if (Pair.Value->TryGetString(Hash)) SavedHashes.Add(FString(*Pair.Key), Hash);
+				if (!(*Document)->TryGetStringField(TEXT("owner"), OwnerPath)
+					|| !(*Document)->TryGetStringField(TEXT("hash"), Hash)) continue;
+
+				const FSoftObjectPath Owner(OwnerPath);
+				if (!Owner.IsNull() && !Hash.IsEmpty()) SavedSyncs.Add(FString(*Pair.Key), {Owner, Hash});
 			}
 		}
 
 		void Save() const
 		{
 			TArray<FString> Keys;
-			SavedHashes.GetKeys(Keys);
+			SavedSyncs.GetKeys(Keys);
 			Keys.Sort();
 
 			TSharedRef<FJsonObject> Documents = MakeShared<FJsonObject>();
-			for (const FString& Key : Keys) Documents->SetStringField(Key, SavedHashes[Key]);
+			for (const FString& Key : Keys)
+			{
+				const FRecordedSync& Record = SavedSyncs[Key];
+				const TSharedRef<FJsonObject> Document = MakeShared<FJsonObject>();
+				Document->SetStringField(TEXT("owner"), Record.Owner.ToString());
+				Document->SetStringField(TEXT("hash"), Record.DocumentHash);
+				Documents->SetObjectField(Key, Document);
+			}
 
 			TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
 			Root->SetStringField(TEXT("format"), TEXT("joint-text-sync-state"));
-			Root->SetNumberField(TEXT("version"), 1);
+			Root->SetNumberField(TEXT("version"), Version);
 			Root->SetObjectField(TEXT("documents"), Documents);
 
 			const FString StateFile = GetStateFile();
@@ -215,6 +257,31 @@ bool FJointTextSync::SetLink(UJointManager* Manager, const FString& FilePath, FS
 
 	if (RootGraph->TextSource == TextSource) return true;
 
+	const FString PreviousFile = JointTextSyncHelpers::ToAbsolute(RootGraph->TextSource);
+
+	//A relink is unsaved. The manager's previous saved baseline is still useful if the change is discarded.
+	const FSoftObjectPath Owner(Manager);
+	{
+		JointTextSyncHelpers::FState& State = JointTextSyncHelpers::GetState();
+		FScopeLock ScopeLock(&State.Lock);
+		State.LoadIfNeeded();
+
+		bool bSavedStateChanged = false;
+		if (!PreviousFile.IsEmpty())
+		{
+			const FString PreviousKey = JointTextSyncHelpers::ToStateKey(PreviousFile);
+			State.ForgetPending(Owner, PreviousKey);
+			if (TextSource.IsEmpty()) bSavedStateChanged = State.ForgetSaved(Owner, PreviousKey);
+		}
+		if (!TextSource.IsEmpty())
+		{
+			//An explicitly added link must establish its own baseline.
+			State.ForgetPending(Owner, TextSource);
+			bSavedStateChanged = State.ForgetSaved(Owner, TextSource);
+		}
+		if (bSavedStateChanged) State.Save();
+	}
+
 	RootGraph->Modify();
 	RootGraph->TextSource = TextSource;
 	Manager->MarkPackageDirty();
@@ -259,7 +326,7 @@ FString FJointTextSync::HashText(const FString& Text)
 	return FMD5::HashBytes(reinterpret_cast<const uint8*>(Utf8.Get()), Utf8.Length());
 }
 
-FString FJointTextSync::GetRecordedHash(const FString& FilePath, const bool bIncludeUnsaved)
+FString FJointTextSync::GetRecordedHash(const FSoftObjectPath& Owner, const FString& FilePath, const bool bIncludeUnsaved)
 {
 	JointTextSyncHelpers::FState& State = JointTextSyncHelpers::GetState();
 	FScopeLock ScopeLock(&State.Lock);
@@ -268,9 +335,12 @@ FString FJointTextSync::GetRecordedHash(const FString& FilePath, const bool bInc
 	const FString Key = JointTextSyncHelpers::ToStateKey(FilePath);
 	if (bIncludeUnsaved)
 	{
-		if (const JointTextSyncHelpers::FPendingSync* Pending = State.PendingSyncs.Find(Key)) return Pending->DocumentHash;
+		const JointTextSyncHelpers::FPendingSync* Pending = State.PendingSyncs.Find(Key);
+		if (Pending && Pending->Record.Owner == Owner) return Pending->Record.DocumentHash;
 	}
-	return State.SavedHashes.FindRef(Key);
+
+	const JointTextSyncHelpers::FRecordedSync* Saved = State.SavedSyncs.Find(Key);
+	return Saved && Saved->Owner == Owner ? Saved->DocumentHash : FString();
 }
 
 void FJointTextSync::RecordSyncedIfLinked(UJointManager* Manager, const FString& FilePath, const FString& Text)
@@ -286,9 +356,10 @@ void FJointTextSync::RecordSyncedIfLinked(UJointManager* Manager, const FString&
 	State.LoadIfNeeded();
 
 	const FString Key = JointTextSyncHelpers::ToStateKey(FilePath);
+	const FSoftObjectPath Owner(Manager);
 	const FString Hash = HashText(Text);
-	if (bUnsaved) State.PendingSyncs.Add(Key, {Hash, GraphHash});
-	else State.RecordSaved(Key, Hash);
+	if (bUnsaved) State.PendingSyncs.Add(Key, {{Owner, Hash}, GraphHash});
+	else State.RecordSaved(Key, Owner, Hash);
 }
 
 bool FJointTextSync::MatchesPendingSync(UJointManager* Manager, const FString& FilePath, const FString& Text)
@@ -299,7 +370,7 @@ bool FJointTextSync::MatchesPendingSync(UJointManager* Manager, const FString& F
 		FScopeLock ScopeLock(&State.Lock);
 
 		const JointTextSyncHelpers::FPendingSync* Pending = State.PendingSyncs.Find(JointTextSyncHelpers::ToStateKey(FilePath));
-		if (!Pending || Pending->DocumentHash != HashText(Text)) return false;
+		if (!Pending || Pending->Record.Owner != FSoftObjectPath(Manager) || Pending->Record.DocumentHash != HashText(Text)) return false;
 		ExpectedGraphHash = Pending->GraphHash;
 	}
 
@@ -318,14 +389,34 @@ void FJointTextSync::RecordSavedLink(UJointManager* Manager)
 	}
 }
 
-void FJointTextSync::ForgetSynced(const FString& FilePath)
+void FJointTextSync::ForgetPendingSync(const FSoftObjectPath& Owner, const FString& FilePath)
 {
 	JointTextSyncHelpers::FState& State = JointTextSyncHelpers::GetState();
 	FScopeLock ScopeLock(&State.Lock);
+	State.ForgetPending(Owner, JointTextSyncHelpers::ToStateKey(FilePath));
+}
 
+void FJointTextSync::UpdateManagerPath(const FSoftObjectPath& PreviousOwner, const FSoftObjectPath& NewOwner, const FString& RetainedFile)
+{
+	JointTextSyncHelpers::FState& State = JointTextSyncHelpers::GetState();
+	FScopeLock ScopeLock(&State.Lock);
 	State.LoadIfNeeded();
 
-	const FString Key = JointTextSyncHelpers::ToStateKey(FilePath);
-	State.PendingSyncs.Remove(Key);
-	if (State.SavedHashes.Remove(Key) > 0) State.Save();
+	//The pending graph hash was computed using the old object path.
+	for (auto It = State.PendingSyncs.CreateIterator(); It; ++It)
+	{
+		if (It.Value().Record.Owner == PreviousOwner) It.RemoveCurrent();
+	}
+
+	const FString RetainedKey = RetainedFile.IsEmpty() ? FString() : JointTextSyncHelpers::ToStateKey(RetainedFile);
+	bool bSavedStateChanged = false;
+	for (auto It = State.SavedSyncs.CreateIterator(); It; ++It)
+	{
+		if (It.Value().Owner != PreviousOwner) continue;
+
+		if (!NewOwner.IsNull() && It.Key() == RetainedKey) It.Value().Owner = NewOwner;
+		else It.RemoveCurrent();
+		bSavedStateChanged = true;
+	}
+	if (bSavedStateChanged) State.Save();
 }

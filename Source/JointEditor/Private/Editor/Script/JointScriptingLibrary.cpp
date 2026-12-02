@@ -494,15 +494,11 @@ FJointScriptResult UJointScriptingLibrary::UnlinkJointManager(UJointManager* Tar
 		return FJointScriptResult::Failure(JointScriptErrorCodes::InvalidArgument, TEXT("Target Joint manager is null."));
 	}
 
-	const FString LinkedFile = FJointTextSync::GetLinkedFile(TargetJointManager);
-
 	FString Error;
 	if (!FJointTextSync::SetLink(TargetJointManager, FString(), Error))
 	{
 		return FJointScriptResult::Failure(JointScriptErrorCodes::InvalidArgument, Error);
 	}
-
-	if (!LinkedFile.IsEmpty()) FJointTextSync::ForgetSynced(LinkedFile);
 
 	JointScriptingLibraryHelpers::NotifyLinkChanged(TargetJointManager);
 

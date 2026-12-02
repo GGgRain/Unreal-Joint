@@ -3,6 +3,7 @@
 #include "Tests/JointScriptingTestTypes.h"
 
 #include "EdGraphNode_Comment.h"
+#include "Editor.h"
 #include "JointEdGraph.h"
 #include "JointEdGraphNode.h"
 #include "JointEdGraphSchemaActions.h"
@@ -11,12 +12,17 @@
 #include "JointManagerFactory.h"
 #include "Dom/JsonObject.h"
 #include "Editor/Script/JointScriptingLibrary.h"
+#include "Editor/Text/JointTextApplier.h"
 #include "Editor/Text/JointCatalogExporter.h"
 #include "Editor/Text/JointPropertyCodec.h"
+#include "Editor/Text/JointTextReader.h"
+#include "Editor/TransBuffer.h"
 #include "Misc/AutomationTest.h"
 #include "Node/Derived/JN_Foundation.h"
+#include "ScopedTransaction.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
+#include "UObject/StrongObjectPtr.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -409,6 +415,83 @@ bool FJointTextApplyFailureTest::RunTest(const FString& Parameters)
 	Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager, Export(Manager), FJointTextApplyOptions(), Plan);
 	TestTrue(TEXT("A matching document still reports a requested compile failure"),
 		!Result.bSucceeded && Result.ErrorCode == JointScriptErrorCodes::CompileFailed);
+
+	DestroyManager(Manager);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointTextApplyCompileValidationTest, "Joint.Editor.Scripting.Apply.CompileValidationPreservesHistory", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FJointTextApplyCompileValidationTest::RunTest(const FString& Parameters)
+{
+	using namespace JointTextApplyTests;
+
+	if (!TestTrue(TEXT("The editor has no active transaction"), GEditor && !GEditor->IsTransactionActive())) return false;
+
+	const TStrongObjectPtr<UTransactor> EditorTransactor(GEditor->Trans);
+	TGuardValue<decltype(GEditor->Trans)> RestoreTransactor(GEditor->Trans, GEditor->Trans);
+	UTransBuffer* TestTransactor = NewObject<UTransBuffer>();
+	TestTransactor->Initialize(1024 * 1024);
+	GEditor->Trans = TestTransactor;
+
+	UJointManager* Manager = CreateManager(TEXT("JM_CompileValidation"));
+	const FString InitialText = Export(Manager);
+	Manager->GetPackage()->SetDirtyFlag(false);
+
+	UJointScriptingTestInstancedObject* History = NewObject<UJointScriptingTestInstancedObject>(GetTransientPackage(), NAME_None, RF_Transactional);
+	History->Value = 0;
+	{
+		const FScopedTransaction Transaction(INVTEXT("First unrelated edit"));
+		History->Modify();
+		History->Value = 1;
+	}
+	{
+		const FScopedTransaction Transaction(INVTEXT("Second unrelated edit"));
+		History->Modify();
+		History->Value = 2;
+	}
+	TestTrue(TEXT("An unrelated edit can be undone"), GEditor->UndoTransaction());
+	const FGuid UndoId = TestTransactor->GetUndoContext().TransactionId;
+	const FGuid RedoId = TestTransactor->GetRedoContext().TransactionId;
+	TestTrue(TEXT("Both history entries exist"), UndoId.IsValid() && RedoId.IsValid());
+
+	FString Plan;
+	auto Validate = [this, Manager, &Plan](const FString& Text)
+	{
+		FJointTextDocument Document;
+		TArray<FJointScriptMessage> ParseMessages;
+		TestTrue(TEXT("Validation document parses"), FJointTextReader::Read(Text, Document, ParseMessages));
+		return FJointTextApplier::Apply(Manager, Document, FJointTextApplyOptions(), Plan, true);
+	};
+
+	const FJointScriptResult MatchingResult = Validate(InitialText);
+	TestTrue(TEXT("Compile validation succeeds on a matching document: ") + DescribeMessages(MatchingResult), MatchingResult.bSucceeded);
+	TestEqual(TEXT("Matching document has no planned operations"), ParseJson(Plan)->GetArrayField(TEXT("operations")).Num(), 0);
+	TestFalse(TEXT("Matching validation preserves a clean package"), Manager->GetPackage()->IsDirty());
+
+	const FString BrokenText = FString::Printf(TEXT(R"JSON({ "format": "joint-text", "version": 1, "asset": "%s", "graphs": [{ "id": "root", "nodes": [
+		{ "id": "manager", "kind": "manager" }, { "id": "line", "class": "%s", "fragments": [{ "id": "line.broken", "class": "%s" }] }
+	] }] })JSON"), *Manager->GetPackage()->GetName(), *UJN_Foundation::StaticClass()->GetPathName(), *UJointScriptingTestFragment_CompileError::StaticClass()->GetPathName());
+	const FJointScriptResult ChangedResult = Validate(BrokenText);
+	TestEqual(TEXT("Validation compiles the proposed graph"), ChangedResult.ErrorCode, JointScriptErrorCodes::CompileFailed);
+	TestEqual(TEXT("Validation restores the original graph"), Export(Manager), InitialText);
+	TestFalse(TEXT("Validation restores a clean package after changes"), Manager->GetPackage()->IsDirty());
+
+	TestTrue(TEXT("Validation restores the editor transactor"), GEditor->Trans == TestTransactor);
+	TestTrue(TEXT("Validation preserves the unrelated undo entry"), TestTransactor->GetUndoContext().TransactionId == UndoId);
+	TestTrue(TEXT("Validation preserves the unrelated redo entry"), TestTransactor->GetRedoContext().TransactionId == RedoId);
+	TestEqual(TEXT("Validation leaves the unrelated edit in place"), History->Value, 1);
+	TestTrue(TEXT("Redo still replays the second unrelated edit"), GEditor->RedoTransaction());
+	TestEqual(TEXT("Redo restores the unrelated value"), History->Value, 2);
+
+	FJointTextApplyOptions SkipCompile;
+	SkipCompile.bCompile = false;
+	const FJointScriptResult BrokenApply = UJointScriptingLibrary::ApplyTextToJointManager(Manager, BrokenText, SkipCompile, Plan);
+	TestTrue(TEXT("Set up an unchanged graph with a compile error"), BrokenApply.bSucceeded);
+	const FString BrokenExport = Export(Manager);
+	const FJointScriptResult BrokenMatchingResult = Validate(BrokenExport);
+	TestEqual(TEXT("Validation also compiles an unchanged graph"), BrokenMatchingResult.ErrorCode, JointScriptErrorCodes::CompileFailed);
+	TestEqual(TEXT("The unchanged graph still exports as before"), Export(Manager), BrokenExport);
 
 	DestroyManager(Manager);
 	return true;

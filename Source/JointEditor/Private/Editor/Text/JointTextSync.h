@@ -6,13 +6,14 @@
 
 class UJointManager;
 struct FAssetData;
+struct FSoftObjectPath;
 
 /**
  * Links between Joint managers and their Joint text documents, and the record of what was last synced.
  *
  * - The link is stored in the manager's root graph (UJointEdGraph::TextSource) as a path relative to the project directory,
  *   and exposed as the asset registry tag "JointTextSource", so the linked managers can be listed without loading them.
- * - The sync record (<Project>/Saved/JointText/SyncState.json) keeps the hash of the document last synchronized with a saved manager.
+ * - The sync record (<Project>/Saved/JointText/SyncState.json) keeps the linked manager's object path and the last synchronized document hash.
  *   Unsaved changes are tracked only for the current editor session to suppress duplicate watcher events.
  */
 class FJointTextSync
@@ -49,9 +50,9 @@ public:
 	static FString HashText(const FString& Text);
 
 	/**
-	 * The document's synchronized hash. File watchers can include the unsaved manager's hash.
+	 * The document's synchronized hash for this manager. File watchers can include the unsaved manager's hash.
 	 */
-	static FString GetRecordedHash(const FString& FilePath, bool bIncludeUnsaved = false);
+	static FString GetRecordedHash(const FSoftObjectPath& Owner, const FString& FilePath, bool bIncludeUnsaved = false);
 
 	/**
 	 * Record the text only when it is the manager's linked document. Persist the hash when the manager has been saved.
@@ -67,9 +68,12 @@ public:
 	static void RecordSavedLink(UJointManager* Manager);
 
 	/**
-	 * Remove the record of the document (ex, when it is unlinked).
+	 * Forget an unsaved sync when the live link changes.
 	 */
-	static void ForgetSynced(const FString& FilePath);
+	static void ForgetPendingSync(const FSoftObjectPath& Owner, const FString& FilePath);
+
+	/** Remove the old owner's records. A rename can carry forward the saved baseline for the retained link. */
+	static void UpdateManagerPath(const FSoftObjectPath& PreviousOwner, const FSoftObjectPath& NewOwner, const FString& RetainedFile);
 
 	/**
 	 * Absolute, normalized path used as the key of the sync record and the links.

@@ -24,6 +24,7 @@
 #include "Node/JointFragment.h"
 #include "Node/JointNodeBase.h"
 #include "UObject/Package.h"
+#include "UObject/StrongObjectPtr.h"
 
 #define LOCTEXT_NAMESPACE "JointTextApplier"
 
@@ -1309,30 +1310,45 @@ namespace JointTextApplierHelpers
 				return false;
 			}
 
-			//Commandlets initialize the editor without its interactive undo buffer.
+			//Validation must preserve the editor's undo and redo history. Commandlets may have no buffer at all.
+			const TStrongObjectPtr<UTransactor> EditorTransactor(GEditor->Trans);
 			TGuardValue<decltype(GEditor->Trans)> RestoreTransactor(GEditor->Trans, GEditor->Trans);
-			if (IsRunningCommandlet() && !GEditor->Trans)
+			if (bValidateCompile || (IsRunningCommandlet() && !GEditor->Trans))
 			{
 				UTransBuffer* Transactor = NewObject<UTransBuffer>();
 				Transactor->Initialize(256 * 1024 * 1024);
 				GEditor->Trans = Transactor;
 			}
 
+			UTransactor* const Transactor = GEditor->Trans;
 			UPackage* Package = Manager->GetPackage();
 			const bool bWasDirty = Package->IsDirty();
 			const FString OldPackageNamespace = TextNamespaceUtil::GetPackageNamespace(Package);
+			FGuid TransactionId;
 			bool bSucceeded;
 
 			{
 				const FScopedTransaction Transaction(LOCTEXT("ApplyJointText", "Apply Joint Text"), !bOuterTransaction);
-				if (!bOuterTransaction && !Transaction.IsOutstanding())
+				if (Transaction.IsOutstanding()) TransactionId = Transactor->GetUndoContext(false).TransactionId;
+				if (!bOuterTransaction && !TransactionId.IsValid())
 				{
 					Result.Message = TEXT("Joint text apply requires transaction support to restore failed edits.");
 					return false;
 				}
 
-				//Record an undo entry for compile-only validation, even when the graph already matches.
-				if (bValidateCompile) Manager->Modify();
+				if (bValidateCompile)
+				{
+					//Compilation updates editor node diagnostics and runs node instance hooks even without planned edits.
+					Manager->Modify(false);
+					for (const TPair<FString, UEdGraphNode*>& Pair : CurrentNodesById)
+					{
+						if (UJointEdGraphNode* Node = Cast<UJointEdGraphNode>(Pair.Value))
+						{
+							Node->Modify(false);
+							if (UJointNodeBase* Instance = Node->GetCastedNodeInstance()) Instance->Modify(false);
+						}
+					}
+				}
 				bSucceeded = Operations.IsEmpty() || ExecuteSteps();
 				if (bSucceeded && (Options.bCompile || bValidateCompile))
 				{
@@ -1356,8 +1372,11 @@ namespace JointTextApplierHelpers
 				return false;
 			}
 
-			//Cancel only discards the transaction record. Undo restores the recorded objects.
-			if (!GEditor->UndoTransaction(false))
+			//The engine can discard a transaction that produced no delta. Undo only our transaction if it remains.
+			const int32 TransactionIndex = Transactor->FindTransactionIndex(TransactionId);
+			const FTransaction* Transaction = Transactor->GetTransaction(TransactionIndex);
+			if (GEditor->Trans != Transactor || (Transaction && (Transactor->GetUndoContext(false).TransactionId != TransactionId
+				|| Transaction->HasExpired() || !GEditor->UndoTransaction(false))))
 			{
 				Error(TEXT("The transaction could not restore the Joint manager."));
 				if (Result.Message.IsEmpty()) Result.Message = TEXT("Failed to restore the Joint manager.");
