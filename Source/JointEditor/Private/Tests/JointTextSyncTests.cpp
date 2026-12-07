@@ -177,6 +177,20 @@ bool FJointTextSyncLinkTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("The duplicate manager remains unlinked"), UJointScriptingLibrary::GetLinkedTextFilePath(Other).IsEmpty());
 	DestroyManager(Other);
 
+	//A Joint actor plays a duplicate of its manager, outered to the actor. It must not block the link of the asset.
+	UJointManager* RuntimeOwner = UJointScriptingLibrary::CreateTransientJointManager();
+	UJointManager* RuntimeCopy = DuplicateObject<UJointManager>(Manager, RuntimeOwner);
+	TestEqual(TEXT("The runtime duplicate carries the link"), FJointTextSync::GetLinkedFile(RuntimeCopy), Document);
+	TestTrue(TEXT("A runtime duplicate doesn't block linking"), UJointScriptingLibrary::LinkJointManagerToTextFile(Manager, Document, false).bSucceeded);
+	RuntimeCopy->MarkAsGarbage();
+	RuntimeOwner->MarkAsGarbage();
+
+	const FString SourceFile = GetDocumentDirectory() / TEXT("JM_SyncLinkTest.jdsl");
+	WriteFile(SourceFile, TEXT("source"));
+	TestFalse(TEXT("Only .json files are written"), UJointScriptingLibrary::ExportJointManagerToFile(Manager, SourceFile, FJointTextExportOptions()).bSucceeded);
+	TestEqual(TEXT("A file of another format is kept"), ReadFile(SourceFile), FString(TEXT("source")));
+	IFileManager::Get().Delete(*SourceFile, false, true, true);
+
 	//An existing document that differs is neither overwritten nor applied.
 	const FString Changed = JointTextSyncTests::AddNode(ReadFile(Document), TEXT("added"));
 	WriteFile(Document, Changed);

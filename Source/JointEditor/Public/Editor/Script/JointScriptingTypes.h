@@ -147,7 +147,8 @@ public:
 	bool bAllowAssetMismatch = false;
 
 	/**
-	 * Compile the manager after applying. Compile errors make the result fail, but the applied changes stay so they can be inspected.
+	 * Compile the manager after applying. Compile errors make the result fail and the changes are reverted, unless an enclosing transaction is open: its owner reverts them then.
+	 * Turn it off to apply a document that doesn't compile yet.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Joint Scripting")
 	bool bCompile = true;

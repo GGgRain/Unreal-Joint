@@ -172,7 +172,8 @@ namespace JointTextSyncHelpers
 		TSet<FString> LoadedPackages;
 		for (TObjectIterator<UJointManager> It; It; ++It)
 		{
-			if (It->HasAnyFlags(RF_ClassDefaultObject)) continue;
+			//Joint actors play a duplicate of their manager, and a duplicate carries the link of its source. Only assets own a document.
+			if (!It->IsAsset()) continue;
 
 			const FString Package = It->GetPackage()->GetName();
 			LoadedPackages.Add(Package);

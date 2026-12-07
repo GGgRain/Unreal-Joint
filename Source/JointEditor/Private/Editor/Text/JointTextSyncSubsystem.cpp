@@ -142,7 +142,8 @@ void UJointTextSyncSubsystem::RefreshLinks()
 	//Loaded managers may have links that are not saved yet.
 	for (TObjectIterator<UJointManager> It; It; ++It)
 	{
-		if (!It->HasAnyFlags(RF_ClassDefaultObject)) UpdateLink(*It);
+		//The runtime duplicates that Joint actors play carry the link of their source, but don't own it.
+		if (It->IsAsset()) UpdateLink(*It);
 	}
 
 	UpdateWatchedDirectories();

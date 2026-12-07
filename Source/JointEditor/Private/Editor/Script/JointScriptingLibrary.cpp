@@ -268,6 +268,13 @@ FJointScriptResult UJointScriptingLibrary::ExportJointManagerToFile(UJointManage
 {
 	const FString FinalPath = FilePath.IsEmpty() ? GetTextFilePath(TargetJointManager) : FPaths::ConvertRelativePathToFull(FilePath);
 
+	//Never write JSON over a file of another format. (ex, the source that a document is generated from)
+	if (!FinalPath.EndsWith(TEXT(".json")))
+	{
+		return FJointScriptResult::Failure(JointScriptErrorCodes::InvalidArgument,
+			FString::Printf(TEXT("[%s] can't be written: Joint text documents must have the .json extension."), *FinalPath));
+	}
+
 	FString Text;
 	FJointScriptResult Result = ExportJointManagerToText(TargetJointManager, Options, Text);
 
