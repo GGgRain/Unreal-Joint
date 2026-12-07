@@ -394,6 +394,17 @@ UPROPERTY() TMap<FGuid, FJointNodeSource> NodeSources;   // 에디터 노드 gui
 | 그래프 에디터 | 노드의 출처(`GetNodeSource`): 툴팁에 파일·형식·버전, "Open Source"로 파일의 해당 위치 열기 |
 | Joint 매니저 에셋 메뉴 | "파일에 연결…", "파일로 내보내기…"(형식을 골라 `Export`, 예: `.jdsl` 파일 만들기) |
 | 썸네일 오버레이 | `JointFileLink` 태그 |
+| 다른 플러그인의 동작 | `FJointFileLinkActions`(`Public/Editor/FileLink/JointFileLinkActions.h`): 플러그인이 동작과 그 표시 위치를 등록하면 Joint가 자기 위젯으로 보여 줌(아래) |
+
+다른 플러그인은 위치마다 위젯이나 툴 메뉴를 만들지 않고, API 하나로 파일 연결 UI를 확장합니다. 동작(`FJointFileLinkAction`)은 이름, 소유자(플러그인), 레이블, 툴팁, 아이콘, `Execute`와 선택 사항인 `CanExecute`, 그리고 표시 위치(`EJointFileLinkActionPlace`)를 가집니다.
+
+| 위치 | 표시 | 컨텍스트 |
+|---|---|---|
+| `FileLinksTab` | File Links 탭 동작 막대의 버튼. 소유자별로 묶이고 Joint 묶음이 먼저 | `PackagePath` `/Game` |
+| `ContentBrowserFolder` | 콘텐츠 브라우저 폴더 메뉴의 "Joint Files" 섹션 항목 | 폴더의 `PackagePath` |
+| `LinkedManager` | File Links 탭 각 행의 아이콘 버튼(Joint 버튼 뒤, 툴팁에 소유자 표시)과 에셋 메뉴 "Joint File Link" 섹션의 항목. 동작에 `Format`이 있으면 그 형식(또는 자식 클래스)의 연결에만 | `Manager`(불러옴), `Link` |
+
+`StartupModule`에서 등록하고 `ShutdownModule`에서 `UnregisterOwner`를 부릅니다. 열린 탭은 변경을 따라갑니다(`OnActionsChanged`). Joint도 자기 Import File…을 같은 방식으로 등록합니다. JointDSL은 New Joint DSL File…을 등록합니다(`FileLinksTab`, `ContentBrowserFolder`).
 
 ### 5.7 텍스트 시스템 데이터
 
@@ -573,6 +584,7 @@ CookingGame에서는 `DM_*` Joint 매니저 7개가 해당합니다.
   - 그래프 에디터: 노드의 연결 표시가 파일·줄·형식·버전을 보여 줌. 노드 메뉴 "Open Source"가 프로젝트의 소스 코드 편집기(`ISourceCodeAccessor::OpenFileAtLine`)로 노드 위치를 열고, 안 되면 파일 종류의 기본 프로그램으로 엶.
   - 썸네일 오버레이: `JointFileLink` 태그로 파일과 형식이 담긴 연결 아이콘을 보여 줌. 더 이상 에셋을 불러오지 않음.
   - 가져오기 대화상자에 필요해 추가: `FJointApplyOptions::Format`(연결되지 않은 파일의 형식, 커맨드릿 `apply -format=`, Python `apply(..., format=)`).
+  - 이후(2026-12-08): 탭이 Joint 위젯을 씀(`SJointOutlineButton`: 헤더와 동작 막대의 레이블 버튼, 행의 아이콘 버튼, 상태 아이콘). 툴 메뉴 `JointEditor.FileLinks.Toolbar`는 `FJointFileLinkActions`(5.6)로 바뀌었고, 이 API가 콘텐츠 브라우저 폴더 메뉴의 "Joint Files" 섹션과 연결된 Joint 매니저의 에셋 메뉴도 채움. 에셋 메뉴의 "Joint File Link" 섹션은 예전 방식의 `FJointManagerActions::GetActions`에서 `ContentBrowser.AssetContextMenu.JointManager`의 툴 메뉴 섹션으로 옮김: 콘텐츠 브라우저는 `GetActions`를 자기 섹션 안에서 부르는데, 그 안에서 `BeginSection`이 assert에 걸려 Joint 매니저를 우클릭하면 에디터가 멈췄음. 이 섹션은 에셋 레지스트리 태그(또는 불러온 Joint 매니저)에서 링크를 읽고, 항목을 실행할 때만 Joint 매니저를 불러옴.
 
 ### 4단계: 정리
 
@@ -627,6 +639,8 @@ CookingGame에서는 `DM_*` Joint 매니저 7개가 해당합니다.
 ### 9.4 3단계
 
 - `Ui.ListsWithoutLoading`: File Links 탭이 불러오지 않은 Joint 매니저의 저장된 연결을 에셋 레지스트리로 나열하고, 그 뒤에도 Joint 매니저는 불러와지지 않음(완료).
+- `Ui.AssetMenu`: 예전 방식의 에셋 동작이 열린 섹션 안에서 실행되고, 툴 메뉴에 연결된 Joint 매니저용 항목이 있는 "Joint File Link" 섹션이 있음(완료).
+- `Ui.PluginActions`: 플러그인의 동작이 위치별로 나열되고, 연결의 형식으로 걸러지며(자식 형식도 맞음), Joint 동작이 먼저 옴. 같은 이름은 동작을 바꾸고, `UnregisterOwner`는 지우며, 변경마다 알림(완료).
 
 ## 10. 위험
 

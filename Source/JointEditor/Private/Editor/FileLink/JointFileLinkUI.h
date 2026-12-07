@@ -20,6 +20,10 @@ public:
 	static void RegisterMessageLog();
 	static void UnregisterMessageLog();
 
+	/** Register Joint's own file link actions (FJointFileLinkActions) and the "Joint Files" section of the Content Browser folder menu that shows the actions. */
+	static void RegisterActions();
+	static void UnregisterActions();
+
 	/** Write the result to the Joint Files Message Log page: a line for the result, and one per message with a link to its position. */
 	static void LogResult(const FText& Title, const FJointScriptResult& Result);
 

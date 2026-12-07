@@ -388,6 +388,17 @@ A link stores only the options that differ from the format's class defaults, as 
 | Graph editor | A node's source (`GetNodeSource`): file, format and version in the tooltip; "Open Source" opens the file at the node's position |
 | Joint manager asset menu | "Link to File…", "Export to File…" (`Export` with a format, ex) to create a `.jdsl` file) |
 | Thumbnail overlay | The `JointFileLink` tag |
+| Actions of other plugins | `FJointFileLinkActions` (`Public/Editor/FileLink/JointFileLinkActions.h`): a plugin registers an action with its places, and Joint shows it with its own widgets (below) |
+
+Other plugins extend the file link UI with one API, not with widgets or tool menus of each place. An action (`FJointFileLinkAction`) has a name, its owner (the plugin), a label, a tooltip, an icon, an `Execute` and an optional `CanExecute`, and the places it is shown in (`EJointFileLinkActionPlace`):
+
+| Place | Shown as | Context |
+|---|---|---|
+| `FileLinksTab` | A button in the actions bar of the File Links tab, in the group of its owner (Joint's group first) | `PackagePath` `/Game` |
+| `ContentBrowserFolder` | An entry of the "Joint Files" section of the Content Browser folder menu | `PackagePath` of the folder |
+| `LinkedManager` | An icon button of each row of the File Links tab (after Joint's, the tooltip names the owner), and an entry of the "Joint File Link" section of the asset menu; only for links of the action's `Format` (or a child class) when it has one | `Manager` (loaded), `Link` |
+
+Register in `StartupModule`, `UnregisterOwner` in `ShutdownModule`; the open tab follows (`OnActionsChanged`). Joint registers its own Import File… the same way. JointDSL registers New Joint DSL File… (`FileLinksTab`, `ContentBrowserFolder`).
 
 ### 5.7 Text system data
 
@@ -567,6 +578,7 @@ Scope:
   - Graph editor: the node's link indicator shows file, line, format and version; node menu "Open Source" opens the file at the node's position in the project's source code editor (`ISourceCodeAccessor::OpenFileAtLine`), else with the application of its type.
   - Thumbnail overlay: a link icon with file and format from the `JointFileLink` tag; it no longer loads the asset.
   - Needed by the import dialog: `FJointApplyOptions::Format` (the format of a file that isn't linked; commandlet `apply -format=`, Python `apply(..., format=)`).
+  - Later (2026-12-08): the tab uses Joint's widgets (`SJointOutlineButton`: labeled buttons in the header and the actions bar, icon buttons in the rows, a state icon); the tool menu `JointEditor.FileLinks.Toolbar` is replaced by `FJointFileLinkActions` (5.6), which also fills the "Joint Files" section of the Content Browser folder menu and the asset menu of linked Joint managers. The "Joint File Link" section of the asset menu moved from the legacy `FJointManagerActions::GetActions` to a tool menu section of `ContentBrowser.AssetContextMenu.JointManager`: the Content Browser runs `GetActions` inside its own section, where `BeginSection` asserted (right click on a Joint manager stopped the editor). The section reads the links from the asset registry tags (or the loaded Joint managers) and loads the Joint managers only when an entry runs.
 
 ### Phase 4: clean up
 
@@ -621,6 +633,8 @@ A test format in `JointScriptingTestTypes.h` (one line per node, with an `includ
 ### 9.4 Phase 3
 
 - `Ui.ListsWithoutLoading`: the File Links tab lists a saved link of an unloaded Joint manager from the asset registry, and the Joint manager is still unloaded after (done).
+- `Ui.AssetMenu`: the legacy asset actions run inside an open section, and the tool menu has the "Joint File Link" section with its entries for a linked Joint manager (done).
+- `Ui.PluginActions`: the actions of a plugin are listed by place, filtered by the format of a link (a child format matches), Joint's first; the same name replaces an action, `UnregisterOwner` removes them, and each change is announced (done).
 
 ## 10. Risks
 

@@ -3,22 +3,25 @@
 #include "SJointFileLinksTab.h"
 
 #include "Editor.h"
+#include "JointAdvancedWidgets.h"
 #include "JointEditorStyle.h"
 #include "JointFileLinkUI.h"
 #include "JointManager.h"
 #include "SJointFileLinkDialog.h"
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "Editor/FileLink/JointFileLinkActions.h"
 #include "Editor/Script/JointScriptingLibrary.h"
 #include "Framework/Docking/TabManager.h"
-#include "ToolMenus.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Docking/SDockTab.h"
-#include "Widgets/Input/SButton.h"
+#include "Widgets/Images/SImage.h"
 #include "Widgets/Layout/SBorder.h"
+#include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/Layout/SSplitter.h"
+#include "Widgets/Layout/SWrapBox.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Widgets/Views/SHeaderRow.h"
 #include "Widgets/Views/STableRow.h"
@@ -44,9 +47,14 @@ namespace JointFileLinksTabHelpers
 		return Relative;
 	}
 
+	const FSlateBrush* GetEditorBrush(const FName Name)
+	{
+		return FJointEditorStyle::GetUEEditorSlateStyleSet().GetBrush(Name);
+	}
+
 	FText GetStateText(const FJointFileLinkRow& Row)
 	{
-		if (!Row.bChecked) return LOCTEXT("NotChecked", "-");
+		if (!Row.bChecked) return LOCTEXT("NotChecked", "Not checked");
 
 		switch (Row.LastResult.State)
 		{
@@ -56,6 +64,19 @@ namespace JointFileLinksTabHelpers
 		case EJointLinkState::MissingAsset: return LOCTEXT("MissingAsset", "Asset missing");
 		case EJointLinkState::FormatChanged: return LOCTEXT("FormatChanged", "Format changed");
 		default: return LOCTEXT("Error", "Error");
+		}
+	}
+
+	const FSlateBrush* GetStateIcon(const FJointFileLinkRow& Row)
+	{
+		if (!Row.bChecked) return nullptr;
+
+		switch (Row.LastResult.State)
+		{
+		case EJointLinkState::InSync: return GetEditorBrush("Icons.SuccessWithColor");
+		case EJointLinkState::Drift:
+		case EJointLinkState::FormatChanged: return GetEditorBrush("Icons.WarningWithColor");
+		default: return GetEditorBrush("Icons.ErrorWithColor");
 		}
 	}
 
@@ -70,6 +91,62 @@ namespace JointFileLinksTabHelpers
 		case EJointLinkState::FormatChanged: return FLinearColor(1.f, 0.75f, 0.2f);
 		default: return FLinearColor(1.f, 0.35f, 0.3f);
 		}
+	}
+
+	/** A Joint button with an icon and a label: the header and the actions bar. */
+	TSharedRef<SWidget> MakeLabeledButton(const FSlateBrush* Icon, const FText& Label, const FText& ToolTip, FOnClicked OnClicked, const TAttribute<bool>& IsEnabled = true)
+	{
+		return SNew(SJointOutlineButton)
+			.ContentPadding(FJointEditorStyle::Margin_Normal)
+			.ToolTipText(ToolTip)
+			.IsEnabled(IsEnabled)
+			.OnClicked(OnClicked)
+			[
+				SNew(SHorizontalBox)
+				.Visibility(EVisibility::HitTestInvisible)
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(FJointEditorStyle::Margin_Tiny)
+				[
+					SNew(SImage)
+					.Image(Icon)
+					.DesiredSizeOverride(FVector2D(16, 16))
+				]
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(FJointEditorStyle::Margin_Tiny)
+				[
+					SNew(STextBlock)
+					.Text(Label)
+					.TextStyle(FJointEditorStyle::Get(), "JointUI.TextBlock.Regular.h4")
+				]
+			];
+	}
+
+	/** A small Joint icon button, as the buttons on the graph nodes: the actions of a row. */
+	TSharedRef<SWidget> MakeIconButton(const FSlateBrush* Icon, const FText& ToolTip, FOnClicked OnClicked, const TAttribute<bool>& IsEnabled = true)
+	{
+		return SNew(SJointOutlineButton)
+			.NormalColor(FLinearColor::Transparent)
+			.HoverColor(FLinearColor(0.06f, 0.06f, 0.1f, 1))
+			.OutlineNormalColor(FLinearColor::Transparent)
+			.ContentPadding(FJointEditorStyle::Margin_Tiny)
+			.ToolTipText(ToolTip)
+			.IsEnabled(IsEnabled)
+			.OnClicked(OnClicked)
+			[
+				SNew(SImage)
+				.Image(Icon)
+				.DesiredSizeOverride(FVector2D(16, 16))
+			];
+	}
+
+	/** The tooltip of a plugin action: its tooltip, and which plugin added it. */
+	FText GetActionToolTip(const FJointFileLinkAction& Action)
+	{
+		return FText::Format(LOCTEXT("ActionToolTip", "{0}\n\nAdded by {1}."), Action.ToolTip.IsEmpty() ? Action.Label : Action.ToolTip, FText::FromName(Action.Owner));
 	}
 }
 
@@ -89,7 +166,7 @@ public:
 	{
 		Row = InArgs._Row;
 		Tab = InArgs._Tab;
-		SMultiColumnTableRow::Construct(FSuperRowType::FArguments().Padding(2), OwnerTable);
+		SMultiColumnTableRow::Construct(FSuperRowType::FArguments().Padding(FJointEditorStyle::Margin_Tiny), OwnerTable);
 	}
 
 	virtual TSharedRef<SWidget> GenerateWidgetForColumn(const FName& ColumnName) override
@@ -100,28 +177,47 @@ public:
 
 		if (ColumnName == JointFileLinksTabColumns::Asset)
 		{
-			return SNew(STextBlock).Text(FText::FromString(FPackageName::GetShortName(Linked.Asset))).ToolTipText(FText::FromString(Linked.Asset));
+			return MakeCell(SNew(STextBlock)
+				.Text(FText::FromString(FPackageName::GetShortName(Linked.Asset)))
+				.TextStyle(FJointEditorStyle::Get(), "JointUI.TextBlock.Regular.h4")
+				.ToolTipText(FText::FromString(Linked.Asset)));
 		}
 
 		if (ColumnName == JointFileLinksTabColumns::File)
 		{
-			return SNew(STextBlock).Text(FText::FromString(ToProjectRelative(Linked.File))).ToolTipText(FText::FromString(Linked.File));
+			return MakeCell(SNew(STextBlock).Text(FText::FromString(ToProjectRelative(Linked.File))).ToolTipText(FText::FromString(Linked.File)));
 		}
 
 		if (ColumnName == JointFileLinksTabColumns::Format)
 		{
 			UClass* FormatClass = Linked.Format.Get();
-			return SNew(STextBlock)
+			return MakeCell(SNew(STextBlock)
 				.Text(FormatClass ? FJointFileLinkUI::GetFormatName(FormatClass) : FText::FromString(Linked.Format.GetAssetName()))
-				.ToolTipText(FText::FromString(Linked.Format.ToString()));
+				.ToolTipText(FText::FromString(Linked.Format.ToString())));
 		}
 
 		if (ColumnName == JointFileLinksTabColumns::State)
 		{
 			const TSharedPtr<FJointFileLinkRow> RowPtr = Row;
-			return SNew(STextBlock)
-				.Text_Lambda([RowPtr]() { return GetStateText(*RowPtr); })
-				.ColorAndOpacity_Lambda([RowPtr]() { return GetStateColor(*RowPtr); });
+			return MakeCell(SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(0, 0, 4, 0)
+				[
+					SNew(SImage)
+					.Image_Lambda([RowPtr]() { return GetStateIcon(*RowPtr); })
+					.Visibility_Lambda([RowPtr]() { return RowPtr->bChecked ? EVisibility::Visible : EVisibility::Collapsed; })
+					.DesiredSizeOverride(FVector2D(14, 14))
+				]
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				[
+					SNew(STextBlock)
+					.Text_Lambda([RowPtr]() { return GetStateText(*RowPtr); })
+					.ColorAndOpacity_Lambda([RowPtr]() { return GetStateColor(*RowPtr); })
+				]);
 		}
 
 		return MakeActions();
@@ -129,79 +225,95 @@ public:
 
 private:
 
-	TSharedRef<SWidget> MakeButton(const FText& Text, const FText& ToolTip, TFunction<void(UJointManager*)> Action, const bool bNeedsManager = true)
+	static TSharedRef<SWidget> MakeCell(const TSharedRef<SWidget>& Content)
+	{
+		return SNew(SBox).VAlign(VAlign_Center).Padding(FJointEditorStyle::Margin_Tiny)[Content];
+	}
+
+	/** A button that loads the Joint manager of the row, runs the action and checks the row again. */
+	TSharedRef<SWidget> MakeButton(const FSlateBrush* Icon, const FText& ToolTip, TFunction<void(UJointManager*)> Action)
 	{
 		const TSharedPtr<FJointFileLinkRow> RowPtr = Row;
 		const TWeakPtr<SJointFileLinksTab> WeakTab = Tab;
 
-		return SNew(SButton)
-			.Text(Text)
-			.ToolTipText(ToolTip)
-			.ContentPadding(FMargin(4, 1))
-			.OnClicked_Lambda([RowPtr, WeakTab, Action, bNeedsManager]()
-			{
-				UJointManager* Manager = bNeedsManager ? SJointFileLinksTab::LoadManager(RowPtr) : nullptr;
-				if (bNeedsManager && !Manager) return FReply::Handled();
+		return JointFileLinksTabHelpers::MakeIconButton(Icon, ToolTip, FOnClicked::CreateLambda([RowPtr, WeakTab, Action]()
+		{
+			UJointManager* Manager = SJointFileLinksTab::LoadManager(RowPtr);
+			if (!Manager) return FReply::Handled();
 
-				Action(Manager);
+			Action(Manager);
 
-				//The operation may have changed the state: check the row again.
-				if (const TSharedPtr<SJointFileLinksTab> PinnedTab = WeakTab.Pin()) PinnedTab->Check(RowPtr);
-				return FReply::Handled();
-			});
+			//The operation may have changed the state: check the row again.
+			if (const TSharedPtr<SJointFileLinksTab> PinnedTab = WeakTab.Pin()) PinnedTab->Check(RowPtr);
+			return FReply::Handled();
+		}));
 	}
 
 	TSharedRef<SWidget> MakeActions()
 	{
+		using namespace JointFileLinksTabHelpers;
+
 		const TSharedPtr<FJointFileLinkRow> RowPtr = Row;
 
-		return SNew(SHorizontalBox)
-			+ SHorizontalBox::Slot().AutoWidth().Padding(1, 0)
+		const TSharedRef<SHorizontalBox> ButtonsBox = SNew(SHorizontalBox);
+
+		const auto Add = [&ButtonsBox](const TSharedRef<SWidget>& Widget)
+		{
+			ButtonsBox->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(1, 0)[Widget];
+		};
+
+		Add(MakeButton(GetEditorBrush("Icons.Refresh"), LOCTEXT("CheckTooltip", "Check: compare the Joint manager with its file (Status). Loads the Joint manager."), [](UJointManager*) {}));
+		Add(MakeButton(GetEditorBrush("Icons.Import"), LOCTEXT("ApplyTooltip", "Apply...: apply the file to the Joint manager after a dry run that shows what changes. Not saved."),
+			[](UJointManager* Manager) { FJointFileLinkUI::ApplyWithPreview(Manager); }));
+		Add(MakeButton(GetEditorBrush("Icons.Export"), LOCTEXT("ExportTooltip", "Export: write the Joint manager to its file, when the link can be written."),
+			[](UJointManager* Manager) { FJointFileLinkUI::ExportLinkedFile(Manager); }));
+		Add(MakeButton(GetEditorBrush("Icons.Link"), LOCTEXT("RelinkTooltip", "Link...: link the Joint manager to another file or format."),
+			[](UJointManager* Manager) { SJointFileLinkDialog::Open(SJointFileLinkDialog::EMode::Link, Manager); }));
+		Add(MakeButton(GetEditorBrush("Icons.Unlink"), LOCTEXT("UnlinkTooltip", "Unlink: remove the link and save the Joint manager. The file is kept."),
+			[](UJointManager* Manager) { FJointFileLinkUI::Unlink(Manager); }));
+
+		Add(MakeIconButton(GetEditorBrush("Icons.Edit"), LOCTEXT("OpenTooltip", "Open the file."), FOnClicked::CreateLambda([RowPtr]()
+		{
+			FJointFileLinkUI::OpenFile(RowPtr->Linked.File);
+			return FReply::Handled();
+		})));
+
+		Add(MakeIconButton(GetEditorBrush("Icons.BrowseContent"), LOCTEXT("BrowseTooltip", "Find the Joint manager in the Content Browser."), FOnClicked::CreateLambda([RowPtr]()
+		{
+			const FAssetData AssetData = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get()
+				.GetAssetByObjectPath(FSoftObjectPath(RowPtr->Linked.Asset + TEXT(".") + FPackageName::GetShortName(RowPtr->Linked.Asset)));
+			if (GEditor && AssetData.IsValid()) GEditor->SyncBrowserToObjects(TArray<FAssetData>{AssetData});
+			return FReply::Handled();
+		})));
+
+		//The actions of plugins for the links of this format, after a separator.
+		FJointFileLinkActionContext FilterContext;
+		FilterContext.Link.File = RowPtr->Linked.File;
+		FilterContext.Link.Format = RowPtr->Linked.Format;
+
+		const TArray<FJointFileLinkAction> PluginActions = FJointFileLinkActions::GetActions(EJointFileLinkActionPlace::LinkedManager, FilterContext);
+
+		if (PluginActions.Num() > 0)
+		{
+			ButtonsBox->AddSlot().AutoWidth().VAlign(VAlign_Fill).Padding(4, 2)
 			[
-				MakeButton(LOCTEXT("Check", "Check"), LOCTEXT("CheckTooltip", "Compare the Joint manager with its file (Status). Loads the Joint manager."), [](UJointManager*) {})
-			]
-			+ SHorizontalBox::Slot().AutoWidth().Padding(1, 0)
-			[
-				MakeButton(LOCTEXT("Apply", "Apply..."), LOCTEXT("ApplyTooltip", "Apply the file to the Joint manager after a dry run that shows what changes. Not saved."),
-					[](UJointManager* Manager) { FJointFileLinkUI::ApplyWithPreview(Manager); })
-			]
-			+ SHorizontalBox::Slot().AutoWidth().Padding(1, 0)
-			[
-				MakeButton(LOCTEXT("Export", "Export"), LOCTEXT("ExportTooltip", "Write the Joint manager to its file, when the link can be written."),
-					[](UJointManager* Manager) { FJointFileLinkUI::ExportLinkedFile(Manager); })
-			]
-			+ SHorizontalBox::Slot().AutoWidth().Padding(1, 0)
-			[
-				MakeButton(LOCTEXT("Relink", "Link..."), LOCTEXT("RelinkTooltip", "Link the Joint manager to another file or format."),
-					[](UJointManager* Manager) { SJointFileLinkDialog::Open(SJointFileLinkDialog::EMode::Link, Manager); })
-			]
-			+ SHorizontalBox::Slot().AutoWidth().Padding(1, 0)
-			[
-				MakeButton(LOCTEXT("Unlink", "Unlink"), LOCTEXT("UnlinkTooltip", "Remove the link and save the Joint manager. The file is kept."),
-					[](UJointManager* Manager) { FJointFileLinkUI::Unlink(Manager); })
-			]
-			+ SHorizontalBox::Slot().AutoWidth().Padding(1, 0)
-			[
-				SNew(SButton)
-				.Text(LOCTEXT("Open", "Open"))
-				.ToolTipText(LOCTEXT("OpenTooltip", "Open the file."))
-				.ContentPadding(FMargin(4, 1))
-				.OnClicked_Lambda([RowPtr]() { FJointFileLinkUI::OpenFile(RowPtr->Linked.File); return FReply::Handled(); })
-			]
-			+ SHorizontalBox::Slot().AutoWidth().Padding(1, 0)
-			[
-				SNew(SButton)
-				.Text(LOCTEXT("Browse", "Find"))
-				.ToolTipText(LOCTEXT("BrowseTooltip", "Find the Joint manager in the Content Browser."))
-				.ContentPadding(FMargin(4, 1))
-				.OnClicked_Lambda([RowPtr]()
-				{
-					const FAssetData AssetData = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get()
-						.GetAssetByObjectPath(FSoftObjectPath(RowPtr->Linked.Asset + TEXT(".") + FPackageName::GetShortName(RowPtr->Linked.Asset)));
-					if (GEditor && AssetData.IsValid()) GEditor->SyncBrowserToObjects(TArray<FAssetData>{AssetData});
-					return FReply::Handled();
-				})
+				SNew(SBox).WidthOverride(1)[SNew(SImage).Image(FAppStyle::GetBrush("WhiteBrush")).ColorAndOpacity(FLinearColor(1, 1, 1, 0.15f))]
 			];
+
+			for (const FJointFileLinkAction& Action : PluginActions)
+			{
+				const FSlateBrush* Icon = Action.Icon.IsSet() ? Action.Icon.GetIcon() : GetEditorBrush("Icons.Plus");
+				Add(MakeButton(Icon, GetActionToolTip(Action), [Action](UJointManager* Manager)
+				{
+					FJointFileLinkActionContext Context;
+					Context.Manager = Manager;
+					Context.Link = UJointScriptingLibrary::GetLink(Manager);
+					FJointFileLinkActions::Execute(Action, Context);
+				}));
+			}
+		}
+
+		return ButtonsBox;
 	}
 
 private:
@@ -210,18 +322,16 @@ private:
 	TWeakPtr<SJointFileLinksTab> Tab;
 };
 
-const FName SJointFileLinksTab::ToolbarMenuName(TEXT("JointEditor.FileLinks.Toolbar"));
-
 void SJointFileLinksTab::Construct(const FArguments& InArgs)
 {
-	UToolMenus* ToolMenus = UToolMenus::Get();
-	if (!ToolMenus->IsMenuRegistered(ToolbarMenuName)) ToolMenus->RegisterMenu(ToolbarMenuName, NAME_None, EMultiBoxType::SlimHorizontalToolBar);
+	using namespace JointFileLinksTabHelpers;
 
 	IAssetRegistry& AssetRegistry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
 	AssetAddedHandle = AssetRegistry.OnAssetAdded().AddSP(this, &SJointFileLinksTab::OnAssetChanged);
 	AssetRemovedHandle = AssetRegistry.OnAssetRemoved().AddSP(this, &SJointFileLinksTab::OnAssetChanged);
 	AssetUpdatedHandle = AssetRegistry.OnAssetUpdated().AddSP(this, &SJointFileLinksTab::OnAssetChanged);
 	AssetRenamedHandle = AssetRegistry.OnAssetRenamed().AddSP(this, &SJointFileLinksTab::OnAssetRenamed);
+	ActionsChangedHandle = FJointFileLinkActions::OnActionsChanged().AddSP(this, &SJointFileLinksTab::OnActionsChanged);
 
 	ChildSlot
 	[
@@ -231,42 +341,64 @@ void SJointFileLinksTab::Construct(const FArguments& InArgs)
 		.Padding(FJointEditorStyle::Margin_Normal)
 		[
 			SNew(SVerticalBox)
-			+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(FJointEditorStyle::Margin_Normal)
 			[
 				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)
+				+ SHorizontalBox::Slot()
+				.FillWidth(1)
+				.VAlign(VAlign_Center)
 				[
-					SNew(STextBlock)
-					.Text(LOCTEXT("Explanation", "Joint managers linked to files. The editor applies a changed file to its Joint manager, and writes a saved Joint manager to its file when the link can be written."))
-					.AutoWrapText(true)
+					SNew(SVerticalBox)
+					+ SVerticalBox::Slot()
+					.AutoHeight()
+					[
+						SNew(STextBlock)
+						.TextStyle(FJointEditorStyle::Get(), "JointUI.TextBlock.Regular.h2")
+						.Text(LOCTEXT("Title", "File Links"))
+					]
+					+ SVerticalBox::Slot()
+					.AutoHeight()
+					.Padding(0, 4, 0, 0)
+					[
+						SNew(STextBlock)
+						.Text(LOCTEXT("Explanation", "Joint managers linked to files. The editor applies a changed file to its Joint manager, and writes a saved Joint manager to its file when the link can be written."))
+						.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+						.AutoWrapText(true)
+					]
 				]
-				+ SHorizontalBox::Slot().AutoWidth().Padding(4, 0).VAlign(VAlign_Center)
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(FJointEditorStyle::Margin_Normal)
 				[
-					//Buttons of other plugins.
-					ToolMenus->GenerateWidget(ToolbarMenuName, FToolMenuContext())
+					MakeLabeledButton(GetEditorBrush("Icons.Refresh"), LOCTEXT("CheckAll", "Check All"),
+						LOCTEXT("CheckAllTooltip", "Compare every Joint manager with its file. Loads the Joint managers."),
+						FOnClicked::CreateSP(this, &SJointFileLinksTab::CheckAll))
 				]
-				+ SHorizontalBox::Slot().AutoWidth().Padding(4, 0)
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(FJointEditorStyle::Margin_Normal)
 				[
-					SNew(SButton)
-					.Text(LOCTEXT("Import", "Import File..."))
-					.ToolTipText(LOCTEXT("ImportTooltip", "Apply a file to the Joint manager its document names (created when missing), and link them."))
-					.OnClicked_Lambda([]() { SJointFileLinkDialog::Open(SJointFileLinkDialog::EMode::Import, nullptr); return FReply::Handled(); })
-				]
-				+ SHorizontalBox::Slot().AutoWidth().Padding(4, 0)
-				[
-					SNew(SButton)
-					.Text(LOCTEXT("CheckAll", "Check All"))
-					.ToolTipText(LOCTEXT("CheckAllTooltip", "Compare every Joint manager with its file. Loads the Joint managers."))
-					.OnClicked(this, &SJointFileLinksTab::CheckAll)
-				]
-				+ SHorizontalBox::Slot().AutoWidth().Padding(4, 0)
-				[
-					SNew(SButton)
-					.Text(LOCTEXT("Refresh", "Refresh"))
-					.OnClicked_Lambda([this]() { Refresh(); return FReply::Handled(); })
+					MakeLabeledButton(GetEditorBrush("Icons.Search"), LOCTEXT("Refresh", "Refresh"),
+						LOCTEXT("RefreshTooltip", "List the linked Joint managers again from the asset registry."),
+						FOnClicked::CreateLambda([this]() { Refresh(); return FReply::Handled(); }))
 				]
 			]
-			+ SVerticalBox::Slot().FillHeight(1)
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(FJointEditorStyle::Margin_Normal)
+			[
+				//The actions of Joint and of the plugins (FJointFileLinkActions, FileLinksTab), one group per owner.
+				SAssignNew(ActionsBar, SWrapBox)
+				.UseAllottedSize(true)
+				.InnerSlotPadding(FVector2D(4, 4))
+			]
+			+ SVerticalBox::Slot()
+			.FillHeight(1)
+			.Padding(FJointEditorStyle::Margin_Normal)
 			[
 				SNew(SSplitter)
 				.Orientation(Orient_Vertical)
@@ -283,27 +415,36 @@ void SJointFileLinksTab::Construct(const FArguments& InArgs)
 						+ SHeaderRow::Column(JointFileLinksTabColumns::Asset).DefaultLabel(LOCTEXT("AssetColumn", "Joint Manager")).FillWidth(0.2f)
 						+ SHeaderRow::Column(JointFileLinksTabColumns::File).DefaultLabel(LOCTEXT("FileColumn", "File")).FillWidth(0.4f)
 						+ SHeaderRow::Column(JointFileLinksTabColumns::Format).DefaultLabel(LOCTEXT("FormatColumn", "Format")).FillWidth(0.15f)
-						+ SHeaderRow::Column(JointFileLinksTabColumns::State).DefaultLabel(LOCTEXT("StateColumn", "State")).FillWidth(0.1f)
-						+ SHeaderRow::Column(JointFileLinksTabColumns::Actions).DefaultLabel(LOCTEXT("ActionsColumn", "")).FixedWidth(380)
+						+ SHeaderRow::Column(JointFileLinksTabColumns::State).DefaultLabel(LOCTEXT("StateColumn", "State")).FillWidth(0.12f)
+						+ SHeaderRow::Column(JointFileLinksTabColumns::Actions).DefaultLabel(LOCTEXT("ActionsColumn", "Actions")).FixedWidth(260)
 					)
 				]
 				+ SSplitter::Slot().Value(0.3f)
 				[
-					SNew(SScrollBox)
-					+ SScrollBox::Slot().Padding(4)
+					SNew(SBorder)
+					.BorderImage(FJointEditorStyle::Get().GetBrush("JointUI.Border.Round"))
+					.BorderBackgroundColor(FLinearColor(0.015f, 0.015f, 0.015f))
+					.Padding(FJointEditorStyle::Margin_Normal)
 					[
-						SNew(STextBlock).Text(this, &SJointFileLinksTab::GetDetailsText).AutoWrapText(true)
+						SNew(SScrollBox)
+						+ SScrollBox::Slot().Padding(FJointEditorStyle::Margin_Normal)
+						[
+							SNew(STextBlock).Text(this, &SJointFileLinksTab::GetDetailsText).AutoWrapText(true)
+						]
 					]
 				]
 			]
 		]
 	];
 
+	RebuildActionsBar();
 	Refresh();
 }
 
 SJointFileLinksTab::~SJointFileLinksTab()
 {
+	FJointFileLinkActions::OnActionsChanged().Remove(ActionsChangedHandle);
+
 	if (FAssetRegistryModule* Module = FModuleManager::GetModulePtr<FAssetRegistryModule>("AssetRegistry"))
 	{
 		IAssetRegistry& AssetRegistry = Module->Get();
@@ -311,6 +452,54 @@ SJointFileLinksTab::~SJointFileLinksTab()
 		AssetRegistry.OnAssetRemoved().Remove(AssetRemovedHandle);
 		AssetRegistry.OnAssetUpdated().Remove(AssetUpdatedHandle);
 		AssetRegistry.OnAssetRenamed().Remove(AssetRenamedHandle);
+	}
+}
+
+void SJointFileLinksTab::OnActionsChanged()
+{
+	RebuildActionsBar();
+	if (ListView.IsValid()) ListView->RebuildList();
+}
+
+void SJointFileLinksTab::RebuildActionsBar()
+{
+	using namespace JointFileLinksTabHelpers;
+
+	if (!ActionsBar.IsValid()) return;
+	ActionsBar->ClearChildren();
+
+	FJointFileLinkActionContext Context;
+	Context.PackagePath = TEXT("/Game");
+
+	FName CurrentOwner;
+	for (const FJointFileLinkAction& Action : FJointFileLinkActions::GetActions(EJointFileLinkActionPlace::FileLinksTab, Context))
+	{
+		//A caption at the start of the group of each owner.
+		if (Action.Owner != CurrentOwner)
+		{
+			CurrentOwner = Action.Owner;
+
+			ActionsBar->AddSlot()
+			.VAlign(VAlign_Center)
+			.Padding(CurrentOwner == FJointFileLinkActions::JointOwner ? FMargin(0, 0, 4, 0) : FMargin(12, 0, 4, 0))
+			[
+				SNew(STextBlock)
+				.Text(FText::FromName(CurrentOwner))
+				.TextStyle(FJointEditorStyle::Get(), "JointUI.TextBlock.Black.h5")
+				.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+			];
+		}
+
+		ActionsBar->AddSlot()
+		.VAlign(VAlign_Center)
+		[
+			MakeLabeledButton(
+				Action.Icon.IsSet() ? Action.Icon.GetIcon() : GetEditorBrush("Icons.Plus"),
+				Action.Label,
+				Action.Owner == FJointFileLinkActions::JointOwner ? Action.ToolTip : GetActionToolTip(Action),
+				FOnClicked::CreateLambda([Action, Context]() { FJointFileLinkActions::Execute(Action, Context); return FReply::Handled(); }),
+				TAttribute<bool>::CreateLambda([Action, Context]() { return FJointFileLinkActions::CanExecute(Action, Context); }))
+		];
 	}
 }
 

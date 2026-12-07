@@ -17,9 +17,6 @@
 #include "Engine/TextureRenderTarget2D.h"
 #include "Markdown/SJointMDSlate_Admonitions.h"
 #include "Thumbnail/JointManagerThumbnailRenderer.h"
-#include "Editor/FileLink/JointFileLinkUI.h"
-#include "Editor/FileLink/SJointFileLinkDialog.h"
-#include "Editor/Script/JointScriptingLibrary.h"
 #include "Editor/Text/JointTextSync.h"
 
 
@@ -50,57 +47,8 @@ void FJointManagerActions::GetActions(const TArray<UObject*>& InObjects, FMenuBu
 		)
 	);
 
-	const TArray<TWeakObjectPtr<UJointManager>> Managers = GetTypedWeakObjectPtrs<UJointManager>(InObjects);
-	const bool bSingle = Managers.Num() == 1;
-	const bool bAnyLinked = Managers.ContainsByPredicate([](const TWeakObjectPtr<UJointManager>& Manager) { return Manager.IsValid() && UJointScriptingLibrary::GetLink(Manager.Get()).IsLinked(); });
-
-	MenuBuilder.BeginSection("JointFileLink", NSLOCTEXT("AssetTypeActions", "JointManager_FileSection", "Joint File Link"));
-
-	if (bSingle)
-	{
-		MenuBuilder.AddMenuEntry(
-			NSLOCTEXT("AssetTypeActions", "JointManager_LinkToFile", "Link to File..."),
-			NSLOCTEXT("AssetTypeActions", "JointManager_LinkToFileTooltip", "Link the Joint manager to a file with the format that reads it. The editor then keeps them in sync."),
-			FSlateIcon(FJointEditorStyle::GetUEEditorSlateStyleSetName(), "Icons.Link"),
-			FUIAction(FExecuteAction::CreateLambda([Managers]() { if (Managers[0].IsValid()) SJointFileLinkDialog::Open(SJointFileLinkDialog::EMode::Link, Managers[0].Get()); })));
-
-		MenuBuilder.AddMenuEntry(
-			NSLOCTEXT("AssetTypeActions", "JointManager_ExportToFile", "Export to File..."),
-			NSLOCTEXT("AssetTypeActions", "JointManager_ExportToFileTooltip", "Write the Joint manager to a file with a format (ex, a new .jdsl file), without linking it."),
-			FSlateIcon(FJointEditorStyle::GetUEEditorSlateStyleSetName(), "Icons.Save"),
-			FUIAction(FExecuteAction::CreateLambda([Managers]() { if (Managers[0].IsValid()) SJointFileLinkDialog::Open(SJointFileLinkDialog::EMode::Export, Managers[0].Get()); })));
-	}
-
-	if (bAnyLinked)
-	{
-		const auto ForEachLinked = [Managers](TFunction<void(UJointManager*)> Action)
-		{
-			for (const TWeakObjectPtr<UJointManager>& Manager : Managers)
-			{
-				if (Manager.IsValid() && UJointScriptingLibrary::GetLink(Manager.Get()).IsLinked()) Action(Manager.Get());
-			}
-		};
-
-		MenuBuilder.AddMenuEntry(
-			NSLOCTEXT("AssetTypeActions", "JointManager_ApplyLinkedFile", "Apply Linked File..."),
-			NSLOCTEXT("AssetTypeActions", "JointManager_ApplyLinkedFileTooltip", "Apply the linked file after a dry run that shows what changes. Not saved."),
-			FSlateIcon(FJointEditorStyle::GetUEEditorSlateStyleSetName(), "Icons.Import"),
-			FUIAction(FExecuteAction::CreateLambda([ForEachLinked]() { ForEachLinked([](UJointManager* Manager) { FJointFileLinkUI::ApplyWithPreview(Manager); }); })));
-
-		MenuBuilder.AddMenuEntry(
-			NSLOCTEXT("AssetTypeActions", "JointManager_OpenLinkedFile", "Open Linked File"),
-			NSLOCTEXT("AssetTypeActions", "JointManager_OpenLinkedFileTooltip", "Open the linked file."),
-			FSlateIcon(FJointEditorStyle::GetUEEditorSlateStyleSetName(), "Icons.Edit"),
-			FUIAction(FExecuteAction::CreateLambda([ForEachLinked]() { ForEachLinked([](UJointManager* Manager) { FJointFileLinkUI::OpenLinkedFile(Manager); }); })));
-
-		MenuBuilder.AddMenuEntry(
-			NSLOCTEXT("AssetTypeActions", "JointManager_Unlink", "Unlink File"),
-			NSLOCTEXT("AssetTypeActions", "JointManager_UnlinkTooltip", "Remove the link and save the Joint manager. The file is kept."),
-			FSlateIcon(FJointEditorStyle::GetUEEditorSlateStyleSetName(), "Icons.Unlink"),
-			FUIAction(FExecuteAction::CreateLambda([ForEachLinked]() { ForEachLinked([](UJointManager* Manager) { FJointFileLinkUI::Unlink(Manager); }); })));
-	}
-
-	MenuBuilder.EndSection();
+	//The "Joint File Link" section is a tool menu section of ContentBrowser.AssetContextMenu.JointManager (JointFileLinkActions.cpp):
+	//this legacy menu is built inside the section of the asset actions, where no section can begin.
 }
 
 

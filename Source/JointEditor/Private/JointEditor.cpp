@@ -63,6 +63,7 @@ void FJointEditorModule::StartupModule()
 
 	JointFileLinkTagHandle = FJointTextSync::RegisterAssetRegistryTags();
 	FJointFileLinkUI::RegisterMessageLog();
+	FJointFileLinkUI::RegisterActions();
 
 	FJointEditorStyle::ResetToDefault();
 
@@ -117,6 +118,7 @@ void FJointEditorModule::ShutdownModule()
 {
 	FJointTextSync::UnregisterAssetRegistryTags(JointFileLinkTagHandle);
 	FJointFileLinkUI::UnregisterMessageLog();
+	FJointFileLinkUI::UnregisterActions();
 
 	FlushClassCaches();
 

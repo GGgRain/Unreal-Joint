@@ -9,6 +9,10 @@
 #include "Editor/Script/JointScriptingLibrary.h"
 #include "Editor/Text/JointTextSync.h"
 #include "Editor/Text/JointTextSyncSubsystem.h"
+#include "ContentBrowserMenuContexts.h"
+#include "ToolMenus.h"
+#include "JointManagerActions.h"
+#include "Editor/FileLink/JointFileLinkActions.h"
 #include "Editor/FileLink/SJointFileLinksTab.h"
 #include "Editor/FileLink/JointFileLinkUI.h"
 #include "IMessageLogListing.h"
@@ -726,6 +730,132 @@ bool FJointFileLinkUiPositionsTest::RunTest(const FString& Parameters)
 		return Logged->ToText().ToString().Contains(TEXT("JM_Positions.jdsl:3:5")) && Logged->ToText().ToString().Contains(TEXT("unknown name"));
 	}));
 
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointFileLinkUiAssetMenuTest, "Joint.Editor.Scripting.Ui.AssetMenu", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+/**
+ * The asset menu of a Joint manager. The Content Browser runs the legacy GetActions of the asset type inside its own section, where
+ * no section can begin (BeginSection asserted there); the "Joint File Link" section is a tool menu section with the file link entries.
+ */
+bool FJointFileLinkUiAssetMenuTest::RunTest(const FString& Parameters)
+{
+	using namespace JointFileLinkTests;
+
+	UJointManager* Manager = CreateManager(TEXT("JM_UiAssetMenuTest"));
+	const FString File = GetFile(TEXT("JM_UiAssetMenuTest.joint.json"));
+	TestTrue(TEXT("Link"), LinkFile(Manager, File).bSucceeded);
+
+	//As the Content Browser calls it.
+	const TSharedRef<FJointManagerActions> AssetActions = MakeShared<FJointManagerActions>(EAssetTypeCategories::Misc);
+	FMenuBuilder Builder(true, nullptr);
+	Builder.BeginSection("GetAssetActions");
+	AssetActions->GetActions(TArray<UObject*>{Manager}, Builder);
+	Builder.EndSection();
+
+	UContentBrowserAssetContextMenuContext* MenuContextObject = NewObject<UContentBrowserAssetContextMenuContext>();
+	MenuContextObject->SelectedAssets.Add(FAssetData(Manager));
+
+	const FName MenuName = UE::ContentBrowser::ExtendToolMenu_AssetContextMenu(UJointManager::StaticClass())->GetMenuName();
+	UToolMenu* Menu = UToolMenus::Get()->GenerateMenu(MenuName, FToolMenuContext(MenuContextObject));
+	const FToolMenuSection* Section = Menu ? Menu->FindSection(TEXT("JointFileLink")) : nullptr;
+
+	if (TestNotNull(TEXT("The Joint File Link section"), Section))
+	{
+		const auto Has = [Section](const TCHAR* Name) { return Section->FindEntry(FName(Name)) != nullptr; };
+		TestTrue(TEXT("Link to File..."), Has(TEXT("JointLinkToFile")));
+		TestTrue(TEXT("Export to File..."), Has(TEXT("JointExportToFile")));
+		TestTrue(TEXT("Apply Linked File... for a linked Joint manager"), Has(TEXT("JointApplyLinkedFile")));
+		TestTrue(TEXT("Unlink File for a linked Joint manager"), Has(TEXT("JointUnlinkFile")));
+	}
+
+	DestroyManager(Manager);
+	IFileManager::Get().Delete(*File, false, true, true);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointFileLinkUiPluginActionsTest, "Joint.Editor.Scripting.Ui.PluginActions", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+/** The actions that plugins register: their places, the format filter of the linked Joint managers, the order, replacing and removing them. */
+bool FJointFileLinkUiPluginActionsTest::RunTest(const FString& Parameters)
+{
+	const FName Owner(TEXT("JointFileLinkTests"));
+	FJointFileLinkActions::UnregisterOwner(Owner);
+
+	int32 Changes = 0;
+	const FDelegateHandle Handle = FJointFileLinkActions::OnActionsChanged().AddLambda([&Changes]() { ++Changes; });
+
+	const auto Names = [&Owner](const EJointFileLinkActionPlace Place, const FJointFileLinkActionContext& Context)
+	{
+		TArray<FString> Result;
+		for (const FJointFileLinkAction& Action : FJointFileLinkActions::GetActions(Place, Context))
+		{
+			if (Action.Owner == Owner) Result.Add(Action.Name.ToString());
+		}
+		return Result;
+	};
+
+	FString Ran;
+
+	FJointFileLinkAction Tab;
+	Tab.Name = TEXT("Tab");
+	Tab.Owner = Owner;
+	Tab.Places = EJointFileLinkActionPlace::FileLinksTab | EJointFileLinkActionPlace::ContentBrowserFolder;
+	Tab.Execute = [&Ran](const FJointFileLinkActionContext& Context) { Ran = Context.PackagePath; };
+	FJointFileLinkActions::Register(Tab);
+
+	FJointFileLinkAction ForA;
+	ForA.Name = TEXT("ForA");
+	ForA.Owner = Owner;
+	ForA.Places = EJointFileLinkActionPlace::LinkedManager;
+	ForA.Format = UJointScriptingTestFormat_A::StaticClass();
+	ForA.Execute = [](const FJointFileLinkActionContext&) {};
+	ForA.CanExecute = [](const FJointFileLinkActionContext& Context) { return Context.Manager != nullptr; };
+	FJointFileLinkActions::Register(ForA);
+
+	FJointFileLinkAction ForAll;
+	ForAll.Name = TEXT("ForAll");
+	ForAll.Owner = Owner;
+	ForAll.Places = EJointFileLinkActionPlace::LinkedManager;
+	ForAll.Execute = [](const FJointFileLinkActionContext&) {};
+	FJointFileLinkActions::Register(ForAll);
+
+	TestEqual(TEXT("Each registration is announced"), Changes, 3);
+
+	FJointFileLinkActionContext Folder;
+	Folder.PackagePath = TEXT("/Game/Narrative");
+	TestEqual(TEXT("The tab shows the tab actions"), Names(EJointFileLinkActionPlace::FileLinksTab, Folder), TArray<FString>{TEXT("Tab")});
+	TestEqual(TEXT("The folder menu too"), Names(EJointFileLinkActionPlace::ContentBrowserFolder, Folder), TArray<FString>{TEXT("Tab")});
+
+	const TArray<FJointFileLinkAction> TabActions = FJointFileLinkActions::GetActions(EJointFileLinkActionPlace::FileLinksTab, Folder);
+	TestTrue(TEXT("Joint's own actions come first"), TabActions.Num() > 0 && TabActions[0].Owner == FJointFileLinkActions::JointOwner);
+
+	FJointFileLinkActions::Execute(Tab, Folder);
+	TestEqual(TEXT("An action runs with its context"), Ran, FString(TEXT("/Game/Narrative")));
+
+	FJointFileLinkActionContext LinkB;
+	LinkB.Link.File = TEXT("JointScripts/JM_B.b");
+	LinkB.Link.Format = UJointScriptingTestFormat_B::StaticClass();
+	TestEqual(TEXT("A child format matches the action's format"), Names(EJointFileLinkActionPlace::LinkedManager, LinkB), (TArray<FString>{TEXT("ForA"), TEXT("ForAll")}));
+
+	FJointFileLinkActionContext LinkText;
+	LinkText.Link.File = TEXT("JointScripts/JM_T.joint.json");
+	LinkText.Link.Format = UJointFileFormat_JointText::StaticClass();
+	TestEqual(TEXT("Another format only gets the actions for every format"), Names(EJointFileLinkActionPlace::LinkedManager, LinkText), TArray<FString>{TEXT("ForAll")});
+
+	TestFalse(TEXT("CanExecute is asked"), FJointFileLinkActions::CanExecute(ForA, LinkB));
+
+	Tab.Label = FText::FromString(TEXT("Replaced"));
+	FJointFileLinkActions::Register(Tab);
+	const TArray<FJointFileLinkAction> Replaced = FJointFileLinkActions::GetActions(EJointFileLinkActionPlace::FileLinksTab, Folder).FilterByPredicate([&Owner](const FJointFileLinkAction& Action) { return Action.Owner == Owner; });
+	TestTrue(TEXT("The same name replaces the action"), Replaced.Num() == 1 && Replaced[0].Label.ToString() == TEXT("Replaced"));
+
+	FJointFileLinkActions::UnregisterOwner(Owner);
+	TestEqual(TEXT("Unregistering removes every action of the owner"), Names(EJointFileLinkActionPlace::LinkedManager, LinkB).Num(), 0);
+	TestEqual(TEXT("And is announced"), Changes, 5);
+
+	FJointFileLinkActions::OnActionsChanged().Remove(Handle);
 	return true;
 }
 

@@ -5,6 +5,7 @@
 #include "DesktopPlatformModule.h"
 #include "Editor.h"
 #include "IDesktopPlatform.h"
+#include "JointEditorStyle.h"
 #include "JointFileLinkUI.h"
 #include "JointManager.h"
 #include "Editor/Script/JointFileFormat.h"
@@ -16,6 +17,7 @@
 #include "Misc/Paths.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SWindow.h"
+#include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SEditableTextBox.h"
@@ -91,7 +93,20 @@ void SJointFileLinkDialog::Construct(const FArguments& InArgs)
 			]
 			+ SHorizontalBox::Slot().AutoWidth().Padding(4, 0, 0, 0)
 			[
-				SNew(SButton).Text(LOCTEXT("Browse", "...")).OnClicked(this, &SJointFileLinkDialog::OnBrowse)
+				SNew(SButton)
+				.ToolTipText(Mode == EMode::Export ? LOCTEXT("BrowseSaveTooltip", "Choose where to write the file.") : LOCTEXT("BrowseOpenTooltip", "Choose a file."))
+				.OnClicked(this, &SJointFileLinkDialog::OnBrowse)
+				[
+					SNew(SHorizontalBox)
+					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 4, 0)
+					[
+						SNew(SImage).Image(FJointEditorStyle::GetUEEditorSlateStyleSet().GetBrush("Icons.FolderOpen")).DesiredSizeOverride(FVector2D(16, 16))
+					]
+					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+					[
+						SNew(STextBlock).Text(LOCTEXT("Browse", "Browse..."))
+					]
+				]
 			]
 		]
 		+ SVerticalBox::Slot().AutoHeight().Padding(8, 4)
@@ -242,7 +257,8 @@ FReply SJointFileLinkDialog::OnBrowse()
 	IDesktopPlatform* DesktopPlatform = FDesktopPlatformModule::Get();
 	if (!DesktopPlatform) return FReply::Handled();
 
-	const void* ParentHandle = FSlateApplication::Get().FindBestParentWindowHandleForDialogs(nullptr);
+	//The dialog is a modal window: the file dialog is its child, else it can open behind it.
+	const void* ParentHandle = FSlateApplication::Get().FindBestParentWindowHandleForDialogs(AsShared());
 	const FString Directory = FPaths::DirectoryExists(File) ? File : FPaths::GetPath(File);
 	const FString Filter = FJointFileLinkUI::GetFileFilter(Mode == EMode::Export);
 
