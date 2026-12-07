@@ -6,6 +6,7 @@
 #include "AbilitySystemComponent.h"
 #include "GameFramework/Actor.h"
 #include "SharedType/JointSharedTypes.h"
+#include "TimerManager.h"
 #include "JointActor.generated.h"
 
 
@@ -30,6 +31,40 @@
 
 
 class UJointManager;
+
+UENUM(BlueprintType)
+enum class EJointPlaybackState : uint8
+{
+	Preparing,
+	Playing,
+	Ended
+};
+
+/** Durable authoritative state used to reconstruct playback on every peer. */
+USTRUCT(BlueprintType)
+struct JOINT_API FJointPlaybackSnapshot
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	TObjectPtr<UJointManager> ManagerSource;
+
+	UPROPERTY()
+	EJointPlaybackState State = EJointPlaybackState::Preparing;
+
+	UPROPERTY()
+	FGuid PlayingNodeGuid;
+
+	UPROPERTY()
+	double JointServerStartTime = 0.0;
+
+	UPROPERTY()
+	double NodeServerStartTime = 0.0;
+
+	UPROPERTY()
+	uint32 Revision = 0;
+};
+
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnJointStarted, AJointActor*, JointInstance);
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnJointBaseNodePlayed, AJointActor*, JointInstance,
@@ -88,8 +123,17 @@ public:
 	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = "Joint")
 	TObjectPtr<UJointManager> JointManager;
 
+	/**
+	 * Authoritative source asset used to construct the local runtime manager copy.
+	 * Unlike JointManager, this pointer represents replicated desired state and lets
+	 * late or delayed clients prepare the same runtime graph without relying solely
+	 * on the original multicast RPC.
+	 */
+	UPROPERTY(ReplicatedUsing=OnRep_PlaybackSnapshot)
+	FJointPlaybackSnapshot PlaybackSnapshot;
+
 	UFUNCTION()
-	void OnRep_JointManager(const UJointManager* PreviousJointManager);
+	void OnRep_PlaybackSnapshot();
 
 	
 private:
@@ -219,6 +263,41 @@ public:
 	UFUNCTION(BlueprintPure, BlueprintCallable, Category="Joint Playback")
 	virtual UJointManager* GetJointManager();
 
+protected:
+	/** Called after a new local runtime manager copy has been constructed. */
+	virtual void OnRuntimeJointManagerPrepared();
+
+	/**
+	 * Override for replicated gameplay context required by manager fragments.
+	 * Returning false defers local Joint startup and retries it safely.
+	 */
+	virtual bool IsExternalRuntimeContextReady() const;
+
+	/** Applies host-local references to the runtime graph immediately before it begins. */
+	virtual bool ApplyExternalRuntimeContext();
+
+	/** Notify the readiness gate after an external RepNotify or component-init event. */
+	void NotifyRuntimeContextChanged();
+
+private:
+	void PrepareRuntimeJointManager(UJointManager* SourceManager);
+	void TryApplyPlaybackSnapshot();
+	void ScheduleStartReadinessRetry();
+	void ApplyPlayingSnapshot();
+	void ApplyLocalEnd();
+	void CompleteEndJoint();
+	void DestroyAfterEndReplicationGrace();
+
+	UPROPERTY(Transient)
+	TObjectPtr<UJointManager> PreparedManagerSource;
+
+	uint32 LocallyAppliedPlaybackRevision = 0;
+
+	FTimerHandle StartReadinessRetryHandle;
+	FTimerHandle DeferredEndJointHandle;
+	FTimerHandle DestroyAfterEndHandle;
+	bool bJointEndRequested = false;
+
 private:
 
 	/**
@@ -249,10 +328,8 @@ private:
 
 	void BindEventsOnPlayingJointNode_Implementation();
 
-	UFUNCTION(NetMulticast, Reliable)
-	void SetPlayingJointNode(UJointNodeBase* NewPlayingJointNode);
-	
-	void SetPlayingJointNode_Implementation(UJointNodeBase* NewPlayingJointNode);
+	/** Resolves replicated state against this peer's local runtime manager copy. */
+	void ResolvePlayingJointNode(FGuid NewPlayingJointNodeGuid);
 
 private:
 
@@ -280,6 +357,10 @@ public:
 
 	UFUNCTION(BlueprintPure, Category="Joint Playback")
 	bool IsJointEnded();
+
+	/** Server-world timestamp committed when the current base node was selected. */
+	UFUNCTION(BlueprintPure, Category="Joint Playback")
+	double GetPlayingNodeServerStartTime() const { return PlaybackSnapshot.NodeServerStartTime; }
 
 public:
 	/**
@@ -424,6 +505,16 @@ public:
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 	virtual bool ReplicateSubobjects(UActorChannel* Channel, FOutBunch* Bunch, FReplicationFlags* RepFlags) override;
+
+	/**
+	 * The creation data carries the source manager, so a client builds its runtime copy before the replicated nodes are
+	 * resolved. The nodes of the copy keep RF_WasLoaded and are therefore replicated by name: the receiver looks them up
+	 * under this actor and never spawns them. Properties and RPCs arrive after that lookup, which is too late (Iris then
+	 * refuses the whole actor). Writer and reader must change together, along with the host game's network version.
+	 */
+	virtual void OnSerializeNewActor(FOutBunch& OutBunch) override;
+
+	virtual void OnActorChannelOpen(FInBunch& InBunch, UNetConnection* Connection) override;
 
 private:
 

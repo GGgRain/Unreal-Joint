@@ -39,6 +39,7 @@ public class Joint : ModuleRules
 			new string[]
 			{
 				"CoreUObject",
+				"NetCore", // push model MARK_PROPERTY_DIRTY (Iris migration)
 				"Engine",
 				"Slate",
 				"SlateCore",

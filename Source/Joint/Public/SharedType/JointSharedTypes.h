@@ -76,7 +76,8 @@ public:
 	 * Used for the debugger to identify the execution element.
 	 * Note: This is cheap - Guid is 16 bytes only.
 	 */
-	UPROPERTY(Transient)
+	// Intentionally non-deterministic: every queue entry needs a fresh debugger ID.
+	UPROPERTY(Transient, meta=(IgnoreForMemberInitializationTest))
 	FGuid ExecutionElementGuid = FGuid::NewGuid();
 	
 public:

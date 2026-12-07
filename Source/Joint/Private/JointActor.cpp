@@ -9,12 +9,18 @@
 #include "Joint.h"
 #include "JointLogChannels.h"
 #include "SubSystem/JointSubsystem.h"
+#include "Settings/JointRuntimeSettings.h"
 
 #include "Engine/ActorChannel.h"
+#include "Misc/PackageName.h"
+#include "Net/DataBunch.h"
+#include "UObject/Package.h"
+#include "UObject/SoftObjectPath.h"
 #include "Engine/World.h"
 #include "Engine/GameInstance.h"
 
 #include "Kismet/GameplayStatics.h"
+#include "Net/Core/PushModel/PushModel.h"
 #include "Net/UnrealNetwork.h"
 #include "TimerManager.h"
 
@@ -100,16 +106,15 @@ void AJointActor::ImplementAbilitySystemComponent()
 	AbilitySystemComponent->SetIsReplicated(true);
 }
 
-void AJointActor::OnRep_JointManager(const UJointManager* PreviousJointManager)
+void AJointActor::OnRep_PlaybackSnapshot()
 {
 #if DEBUG_ShowReplication
-	
-	JOINT_DEBUG_LOG(this, FColor::Orange, TEXT("%s, %s, %s: OnRep_JointManager, Previous Joint Manager : %s, New Joint Manager : %s"),
-	               PreviousJointManager ? *PreviousJointManager->GetName() : *FString("None"),
-	               JointManager ? *JointManager->GetName() : *FString("None"));
+	JOINT_DEBUG_LOG(this, FColor::Orange, TEXT("%s, %s, %s: OnRep_PlaybackSnapshot, Revision : %u"),
+	               PlaybackSnapshot.Revision);
 
 #endif
-	RequestSetJointManager(JointManager);
+	PrepareRuntimeJointManager(PlaybackSnapshot.ManagerSource);
+	TryApplyPlaybackSnapshot();
 }
 
 void AJointActor::ProcessExecutionQueue(bool bForceTakeHandle)
@@ -225,7 +230,13 @@ void AJointActor::ClearExecutionQueue()
 
 void AJointActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
-	EndJoint();
+	if (GetWorld())
+	{
+		GetWorld()->GetTimerManager().ClearTimer(StartReadinessRetryHandle);
+		GetWorld()->GetTimerManager().ClearTimer(DeferredEndJointHandle);
+		GetWorld()->GetTimerManager().ClearTimer(DestroyAfterEndHandle);
+	}
+	ApplyLocalEnd();
 	
 	Super::EndPlay(EndPlayReason);
 }
@@ -290,35 +301,170 @@ void AJointActor::OnRep_CachedNodesForNetworking(
 
 void AJointActor::RequestSetJointManager_Implementation(UJointManager* NewJointManager)
 {
-	if (NewJointManager != nullptr)
+	if (HasAuthority())
 	{
-		UJointManager* DuplicatedJointManager = DuplicateObject<UJointManager>(NewJointManager, this);
+		PlaybackSnapshot.ManagerSource = NewJointManager;
+		PlaybackSnapshot.State = EJointPlaybackState::Preparing;
+		MARK_PROPERTY_DIRTY_FROM_NAME(ThisClass, PlaybackSnapshot, this);
+		PlaybackSnapshot.PlayingNodeGuid.Invalidate();
+		PlaybackSnapshot.JointServerStartTime = 0.0;
+		PlaybackSnapshot.NodeServerStartTime = 0.0;
+		MARK_PROPERTY_DIRTY_FROM_NAME(ThisClass, PlaybackSnapshot, this);
+		++PlaybackSnapshot.Revision;
+		ForceNetUpdate();
+	}
+
+	PrepareRuntimeJointManager(NewJointManager);
+}
+
+void AJointActor::PrepareRuntimeJointManager(UJointManager* SourceManager)
+{
+	if (!SourceManager)
+	{
+		return;
+	}
+
+	// The multicast and replicated source can arrive in either order. Construct only
+	// one runtime copy per source so a late RepNotify cannot reset live graph state.
+	if (JointManager && PreparedManagerSource == SourceManager)
+	{
+		TryApplyPlaybackSnapshot();
+		return;
+	}
+
+	UJointManager* DuplicatedJointManager = DuplicateObject<UJointManager>(SourceManager, this);
+	if (!DuplicatedJointManager)
+	{
+		return;
+	}
 
 #if WITH_EDITOR
-		//For debugging purpose.
-
-		OriginalJointManager = NewJointManager;
+	OriginalJointManager = SourceManager;
 #endif
 
-		JointManager = DuplicatedJointManager;
-		
-		//SetJointManager(DuplicatedJointManager);
-		
-		// Cache nodes for networking here because the Joint Manager has changed.
-		// This is also necessary because sometimes we need to start replicating nodes before the Joint starts playing (especially for the participants)
-		CacheNodesForNetworking();
+	JointManager = DuplicatedJointManager;
+	PreparedManagerSource = SourceManager;
+
+	// Replicated fragments may carry context needed by the readiness gate.
+	// CacheNodesForNetworking is authority-only internally.
+	CacheNodesForNetworking();
+	OnRuntimeJointManagerPrepared();
 
 #if DEBUG_ShowJointEvent_SetJoint
-		
-		JOINT_DEBUG_LOG(this, FColor::Emerald, TEXT("%s, %s, %s: Joint Setted, Joint Manager : %s"),*JointManager->GetName());
-
+	JOINT_DEBUG_LOG(this, FColor::Emerald, TEXT("%s, %s, %s: Joint Set, Joint Manager : %s"), *JointManager->GetName());
 #endif
-	}
+
+	TryApplyPlaybackSnapshot();
 }
 
 UJointManager* AJointActor::GetJointManager()
 {
 	return JointManager;
+}
+
+void AJointActor::OnRuntimeJointManagerPrepared()
+{
+}
+
+bool AJointActor::IsExternalRuntimeContextReady() const
+{
+	return true;
+}
+
+bool AJointActor::ApplyExternalRuntimeContext()
+{
+	return true;
+}
+
+void AJointActor::NotifyRuntimeContextChanged()
+{
+	TryApplyPlaybackSnapshot();
+}
+
+void AJointActor::ScheduleStartReadinessRetry()
+{
+	if (!GetWorld() || StartReadinessRetryHandle.IsValid())
+	{
+		return;
+	}
+
+	GetWorld()->GetTimerManager().SetTimer(
+		StartReadinessRetryHandle, this, &AJointActor::TryApplyPlaybackSnapshot, 0.05f, true);
+}
+
+void AJointActor::TryApplyPlaybackSnapshot()
+{
+	if (PlaybackSnapshot.State == EJointPlaybackState::Preparing ||
+		PlaybackSnapshot.Revision <= LocallyAppliedPlaybackRevision)
+	{
+		return;
+	}
+
+	if (PlaybackSnapshot.State == EJointPlaybackState::Ended)
+	{
+		ApplyLocalEnd();
+		LocallyAppliedPlaybackRevision = PlaybackSnapshot.Revision;
+		return;
+	}
+
+	if (!JointManager || !IsExternalRuntimeContextReady() || !ApplyExternalRuntimeContext())
+	{
+		ScheduleStartReadinessRetry();
+		return;
+	}
+
+	if (GetWorld())
+	{
+		GetWorld()->GetTimerManager().ClearTimer(StartReadinessRetryHandle);
+	}
+
+	if (!bIsJointStarted)
+	{
+		MarkAsStarted();
+		NotifyStartJoint();
+		OnJointStartedDelegate.Broadcast(this);
+		BeginManagerFragments();
+	}
+
+	ApplyPlayingSnapshot();
+	LocallyAppliedPlaybackRevision = PlaybackSnapshot.Revision;
+}
+
+void AJointActor::ApplyPlayingSnapshot()
+{
+	if (PlayingJointNode)
+	{
+		ReleaseEventsFromPlayingJointNode_Implementation();
+		EndPlayPlayingJointNode_Implementation();
+	}
+
+	ResolvePlayingJointNode(PlaybackSnapshot.PlayingNodeGuid);
+	if (PlayingJointNode)
+	{
+		BindEventsOnPlayingJointNode_Implementation();
+		BeginPlayPlayingJointNode_Implementation();
+	}
+}
+
+void AJointActor::ApplyLocalEnd()
+{
+	if (bIsJointEnded)
+	{
+		return;
+	}
+
+	if (GetWorld())
+	{
+		GetWorld()->GetTimerManager().ClearTimer(StartReadinessRetryHandle);
+	}
+
+	ReleaseEventsFromPlayingJointNode_Implementation();
+	EndPlayPlayingJointNode_Implementation();
+	EndManagerFragments();
+	ForceEndAllKnownActiveNodes();
+	MarkAsEnded();
+	NotifyEndJoint();
+	OnJointEndedDelegate.Broadcast(this);
 }
 
 void AJointActor::OnNotifiedCurrentNodePending(UJointNodeBase* Node)
@@ -374,9 +520,18 @@ void AJointActor::BindEventsOnPlayingJointNode_Implementation()
 		this, &AJointActor::OnNotifiedCurrentNodeEnded);
 }
 
-void AJointActor::SetPlayingJointNode_Implementation(UJointNodeBase* NewPlayingJointNode)
+void AJointActor::ResolvePlayingJointNode(FGuid NewPlayingJointNodeGuid)
 {
-	PlayingJointNode = NewPlayingJointNode;
+	// Every peer independently duplicates the graph. A raw UObject RPC parameter can
+	// be unmapped or can identify the server subobject instead of the local graph node.
+	PlayingJointNode = JointManager && NewPlayingJointNodeGuid.IsValid()
+		? JointManager->FindBaseNodeWithGuid(NewPlayingJointNodeGuid) : nullptr;
+	if (NewPlayingJointNodeGuid.IsValid() && !PlayingJointNode)
+	{
+		UE_LOG(LogJoint, Error,
+			TEXT("Joint %s could not resolve playing node Guid %s in local runtime manager %s."),
+			*GetNameSafe(this), *NewPlayingJointNodeGuid.ToString(), *GetNameSafe(JointManager));
+	}
 
 	//Reload the node's activity related flags.
 	if (PlayingJointNode) RequestReloadNode(PlayingJointNode, true);
@@ -433,9 +588,18 @@ bool AJointActor::IsJointEnded()
 
 void AJointActor::StartJoint_Implementation()
 {
-	if (IsJointStarted()) return;
+	if (IsJointStarted() || PlaybackSnapshot.State != EJointPlaybackState::Preparing) return;
 
 	if (JointManager == nullptr) return;
+
+	UJointNodeBase* InitialNode = PickUpNewNodeFrom(JointManager->StartNodes);
+	PlaybackSnapshot.State = EJointPlaybackState::Playing;
+	PlaybackSnapshot.PlayingNodeGuid = InitialNode ? InitialNode->GetNodeGuid() : FGuid();
+	PlaybackSnapshot.JointServerStartTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	PlaybackSnapshot.NodeServerStartTime = PlaybackSnapshot.JointServerStartTime;
+	MARK_PROPERTY_DIRTY_FROM_NAME(ThisClass, PlaybackSnapshot, this);
+	++PlaybackSnapshot.Revision;
+	ForceNetUpdate();
 
 #if DEBUG_ShowJointEvent_StartJoint
 
@@ -453,31 +617,73 @@ void AJointActor::StartJoint_Implementation()
 #endif
 	
 	CacheNodesForNetworking();
-	
-	//Multicast the actual action on the Joint start event.
+	TryApplyPlaybackSnapshot();
+
+	// Low-latency nudge. The replicated snapshot remains the durable contract.
 	ProcessStartJoint();
 
-	//Pick up the new node to play.
-	SetPlayingJointNode(PickUpNewNodeFrom(JointManager->StartNodes));
-	
-	//Check we have actually playing Joint node. If not, just end it here.
-	if (PlayingJointNode == nullptr)
+	if (!InitialNode)
 	{
 		EndJoint();
-	}else
-	{
-		BindEventsOnPlayingJointNode();
-
-		BeginPlayPlayingJointNode();	
 	}
-	
 }
 
 void AJointActor::EndJoint_Implementation()
 {
-	if (IsJointEnded()) return;
+	if (IsJointEnded() || bJointEndRequested) return;
 
 	if (JointManager == nullptr) return;
+
+	// A one-shot Joint can otherwise be spawned, started, ended and destroyed before
+	// its actor channel is opened on clients. Delay the semantic end (not only Destroy)
+	// so readiness-gated clients can observe the ordered Start/Node/End commands.
+	const UJointRuntimeSettings* RuntimeSettings = UJointRuntimeSettings::Get();
+	const float MinimumReplicatedLifetime = RuntimeSettings
+		? RuntimeSettings->MinimumReplicatedPlaybackLifetime : 0.0f;
+	if (HasAuthority() && GetNetMode() != NM_Standalone && GetWorld() &&
+		MinimumReplicatedLifetime > 0.0f)
+	{
+		const double Elapsed = GetWorld()->GetTimeSeconds() - PlaybackSnapshot.JointServerStartTime;
+		const double Remaining = MinimumReplicatedLifetime - Elapsed;
+		if (Remaining > 0.0)
+		{
+			const FString GuardMessage = FString::Printf(
+				TEXT("Joint replication lifetime guard hit for '%s': EndJoint arrived %.3fs after StartJoint, below the configured %.3fs minimum; delaying End by %.3fs. Reason: a one-shot Joint can otherwise finish Spawn/Start/End/Destroy before clients open its actor channel, causing missed nodes, dialogue, and widgets. Change it at Project Settings > Plugins > Joint Runtime > Networking > Minimum Replicated Playback Lifetime."),
+				*GetNameSafe(this), Elapsed, MinimumReplicatedLifetime, Remaining);
+			UE_LOG(LogJoint, Warning, TEXT("%s"), *GuardMessage);
+
+#if WITH_EDITOR
+			if (GEngine)
+			{
+				GEngine->AddOnScreenDebugMessage(-1, 12.0f, FColor::Yellow, GuardMessage);
+			}
+#endif
+
+			bJointEndRequested = true;
+			GetWorld()->GetTimerManager().SetTimer(
+				DeferredEndJointHandle, this, &AJointActor::CompleteEndJoint,
+				static_cast<float>(Remaining), false);
+			ForceNetUpdate();
+			return;
+		}
+	}
+
+	CompleteEndJoint();
+}
+
+void AJointActor::CompleteEndJoint()
+{
+	if (PlaybackSnapshot.State == EJointPlaybackState::Ended || !JointManager)
+	{
+		return;
+	}
+
+	bJointEndRequested = false;
+	PlaybackSnapshot.State = EJointPlaybackState::Ended;
+	MARK_PROPERTY_DIRTY_FROM_NAME(ThisClass, PlaybackSnapshot, this);
+	PlaybackSnapshot.PlayingNodeGuid.Invalidate();
+	++PlaybackSnapshot.Revision;
+	ForceNetUpdate();
 
 #if DEBUG_ShowJointEvent_EndJoint
 
@@ -485,14 +691,7 @@ void AJointActor::EndJoint_Implementation()
 
 #endif
 
-	ReleaseEventsFromPlayingJointNode();
-
-	EndPlayPlayingJointNode();
-	
-	DiscardJoint();
-	
-	//Multicast the actual action on the Joint end event.
-	ProcessEndJoint();
+	ApplyLocalEnd();
 
 #if WITH_EDITOR
 
@@ -503,8 +702,34 @@ void AJointActor::EndJoint_Implementation()
 
 #endif
 	
-	//Clear it if it's not being destroyed.
-	if(!IsActorBeingDestroyed()) DestroyJoint();
+	if (!IsActorBeingDestroyed())
+	{
+		const UJointRuntimeSettings* RuntimeSettings = UJointRuntimeSettings::Get();
+		const float GracePeriod = RuntimeSettings
+			? RuntimeSettings->EndStateReplicationGracePeriod : 0.25f;
+		if (GetNetMode() == NM_Standalone || GracePeriod <= 0.0f)
+		{
+			if (GetWorld())
+			{
+				GetWorld()->GetTimerManager().SetTimerForNextTick(
+					this, &AJointActor::DestroyAfterEndReplicationGrace);
+			}
+		}
+		else if (GetWorld())
+		{
+			GetWorld()->GetTimerManager().SetTimer(
+				DestroyAfterEndHandle, this, &AJointActor::DestroyAfterEndReplicationGrace,
+				GracePeriod, false);
+		}
+	}
+}
+
+void AJointActor::DestroyAfterEndReplicationGrace()
+{
+	if (HasAuthority() && !IsActorBeingDestroyed())
+	{
+		Destroy();
+	}
 }
 
 
@@ -557,32 +782,12 @@ void AJointActor::DestroyInstance()
 
 void AJointActor::ProcessStartJoint_Implementation()
 {
-	MarkAsStarted();
-
-	NotifyStartJoint();
-
-	if (OnJointStartedDelegate.IsBound())
-	{
-		OnJointStartedDelegate.Broadcast(this);
-	}
-
-	BeginManagerFragments();
+	TryApplyPlaybackSnapshot();
 }
 
 void AJointActor::ProcessEndJoint_Implementation()
 {
-	EndManagerFragments();
-
-	ForceEndAllKnownActiveNodes();
-
-	MarkAsEnded();
-
-	NotifyEndJoint();
-
-	if (OnJointEndedDelegate.IsBound())
-	{
-		OnJointEndedDelegate.Broadcast(this);
-	}
+	ApplyLocalEnd();
 }
 
 void AJointActor::MarkAsStarted()
@@ -616,24 +821,32 @@ void AJointActor::PlayNextNode_Implementation()
 	
 #endif
 
-	ReleaseEventsFromPlayingJointNode();
-	
-	EndPlayPlayingJointNode();
-	
-	//Select new node from the last node.
-	if (PlayingJointNode) SetPlayingJointNode(PickUpNewNodeFrom(PlayingJointNode->SelectNextNodes(this)));
+	// Preserve the original transition order: finish the old node before evaluating
+	// its outgoing selection, while suppressing its end delegate from re-entering us.
+	UJointNodeBase* NextNode = nullptr;
+	if (PlayingJointNode)
+	{
+		UJointNodeBase* PreviousNode = PlayingJointNode;
+		ReleaseEventsFromPlayingJointNode_Implementation();
+		EndPlayPlayingJointNode_Implementation();
+		NextNode = PickUpNewNodeFrom(PreviousNode->SelectNextNodes(this));
+		PlayingJointNode = nullptr;
+	}
 	
 	// Clear the execution queue to avoid any pending actions on the previous node.
 	//ClearExecutionQueue();
 
-	if (PlayingJointNode == nullptr)
+	if (NextNode == nullptr)
 	{
 		EndJoint();
 	}else
 	{
-		BindEventsOnPlayingJointNode();
-
-		BeginPlayPlayingJointNode();	
+		PlaybackSnapshot.PlayingNodeGuid = NextNode->GetNodeGuid();
+		PlaybackSnapshot.NodeServerStartTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+		MARK_PROPERTY_DIRTY_FROM_NAME(ThisClass, PlaybackSnapshot, this);
+		++PlaybackSnapshot.Revision;
+		ForceNetUpdate();
+		TryApplyPlaybackSnapshot();
 	}
 	
 #if DEBUG_ShowJointEvent_PlayNextNode
@@ -929,7 +1142,9 @@ void AJointActor::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifet
 
 	Params.Condition = COND_None;
 	DOREPLIFETIME_WITH_PARAMS_FAST(AJointActor, CachedNodesForNetworking, Params);
-	//DOREPLIFETIME(AJointActor, JointManager);
+	FDoRepLifetimeParams PushParams;
+	PushParams.bIsPushBased = true;
+	DOREPLIFETIME_WITH_PARAMS_FAST(AJointActor, PlaybackSnapshot, PushParams);
 }
 
 bool AJointActor::ReplicateSubobjects(UActorChannel* Channel, FOutBunch* Bunch, FReplicationFlags* RepFlags)
@@ -979,6 +1194,71 @@ bool AJointActor::ReplicateSubobjects(UActorChannel* Channel, FOutBunch* Bunch, 
 }
 
 
+void AJointActor::OnSerializeNewActor(FOutBunch& OutBunch)
+{
+	Super::OnSerializeNewActor(OutBunch);
+
+	// A name, not an object reference: Iris gives this bunch no package map.
+	FString SourcePackage;
+	const UJointManager* Source = PlaybackSnapshot.ManagerSource;
+	if (Source && Source->IsFullNameStableForNetworking() && Source->GetOuter() == Source->GetPackage() &&
+		Source->GetName() == FPackageName::GetShortName(Source->GetPackage()))
+	{
+		SourcePackage = Source->GetPackage()->GetName();
+	}
+
+	// Iris caps this data (net.Iris.SerializeNewActorMaxBunchSize). Flag, length, and at most two bytes per character.
+	const int64 RequiredBits = 1 + 32 + (SourcePackage.Len() + 1) * (FCString::IsPureAnsi(*SourcePackage) ? 8 : 16);
+	const bool bFits = RequiredBits <= OutBunch.GetMaxBits() - OutBunch.GetNumBits();
+	if (!SourcePackage.IsEmpty() && !bFits)
+	{
+		UE_LOG(LogJoint, Warning, TEXT("%s: manager path %s does not fit in the actor creation data; its replicated nodes may fail to resolve on clients."),
+			*GetName(), *SourcePackage);
+	}
+
+	uint8 bHasSource = !SourcePackage.IsEmpty() && bFits ? 1 : 0;
+	OutBunch.SerializeBits(&bHasSource, 1);
+	if (bHasSource)
+	{
+		OutBunch << SourcePackage;
+	}
+}
+
+void AJointActor::OnActorChannelOpen(FInBunch& InBunch, UNetConnection* Connection)
+{
+	Super::OnActorChannelOpen(InBunch, Connection);
+
+	uint8 bHasSource = 0;
+	InBunch.SerializeBits(&bHasSource, 1);
+	if (!bHasSource || InBunch.IsError())
+	{
+		return;
+	}
+	FString SourcePackage;
+	InBunch << SourcePackage;
+	if (InBunch.IsError() || HasAuthority() || !FPackageName::IsValidLongPackageName(SourcePackage))
+	{
+		return;
+	}
+
+	const FSoftObjectPath SourcePath(SourcePackage + TEXT(".") + FPackageName::GetShortName(SourcePackage));
+	UObject* Source = SourcePath.ResolveObject();
+	if (!Source)
+	{
+		// The nodes are resolved right after this call, so the load cannot be deferred.
+		Source = SourcePath.TryLoad();
+	}
+	if (UJointManager* Manager = Cast<UJointManager>(Source))
+	{
+		PrepareRuntimeJointManager(Manager);
+	}
+	else
+	{
+		UE_LOG(LogJoint, Warning, TEXT("%s: could not load the source manager %s from the actor creation data."),
+			*GetName(), *SourcePackage);
+	}
+}
+
 void AJointActor::CacheNodesForNetworking()
 {
 	if (HasAuthority())
@@ -987,7 +1267,11 @@ void AJointActor::CacheNodesForNetworking()
 
 #if USE_NEW_REPLICATION
 		
-		for (UJointNodeBase* NodesForNetworking : CachedNodesForNetworking)
+		// RemoveNodeForNetworking also removes from CachedNodesForNetworking. Iterating the
+		// live array here invalidates TCheckedPointerIterator as soon as the first replicated
+		// fragment is removed (for example, a root dialogue participant fragment).
+		const TArray<TObjectPtr<UJointNodeBase>> PreviouslyCachedNodes = CachedNodesForNetworking;
+		for (UJointNodeBase* NodesForNetworking : PreviouslyCachedNodes)
 		{
 			if(IsValid(NodesForNetworking))
 			{
