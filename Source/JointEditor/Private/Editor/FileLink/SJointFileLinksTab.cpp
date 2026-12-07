@@ -10,6 +10,7 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Editor/Script/JointScriptingLibrary.h"
 #include "Framework/Docking/TabManager.h"
+#include "ToolMenus.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "Widgets/SBoxPanel.h"
@@ -209,8 +210,13 @@ private:
 	TWeakPtr<SJointFileLinksTab> Tab;
 };
 
+const FName SJointFileLinksTab::ToolbarMenuName(TEXT("JointEditor.FileLinks.Toolbar"));
+
 void SJointFileLinksTab::Construct(const FArguments& InArgs)
 {
+	UToolMenus* ToolMenus = UToolMenus::Get();
+	if (!ToolMenus->IsMenuRegistered(ToolbarMenuName)) ToolMenus->RegisterMenu(ToolbarMenuName, NAME_None, EMultiBoxType::SlimHorizontalToolBar);
+
 	IAssetRegistry& AssetRegistry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
 	AssetAddedHandle = AssetRegistry.OnAssetAdded().AddSP(this, &SJointFileLinksTab::OnAssetChanged);
 	AssetRemovedHandle = AssetRegistry.OnAssetRemoved().AddSP(this, &SJointFileLinksTab::OnAssetChanged);
@@ -233,6 +239,11 @@ void SJointFileLinksTab::Construct(const FArguments& InArgs)
 					SNew(STextBlock)
 					.Text(LOCTEXT("Explanation", "Joint managers linked to files. The editor applies a changed file to its Joint manager, and writes a saved Joint manager to its file when the link can be written."))
 					.AutoWrapText(true)
+				]
+				+ SHorizontalBox::Slot().AutoWidth().Padding(4, 0).VAlign(VAlign_Center)
+				[
+					//Buttons of other plugins.
+					ToolMenus->GenerateWidget(ToolbarMenuName, FToolMenuContext())
 				]
 				+ SHorizontalBox::Slot().AutoWidth().Padding(4, 0)
 				[

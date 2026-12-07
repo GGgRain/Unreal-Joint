@@ -27,6 +27,7 @@ struct FJointFileLinkRow
  * The File Links tab of the Joint Management window: every saved Joint manager linked to a file, with its format,
  * and the operations on it: Check (Status), Apply (with a dry run preview), Export, Unlink, Open, and Import of a new file.
  * The list comes from the asset registry and loads no asset; Check and the operations load the Joint manager of their row.
+ * Other plugins add buttons to the tab with the tool menu "JointEditor.FileLinks.Toolbar" (ex, JointDSL: "New Joint DSL File...").
  */
 class SJointFileLinksTab : public SCompoundWidget
 {
@@ -37,6 +38,9 @@ public:
 
 	void Construct(const FArguments& InArgs);
 	virtual ~SJointFileLinksTab() override;
+
+	/** The tool menu of the buttons that other plugins add to the tab. */
+	static const FName ToolbarMenuName;
 
 	/** The rows of the linked Joint managers, from the asset registry, without loading them. */
 	static TArray<TSharedPtr<FJointFileLinkRow>> GatherRows();

@@ -20,7 +20,7 @@ Linked assets: `JointScript.ps1 -Op status -Linked`, or the asset registry tag `
 
 ## 2. Create a graph
 
-1. **Catalog.** Make sure `JointScripts/_schema/joint-catalog.json` is current. Write it again after node classes change: `JointScript.ps1 -Op catalog`.
+1. **Catalog.** Make sure `JointScripts/_schema/joint-catalog.json` is current. Write it again after node classes or gameplay tags change: `JointScript.ps1 -Op catalog`. The offline validator reports a tag the catalog doesn't list.
 2. **Find the classes.**
    ```
    python Plugins/Joint/Tools/joint_text.py classes --kind fragment --filter text

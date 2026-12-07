@@ -31,7 +31,7 @@ Link an asset when its document should be the source of truth: `JointScript.ps1 
 
 ## Workflow for a new or changed graph
 
-1. If node classes changed since the last catalog, write the catalog again: `JointScript.ps1 -Op catalog`.
+1. If node classes or gameplay tags changed since the last catalog, write the catalog again: `JointScript.ps1 -Op catalog`.
 2. Find the classes and their properties:
    ```
    python joint_text.py classes --kind fragment --filter text
@@ -84,7 +84,7 @@ JointScript.ps1 -Op create|compile|export|apply|validate|status|catalog|link|unl
 | `apply` | `-Path` (files or folders: the files whose extensions a format reads), `-Asset` (their files), `-Linked`, or `-All` (every document under the root) | Applies, compiles, saves the managers that succeeded, and writes their canonical documents back. `-DryRun` applies, compiles and restores. `-Create` creates missing assets. `-NoExport` skips the write back. `-Format` gives the format of files that aren't linked (default: joint-text for `.json`, else the only format of the extension). |
 | `validate` | same as `apply` | Checks and compiles each file against its asset, and changes nothing: nothing is applied, saved, written or recorded. A missing asset is checked against an empty one. Reports `valid` with the planned operations. |
 | `status` | same as `apply` | Reports the state of each file against its asset: `inSync`, `drift`, `missingFile`, `assetMissing` or `formatChanged`. Anything but `inSync` exits with 1. |
-| `catalog` | — (`-Path` for the directory) | Writes `joint-catalog.json` and `joint-text.schema.json`. |
+| `catalog` | — (`-Path` for the directory) | Writes `joint-catalog.json` (node classes, structs, enums, registered gameplay tags) and `joint-text.schema.json`. |
 | `link` / `unlink` | `-Asset` (`-Path` for a single asset) | Links the assets to their files, or removes the links, and saves the assets. `link -Format`: the format class. `link -ReadOnly`: the files are never written from the assets. |
 
 `-Linked` targets the linked assets (compile, export) or their files (apply, status). The file of an `-Asset` is its linked file when it is linked, else its default document.

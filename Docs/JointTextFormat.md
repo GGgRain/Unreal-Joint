@@ -2,7 +2,7 @@
 
 A Joint text document describes one Joint manager asset and its graphs, nodes, fragments, properties and links. You can read and write this JSON format through the JointEditor module, the JointScript commandlet and [the tools](../Tools/README.md). To write graphs with scripts or coding agents, start with [the agent guide](JointAgentGuide.md).
 
-The JSON schema of the structure is `JointScripts/_schema/joint-text.schema.json`. The node classes, their properties and their pins are listed in `JointScripts/_schema/joint-catalog.json`. Both files are written by `JointScript -Op catalog`.
+The JSON schema of the structure is `JointScripts/_schema/joint-text.schema.json`. The node classes, their properties and their pins, and the registered gameplay tags (`gameplayTags`), are listed in `JointScripts/_schema/joint-catalog.json`. Both files are written by `JointScript -Op catalog`.
 
 ## Files
 

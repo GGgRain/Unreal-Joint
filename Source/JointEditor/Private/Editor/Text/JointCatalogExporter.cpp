@@ -3,6 +3,7 @@
 #include "Editor/Text/JointCatalogExporter.h"
 
 #include "GameplayTagContainer.h"
+#include "GameplayTagsManager.h"
 #include "JointEdGraph.h"
 #include "JointEdGraphNode.h"
 #include "JointEdGraphNode_Connector.h"
@@ -570,6 +571,18 @@ TSharedRef<FJsonObject> FJointCatalogExporter::BuildCatalog()
 	Catalog->SetObjectField(TEXT("structs"), FCatalogBuilder::SortedByKey(Builder.Structs));
 	Catalog->SetObjectField(TEXT("objects"), FCatalogBuilder::SortedByKey(Builder.Objects));
 	Catalog->SetObjectField(TEXT("enums"), FCatalogBuilder::SortedByKey(Builder.Enums));
+
+	//The registered gameplay tags, so the offline tools report a tag that the engine would refuse.
+	FGameplayTagContainer AllTags;
+	UGameplayTagsManager::Get().RequestAllGameplayTags(AllTags, false);
+
+	TArray<FString> TagNames;
+	for (const FGameplayTag& Tag : AllTags) TagNames.Add(Tag.ToString());
+	TagNames.Sort();
+
+	TArray<TSharedPtr<FJsonValue>> TagValues;
+	for (const FString& TagName : TagNames) TagValues.Add(MakeShared<FJsonValueString>(TagName));
+	Catalog->SetArrayField(TEXT("gameplayTags"), TagValues);
 
 	return Catalog;
 }

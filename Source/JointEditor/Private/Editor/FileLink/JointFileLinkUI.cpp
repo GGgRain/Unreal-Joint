@@ -48,7 +48,9 @@ void FJointFileLinkUI::LogResult(const FText& Title, const FJointScriptResult& R
 {
 	if (!FModuleManager::Get().IsModuleLoaded("MessageLog")) return;
 
+	//The callers write the output log themselves; an echo would also turn expected failures into errors of automation tests.
 	FMessageLog Log(MessageLogName);
+	Log.SuppressLoggingToOutputLog(true);
 	Log.NewPage(Title);
 	Log.AddMessage(FTokenizedMessage::Create(Result.bSucceeded ? EMessageSeverity::Info : EMessageSeverity::Error, FText::FromString(Result.Message)));
 

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Joint text documents (*.joint.json) without the engine. Standard library only.
 
+The JointDSL plugin keeps an identical copy (its Tools/joint_text.py, for its compiler); its tests check that the two agree. Change both.
+
 Commands:
   validate FILE...        Check documents against the text format and the catalog (classes, properties, value types, references, pins).
   format FILE... [--check] Rewrite documents in the canonical form the editor writes (tabs, LF). --check only reports the files that differ.
@@ -13,7 +15,8 @@ It is found by walking up from the document (or the current directory); pass --c
 
 Exit codes: 0 = success, 1 = validation errors or files that need formatting, 3 = environment error (missing file, catalog, bad arguments).
 
-What only the engine can check: node classes that override their attach or compile rules, gameplay tags being registered,
+Gameplay tags are checked against the tags the catalog lists (catalogs written before the list was added skip the check).
+What only the engine can check: node classes that override their attach or compile rules,
 asset references existing, and the pins a node creates from its property values. Run -op=validate for those.
 """
 
@@ -194,6 +197,8 @@ class Catalog:
         self.objects = data.get("objects", {})
         self.enums = data.get("enums", {})
         self.node_kinds = data.get("nodeKinds", {})
+        # The registered gameplay tags; None for a catalog written before the list (no check then).
+        self.gameplay_tags = set(data["gameplayTags"]) if isinstance(data.get("gameplayTags"), list) else None
 
     @staticmethod
     def find(start):
@@ -340,9 +345,14 @@ class Validator:
         elif kind == "gameplayTag":
             if not isinstance(value, str):
                 expect("a gameplay tag string")
+            else:
+                self.check_gameplay_tag(value, path)
         elif kind == "gameplayTagContainer":
             if not isinstance(value, list) or not all(isinstance(tag, str) for tag in value):
                 expect("an array of gameplay tag strings")
+            else:
+                for tag in value:
+                    self.check_gameplay_tag(tag, path)
         elif kind == "guid":
             if not isinstance(value, str) or not GUID_PATTERN.match(value):
                 expect("a guid string")
@@ -381,6 +391,11 @@ class Validator:
                 expect("an object or an array of {\"key\", \"value\"} objects")
         elif kind == "export":
             self.report.error(path, "this property has no JSON encoding. Use {\"$export\": text}.")
+
+    def check_gameplay_tag(self, tag, path):
+        """An empty tag is none; another one must be registered, when the catalog lists the tags."""
+        if tag and self.catalog.gameplay_tags is not None and tag not in self.catalog.gameplay_tags:
+            self.report.error(path, "gameplay tag [%s] is not registered." % tag)
 
     def check_text(self, value, path):
         if isinstance(value, str):
