@@ -488,8 +488,7 @@ void SJointGraphNodeBase::PopulateNodeSlates()
 	);
 
 
-	//Set the color value to the current value.
-	PlayNodeBackgroundColorResetAnimationIfPossible(true);
+	//The background starts in its color: InitializeVoltVariables sets it (an animation here made Volt objects for every node).
 
 	this->ContentScale.Bind(this, &SGraphNode::GetContentScale);
 
