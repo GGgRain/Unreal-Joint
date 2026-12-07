@@ -12,6 +12,7 @@
 #include "Editor/Text/JointCatalogExporter.h"
 #include "Misc/AutomationTest.h"
 #include "Node/Derived/JN_Foundation.h"
+#include "Script/JointScriptLinker.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -106,6 +107,26 @@ bool FJointScriptingDedicatedEdClassTest::RunTest(const FString& Parameters)
 	if (!TestNotNull(TEXT("Fragment is created"), Fragment)) return false;
 
 	TestTrue(TEXT("Fragment uses its dedicated editor node class"), Fragment->IsA<UJointScriptingTestEdFragment>());
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointScriptingParserOptionsTest, "Joint.Editor.Scripting.ParserInstanceKeepsSavedOptions", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FJointScriptingParserOptionsTest::RunTest(const FString& Parameters)
+{
+	UJointScriptingTestParser* Parser = NewObject<UJointScriptingTestParser>(GetTransientPackage());
+	Parser->TestOption = 42;
+
+	FJointScriptLinkerParserData ParserData;
+	ParserData.SaveParserInstance(Parser);
+
+	const UJointScriptingTestParser* Created = Cast<UJointScriptingTestParser>(ParserData.CreateParserInstance());
+
+	if (!TestNotNull(TEXT("Parser instance is created"), Created)) return false;
+
+	TestTrue(TEXT("Created parser is not the CDO"), Created != GetDefault<UJointScriptingTestParser>());
+	TestEqual(TEXT("Saved option is restored"), Created->TestOption, 42);
 
 	return true;
 }

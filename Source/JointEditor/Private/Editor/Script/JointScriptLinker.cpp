@@ -25,12 +25,11 @@ FJointScriptLinkerParserData::FJointScriptLinkerParserData()
 
 UJointScriptParser* FJointScriptLinkerParserData::CreateParserInstance() const
 {
- 	if (!ScriptParser.IsValid()) return nullptr;
-	
-	UJointScriptParser* ParserInstance = ScriptParser.Get()->GetDefaultObject<UJointScriptParser>();
-	DeserializeParserInstanceFromData(ParserInstanceData, ScriptParser);
-	
-	return ParserInstance;
+	//Load the parser class if it is not loaded yet (ex, Blueprint parsers that have not been touched in this session).
+ 	if (!ScriptParser.LoadSynchronous()) return nullptr;
+
+	//Return the deserialized instance so the saved parser options are applied. (Returning the CDO discarded them.)
+	return DeserializeParserInstanceFromData(ParserInstanceData, ScriptParser);
 }
 
 void FJointScriptLinkerParserData::SaveParserInstance(UJointScriptParser* ParserInstance)

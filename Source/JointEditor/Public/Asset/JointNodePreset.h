@@ -41,7 +41,7 @@ public:
 	 * This will not be used at runtime.
 	 */
 	UPROPERTY(VisibleAnywhere, Category = "Joint Node Preset")
-	UJointManager* InternalJointManager;
+	TObjectPtr<UJointManager> InternalJointManager;
 	
 public:
 	

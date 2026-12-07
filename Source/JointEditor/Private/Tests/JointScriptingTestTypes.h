@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "JointScriptParser.h"
 #include "JointEdGraphNode_Fragment.h"
 #include "JointActor.h"
 #include "JointFunctionLibrary.h"
@@ -11,7 +12,7 @@
 #include "JointScriptingTestTypes.generated.h"
 
 /*
- * Node types used only by the Joint scripting automation tests.
+ * Node and parser types used only by the Joint scripting automation tests.
  * They are Hidden, so the graph schema does not list them in the node menus.
  */
 
@@ -271,4 +272,15 @@ public:
 	/** Derived values are VisibleAnywhere and must not be exported. */
 	UPROPERTY(VisibleAnywhere, Category = "Test")
 	int32 VisibleValue = 0;
+};
+
+UCLASS(Hidden, HideDropdown, NotBlueprintable)
+class UJointScriptingTestParser : public UJointScriptParser
+{
+	GENERATED_BODY()
+
+public:
+
+	UPROPERTY(SaveGame)
+	int32 TestOption = 0;
 };

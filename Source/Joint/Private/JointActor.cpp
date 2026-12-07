@@ -8,7 +8,7 @@
 #include "Node/JointNodeBase.h"
 #include "Joint.h"
 #include "JointLogChannels.h"
-#include "Subsystem/JointSubsystem.h"
+#include "SubSystem/JointSubsystem.h"
 
 #include "Engine/ActorChannel.h"
 #include "Engine/World.h"
