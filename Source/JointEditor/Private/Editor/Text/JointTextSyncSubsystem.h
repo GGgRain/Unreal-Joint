@@ -30,6 +30,7 @@ enum class EJointTextSyncAction : uint8
  * Keeps the linked Joint managers and their text documents in sync while the editor is open (text first).
  *
  * - A linked document that changes on disk (directory watcher event) is applied to its manager, in one undo step. The manager is not saved.
+ *   So is a linked document when one of its dependencies changes: the files its format read with it (ex, imports), recorded with the last sync.
  *   When the manager has unsaved changes, its current state is first written to Saved/JointText/Backup.
  * - A linked manager that is saved is exported to its document - unless the document changed since the last sync and holds something else,
  *   which would be lost. That case is reported instead.
@@ -52,9 +53,18 @@ public:
 public:
 
 	/**
-	 * Apply the document to its linked manager when it changed since the last sync.
+	 * Apply the document to its linked manager when it or one of its recorded dependencies changed since the last sync.
 	 */
 	EJointTextSyncAction HandleDocumentChanged(const FString& FilePath);
+
+	/**
+	 * A file changed on disk: apply it when it is a linked document, and the linked documents that depend on it.
+	 * @return ApplyFailed when any apply failed, else Applied when any was applied, else Unchanged; NotLinked when no link uses the file.
+	 */
+	EJointTextSyncAction HandleFileChanged(const FString& FilePath);
+
+	/** The linked documents whose last sync recorded the file as a dependency. */
+	TArray<FString> FindDependentDocuments(const FString& FilePath) const;
 
 	/**
 	 * Export a saved linked manager to its document, if the document can be overwritten.
@@ -81,6 +91,11 @@ private:
 	void SetLink(const FSoftObjectPath& Manager, const FString& FilePath);
 	void UpdateWatchedDirectories();
 
+	/** Read the recorded dependencies of a linked document. @return Whether they changed. */
+	bool UpdateDependencies(const FString& Document);
+
+	void OnSyncRecorded(const FSoftObjectPath& Owner, const FString& FilePath);
+
 	void OnDirectoryChanged(const TArray<FFileChangeData>& Changes);
 	void OnPackageSaved(const FString& Filename, UPackage* Package, FObjectPostSaveContext Context);
 	bool ProcessSavedManagers(float DeltaTime);
@@ -101,6 +116,9 @@ private:
 	TMap<FString, FSoftObjectPath> FileToManager;
 	TMap<FSoftObjectPath, FString> ManagerToFile;
 
+	//Linked document -> its recorded dependencies, and dependency -> the linked documents that use it. All normalized absolute paths.
+	TMap<FString, TArray<FString>> DocumentDependencies;
+	TMap<FString, TSet<FString>> DependencyToDocuments;
 	//Watched directory -> directory watcher handle.
 	TMap<FString, FDelegateHandle> WatchedDirectories;
 
@@ -112,6 +130,7 @@ private:
 	FDelegateHandle FilesLoadedHandle;
 	FDelegateHandle AssetRemovedHandle;
 	FDelegateHandle AssetRenamedHandle;
+	FDelegateHandle SyncRecordedHandle;
 
 	bool bActive = false;
 };

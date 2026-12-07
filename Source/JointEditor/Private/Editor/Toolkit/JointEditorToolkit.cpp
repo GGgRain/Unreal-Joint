@@ -61,6 +61,7 @@
 #include "JointEdGraphNode_Fragment.h"
 #include "JointEdGraphNode_Reroute.h"
 #include "JointEditorFunctionLibrary.h"
+#include "Editor/FileLink/JointFileLinkUI.h"
 #include "JointEditorGraphDocument.h"
 #include "JointEditorNameValidator.h"
 #include "JointEditorNodePickingManager.h"
@@ -81,7 +82,6 @@
 
 #include "Node/JointFragment.h"
 #include "Node/Derived/JN_Foundation.h"
-#include "Script/JointScriptSettings.h"
 #include "Thumbnail/JointManagerThumbnailRenderer.h"
 
 #include "Widgets/Images/SImage.h"
@@ -999,9 +999,9 @@ void FJointEditorToolkit::BindGraphEditorCommands()
 		                           this,
 		                           &FJointEditorToolkit::GetCheckedToggleVisibilityChangeModeForSimpleDisplayProperty));
 	
-	ToolkitCommands->MapAction(Commands.UnlinkScriptFromSelectedNodes,
-		 	                           FExecuteAction::CreateSP(this, &FJointEditorToolkit::OnUnlinkScriptFromSelectedNodes),
-	                           FCanExecuteAction::CreateSP(this, &FJointEditorToolkit::CanUnlinkScriptFromSelectedNodes)
+	ToolkitCommands->MapAction(Commands.OpenNodeSource,
+	                           FExecuteAction::CreateSP(this, &FJointEditorToolkit::OnOpenNodeSource),
+	                           FCanExecuteAction::CreateSP(this, &FJointEditorToolkit::CanOpenNodeSource)
 	);
 	
 	ToolkitCommands->MapAction(Commands.CreateNodePresetFromSelectedBaseNode,
@@ -3675,43 +3675,29 @@ void FJointEditorToolkit::NotifyGraphOnVisibilityChangeModeForSimpleDisplayPrope
 	}
 }
 
-void FJointEditorToolkit::OnUnlinkScriptFromSelectedNodes()
+void FJointEditorToolkit::OnOpenNodeSource()
 {
-	// Break script link of all selected nodes.
-	const FGraphPanelSelectionSet SelectedNodes = GetSelectedNodes();
-	
-	FScopedTransaction Transaction(
-		NSLOCTEXT("JointEdTransaction", "TransactionTitle_UnlinkScriptFromSelectedNodes", "Unlink Script From Selected Nodes")
-	);
-	
-	UJointScriptSettings::Get()->Modify();
-	
-	for (UObject* Obj : SelectedNodes)
+	for (UObject* Obj : GetSelectedNodes())
 	{
-		UJointEdGraphNode* SelectedNode = Cast<UJointEdGraphNode>(Obj);
-		if (!SelectedNode) continue;
-		
-		SelectedNode->Modify();
+		const UJointEdGraphNode* SelectedNode = Cast<UJointEdGraphNode>(Obj);
+		const FJointNodeSource Source = SelectedNode ? SelectedNode->GetNodeSource() : FJointNodeSource();
+		if (!Source.IsSet()) continue;
 
-		UJointEditorFunctionLibrary::UnlinkNodeFromScript(SelectedNode);
+		//The position the format reported, else the file of the source.
+		const bool bHasLocation = !Source.Location.File.IsEmpty() && Source.Location.Line > 0;
+		FJointFileLinkUI::OpenFile(bHasLocation ? Source.Location.File : Source.File, bHasLocation ? Source.Location.Line : 0, Source.Location.Column);
+		return;
 	}
-	
-	UJointScriptSettings::Save();
 }
 
-bool FJointEditorToolkit::CanUnlinkScriptFromSelectedNodes()
+bool FJointEditorToolkit::CanOpenNodeSource()
 {
-	// Check if at least one selected node has script link to break.
-	const FGraphPanelSelectionSet SelectedNodes = GetSelectedNodes();
-	
-	for (UObject* Obj : SelectedNodes)
+	for (UObject* Obj : GetSelectedNodes())
 	{
-		UJointEdGraphNode* SelectedNode = Cast<UJointEdGraphNode>(Obj);
-		if (!SelectedNode) continue;
-
-		if (SelectedNode->IsLinkedWithExternalSource()) return true;
+		const UJointEdGraphNode* SelectedNode = Cast<UJointEdGraphNode>(Obj);
+		if (SelectedNode && SelectedNode->GetNodeSource().IsSet()) return true;
 	}
-	
+
 	return false;
 }
 

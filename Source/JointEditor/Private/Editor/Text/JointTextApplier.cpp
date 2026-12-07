@@ -230,7 +230,7 @@ namespace JointTextApplierHelpers
 
 			if (!RootGraph)
 			{
-				Result.ErrorCode = JointScriptErrorCodes::MissingGraph;
+				Result.ErrorCode = EJointScriptErrorCode::InvalidInput;
 				Error(FString::Printf(TEXT("Joint manager [%s] has no Joint graph."), *Manager->GetPathName()));
 				return false;
 			}
@@ -240,7 +240,7 @@ namespace JointTextApplierHelpers
 
 			if (Document.Asset != GetPackagePath() && !Options.bAllowAssetMismatch)
 			{
-				Result.ErrorCode = JointScriptErrorCodes::AssetMismatch;
+				Result.ErrorCode = EJointScriptErrorCode::InvalidInput;
 				Error(FString::Printf(TEXT("The document is for [%s], not [%s]. Set bAllowAssetMismatch to apply it to another manager."), *Document.Asset, *GetPackagePath()));
 				return false;
 			}
@@ -256,7 +256,7 @@ namespace JointTextApplierHelpers
 			{
 				if (!GraphsById.Contains(Graph.Id))
 				{
-					Result.ErrorCode = JointScriptErrorCodes::Unsupported;
+					Result.ErrorCode = EJointScriptErrorCode::InvalidInput;
 					Error(FString::Printf(TEXT("Graph [%s] does not exist. Creating sub graphs is not supported yet."), *Graph.Id));
 				}
 
@@ -378,14 +378,14 @@ namespace JointTextApplierHelpers
 
 					if (CurrentInfo && CurrentInfo->GraphId != Info.GraphId)
 					{
-						Result.ErrorCode = JointScriptErrorCodes::Unsupported;
+						Result.ErrorCode = EJointScriptErrorCode::InvalidInput;
 						Error(FString::Printf(TEXT("[%s] is in graph [%s], but the document puts it in [%s]. Moving nodes between graphs is not supported yet."), *Id, *CurrentInfo->GraphId, *Info.GraphId));
 						continue;
 					}
 
 					if (CurrentInfo && CurrentInfo->ParentId.IsEmpty() != Info.ParentId.IsEmpty())
 					{
-						Result.ErrorCode = JointScriptErrorCodes::Unsupported;
+						Result.ErrorCode = EJointScriptErrorCode::InvalidInput;
 						Error(FString::Printf(TEXT("[%s] can't change between a top level node and a fragment. Remove it and add a new node instead."), *Id));
 						continue;
 					}
@@ -414,7 +414,7 @@ namespace JointTextApplierHelpers
 				if (Node.Kind != JointTextNodeKind::Node && Node.Kind != JointTextNodeKind::Comment
 					&& Node.Kind != JointTextNodeKind::Reroute && Node.Kind != JointTextNodeKind::Connector)
 				{
-					Result.ErrorCode = JointScriptErrorCodes::Unsupported;
+					Result.ErrorCode = EJointScriptErrorCode::InvalidInput;
 					Error(FString::Printf(TEXT("[%s] creating a [%s] node is not supported yet."), *Id, *Node.Kind));
 					continue;
 				}
@@ -450,7 +450,7 @@ namespace JointTextApplierHelpers
 
 				if (Kind == JointTextNodeKind::Manager || Kind == JointTextNodeKind::Tunnel || Kind == JointTextNodeKind::Composite)
 				{
-					Result.ErrorCode = JointScriptErrorCodes::Unsupported;
+					Result.ErrorCode = EJointScriptErrorCode::InvalidInput;
 					Error(FString::Printf(TEXT("[%s] the document must keep the [%s] node. Removing it is not supported."), *Pair.Key, *Kind));
 					continue;
 				}
@@ -1379,11 +1379,11 @@ namespace JointTextApplierHelpers
 				bSucceeded = Operations.IsEmpty() || ExecuteSteps();
 				if (bSucceeded && (Options.bCompile || bValidateCompile))
 				{
-					const FJointScriptResult CompileResult = UJointScriptingLibrary::CompileJointManager(Manager);
+					const FJointScriptResult CompileResult = UJointScriptingLibrary::Compile(Manager);
 					Result.Messages.Append(CompileResult.Messages);
 					if (!CompileResult.bSucceeded)
 					{
-						Result.ErrorCode = JointScriptErrorCodes::CompileFailed;
+						Result.ErrorCode = EJointScriptErrorCode::CompileFailed;
 						Result.Message = CompileResult.Message;
 						bSucceeded = false;
 					}
@@ -1433,7 +1433,7 @@ FJointScriptResult FJointTextApplier::Apply(
 
 	if (!Manager)
 	{
-		return FJointScriptResult::Failure(JointScriptErrorCodes::InvalidArgument, TEXT("Target Joint manager is null."));
+		return FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, TEXT("Target Joint manager is null."));
 	}
 
 	FApplier Applier(Manager, Document, Options);
@@ -1446,17 +1446,17 @@ FJointScriptResult FJointTextApplier::Apply(
 		OutPlan = JointTextFormat::SerializeCanonical(Plan);
 	};
 
-	auto Fail = [&Applier](const FName& DefaultCode, const FString& Message)
+	auto Fail = [&Applier](const EJointScriptErrorCode DefaultCode, const FString& Message)
 	{
 		Applier.Result.bSucceeded = false;
-		if (Applier.Result.ErrorCode.IsNone()) Applier.Result.ErrorCode = DefaultCode;
+		if (Applier.Result.ErrorCode == EJointScriptErrorCode::None) Applier.Result.ErrorCode = DefaultCode;
 		Applier.Result.Message = Message;
 		return Applier.Result;
 	};
 
 	if (!Applier.Prepare())
 	{
-		return Fail(JointScriptErrorCodes::InvalidText, TEXT("The document can't be applied to this manager."));
+		return Fail(EJointScriptErrorCode::InvalidInput, TEXT("The document can't be applied to this manager."));
 	}
 
 	Applier.Match();
@@ -1464,7 +1464,7 @@ FJointScriptResult FJointTextApplier::Apply(
 	if (Applier.HasErrors())
 	{
 		MakePlan();
-		return Fail(JointScriptErrorCodes::InvalidText, TEXT("The document has errors. Nothing was changed."));
+		return Fail(EJointScriptErrorCode::InvalidInput, TEXT("The document has errors. Nothing was changed."));
 	}
 
 	Applier.ValidateValues();
@@ -1472,7 +1472,7 @@ FJointScriptResult FJointTextApplier::Apply(
 	if (Applier.HasErrors())
 	{
 		MakePlan();
-		return Fail(JointScriptErrorCodes::InvalidText, TEXT("The document has errors. Nothing was changed."));
+		return Fail(EJointScriptErrorCode::InvalidInput, TEXT("The document has errors. Nothing was changed."));
 	}
 
 	Applier.PlanUpdates();
@@ -1483,9 +1483,9 @@ FJointScriptResult FJointTextApplier::Apply(
 	{
 		if (Options.bCompile && !Options.bDryRun)
 		{
-			const FJointScriptResult CompileResult = UJointScriptingLibrary::CompileJointManager(Manager);
+			const FJointScriptResult CompileResult = UJointScriptingLibrary::Compile(Manager);
 			Applier.Result.Messages.Append(CompileResult.Messages);
-			if (!CompileResult.bSucceeded) return Fail(JointScriptErrorCodes::CompileFailed, CompileResult.Message);
+			if (!CompileResult.bSucceeded) return Fail(EJointScriptErrorCode::CompileFailed, CompileResult.Message);
 		}
 
 		Applier.Result.Message = FString::Printf(TEXT("[%s] is up to date."), *Manager->GetPathName());
@@ -1500,7 +1500,7 @@ FJointScriptResult FJointTextApplier::Apply(
 
 	if (!Applier.Execute(bValidateCompile))
 	{
-		return Fail(JointScriptErrorCodes::ApplyFailed, Applier.Result.Message);
+		return Fail(EJointScriptErrorCode::ApplyFailed, Applier.Result.Message);
 	}
 
 	Applier.Result.Message = bValidateCompile

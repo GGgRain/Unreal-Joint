@@ -3,7 +3,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "JointScriptParser.h"
+#include "Editor/Script/JointFileFormat.h"
+#include "Misc/FileHelper.h"
 #include "JointEdGraphNode_Fragment.h"
 #include "JointActor.h"
 #include "JointFunctionLibrary.h"
@@ -79,7 +80,7 @@ public:
 
 	UJointScriptingTestFragment_Branch()
 	{
-		//The result is decided on the authority and replicated, so every machine plays the same branch.
+		//Only the authority selects the next node. The result is replicated for the clients that show it.
 		SetReplicates(true);
 	}
 
@@ -99,15 +100,13 @@ public:
 
 	virtual void PostNodeBeginPlay_Implementation() override
 	{
-		Super::PostNodeBeginPlay_Implementation();
-
 		if (const AJointActor* JointActor = GetHostingJointInstance(); JointActor && JointActor->HasAuthority())
 		{
 			bPassed = FMath::FRand() < PassChance;
 		}
 
-		//Nothing to wait for: let the parent node finish.
-		MarkNodePendingByForce();
+		//Nothing to wait for. Without fragments, the default ends this fragment, which also marks it pending.
+		Super::PostNodeBeginPlay_Implementation();
 	}
 
 	virtual TArray<UJointNodeBase*> SelectNextNodes_Implementation(AJointActor* InHostingJointInstance) override
@@ -274,13 +273,168 @@ public:
 	int32 VisibleValue = 0;
 };
 
+/**
+ * Read only test formats that both read ".jointtest" files: a file of that extension can be linked only with a given format.
+ * The files hold joint-text documents. B adds an info message, so a test can tell which format read a file.
+ */
 UCLASS(Hidden, HideDropdown, NotBlueprintable)
-class UJointScriptingTestParser : public UJointScriptParser
+class UJointScriptingTestFormat_A : public UJointFileFormat
 {
 	GENERATED_BODY()
 
 public:
 
-	UPROPERTY(SaveGame)
-	int32 TestOption = 0;
+	UJointScriptingTestFormat_A()
+	{
+		Extensions = {TEXT(".jointtest")};
+		WriteSupport = EJointFormatWrite::None;
+	}
+
+	virtual FJointFormatResult Read_Implementation(const FString& FilePath) override
+	{
+		FJointFormatResult Result;
+		Result.bSucceeded = FFileHelper::LoadFileToString(Result.Document, *FilePath);
+		return Result;
+	}
+};
+
+UCLASS(Hidden, HideDropdown, NotBlueprintable)
+class UJointScriptingTestFormat_B : public UJointScriptingTestFormat_A
+{
+	GENERATED_BODY()
+
+public:
+
+	static constexpr const TCHAR* ReadMessage = TEXT("Read by test format B.");
+
+	virtual FJointFormatResult Read_Implementation(const FString& FilePath) override
+	{
+		FJointFormatResult Result = Super::Read_Implementation(FilePath);
+		Result.Messages.Emplace(EJointScriptMessageSeverity::Info, ReadMessage);
+		return Result;
+	}
+};
+
+/**
+ * A test format with options: it reads and creates ".jointopt" files that hold joint-text documents.
+ * Its read message carries Marker, so a test can see the options of the link reach the instance.
+ * With bReportSources it reports the line and column of every "id" in the file as the node sources.
+ */
+UCLASS(Hidden, HideDropdown, NotBlueprintable)
+class UJointScriptingTestFormat_Options : public UJointFileFormat
+{
+	GENERATED_BODY()
+
+public:
+
+	UJointScriptingTestFormat_Options()
+	{
+		Extensions = {TEXT(".jointopt")};
+		WriteSupport = EJointFormatWrite::CreateOnly;
+	}
+
+	UPROPERTY(EditAnywhere, Category = "Test")
+	int32 Marker = 0;
+
+	UPROPERTY(EditAnywhere, Category = "Test")
+	bool bReportSources = false;
+
+	/** Not an option: it can't be edited on an instance. */
+	UPROPERTY(EditDefaultsOnly, Category = "Test")
+	int32 DefaultsOnly = 0;
+
+	static FString MarkerMessage(const int32 Value)
+	{
+		return FString::Printf(TEXT("Test format marker %d."), Value);
+	}
+
+	virtual FJointFormatResult Read_Implementation(const FString& FilePath) override
+	{
+		FJointFormatResult Result;
+		Result.bSucceeded = FFileHelper::LoadFileToString(Result.Document, *FilePath);
+		Result.Messages.Emplace(EJointScriptMessageSeverity::Info, MarkerMessage(Marker));
+
+		if (Result.bSucceeded && bReportSources)
+		{
+			TArray<FString> Lines;
+			Result.Document.ParseIntoArrayLines(Lines, false);
+
+			for (int32 LineIndex = 0; LineIndex < Lines.Num(); ++LineIndex)
+			{
+				const FString& Line = Lines[LineIndex];
+				int32 Key = Line.Find(TEXT("\"id\""), ESearchCase::CaseSensitive);
+
+				while (Key != INDEX_NONE)
+				{
+					const int32 Open = Line.Find(TEXT("\""), ESearchCase::CaseSensitive, ESearchDir::FromStart, Key + 4);
+					const int32 Close = Open == INDEX_NONE ? INDEX_NONE : Line.Find(TEXT("\""), ESearchCase::CaseSensitive, ESearchDir::FromStart, Open + 1);
+					if (Close == INDEX_NONE) break;
+
+					FJointSourceLocation Location;
+					Location.File = FilePath;
+					Location.Line = LineIndex + 1;
+					Location.Column = Key + 1;
+					Result.SourceMap.Add(Line.Mid(Open + 1, Close - Open - 1), Location);
+
+					Key = Line.Find(TEXT("\"id\""), ESearchCase::CaseSensitive, ESearchDir::FromStart, Close + 1);
+				}
+			}
+		}
+
+		return Result;
+	}
+
+	virtual FJointFormatResult Write_Implementation(const FString& Document, const FString& FilePath, bool bNewFile) override
+	{
+		FJointFormatResult Result;
+		Result.bSucceeded = FFileHelper::SaveStringToFile(Document, *FilePath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+		return Result;
+	}
+};
+
+/**
+ * A read only test format with an include: ".jointinc" files hold a joint-text document whose first line may be "#include <file>".
+ * The include's text replaces %INCLUDE% in the document, and the included file is reported as a dependency.
+ */
+UCLASS(Hidden, HideDropdown, NotBlueprintable)
+class UJointScriptingTestFormat_Include : public UJointFileFormat
+{
+	GENERATED_BODY()
+
+public:
+
+	UJointScriptingTestFormat_Include()
+	{
+		Extensions = {TEXT(".jointinc")};
+		WriteSupport = EJointFormatWrite::None;
+	}
+
+	virtual FJointFormatResult Read_Implementation(const FString& FilePath) override
+	{
+		FJointFormatResult Result;
+
+		FString Text;
+		if (!FFileHelper::LoadFileToString(Text, *FilePath)) return Result;
+
+		FString IncludeLine;
+		FString Document = Text;
+		if (Text.StartsWith(TEXT("#include ")) && Text.Split(TEXT("\n"), &IncludeLine, &Document))
+		{
+			const FString Include = IncludeLine.RightChop(9).TrimStartAndEnd();
+			Result.Dependencies.Add(Include);
+
+			FString Included;
+			if (!FFileHelper::LoadFileToString(Included, *(FPaths::GetPath(FilePath) / Include)))
+			{
+				Result.Messages.Emplace(EJointScriptMessageSeverity::Error, FString::Printf(TEXT("Can't read the include [%s]."), *Include));
+				return Result;
+			}
+
+			Document.ReplaceInline(TEXT("%INCLUDE%"), *Included.TrimStartAndEnd(), ESearchCase::CaseSensitive);
+		}
+
+		Result.Document = Document;
+		Result.bSucceeded = true;
+		return Result;
+	}
 };

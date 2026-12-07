@@ -16,7 +16,7 @@ Before you edit a graph, check what its source is: `JointScript.ps1 -Op status -
 | The editor is open and the asset is not linked | Use `joint_scripting` in the editor's Python, or ask a person to close the editor. |
 | You only need to read a graph | Read its document. For an asset that has none, use `JointScript.ps1 -Op export -Asset <package>`. |
 
-Linked assets: `JointScript.ps1 -Op status -Linked`, or the asset registry tag `JointTextSource`.
+Linked assets: `JointScript.ps1 -Op status -Linked`, or the asset registry tag `JointFileLink` (`file|format class`).
 
 ## 2. Create a graph
 
@@ -44,17 +44,17 @@ Linked assets: `JointScript.ps1 -Op status -Linked`, or the asset registry tag `
    { "from": "greet", "fromPin": "Out", "to": "reply", "toPin": "In" }
    ```
 5. **Check it without the engine:** `python Plugins/Joint/Tools/joint_text.py validate <file>`. Fix every error. A warning about a pin that is not a default pin is fine when the node creates that pin from its properties.
-6. **Check it with the engine:** `JointScript.ps1 -Op validate -Compile -Path <file>`. This runs the attach rules and compile checks that node classes implement in code.
+6. **Check it with the engine:** `JointScript.ps1 -Op validate -Path <file>`. This runs the attach rules and compile checks that node classes implement in code, and changes nothing.
 7. **Apply it:** `JointScript.ps1 -Op apply -Create -Path <file>`. The asset is created, compiled and saved, and the document is rewritten with its guids and text keys.
 8. **Link it** when the document should stay the source of truth: `JointScript.ps1 -Op link -Asset /Game/Narrative/JM_Greeting`.
 
-Exit codes: 0 = success, 1 = validation failure or drift, 2 = apply, compile or save failure, 3 = environment error. The JSON report (`-Report`) has the details for each document.
+Exit codes: 0 = success, 1 = invalid input, drift or format change, 2 = apply, compile or save failure, 3 = environment error. The JSON report (`-Report`) has the details for each file: `status`, `errorCode`, `state`, the link's `format` and the messages.
 
 ## 3. Change a graph
 
 - Edit the document, then `validate`, then `apply` (or just save the file, when the editor is open and the asset is linked).
 - Keep `id`, `guid` and the text `key` values that are already there. They keep references and translations working. To change a line, change only `$text`.
-- Remove a node from the document to delete it. Reorder `fragments` to change their execution order.
+- Remove a node from the document to delete it. Reorder `fragments` to change the order they begin in and which one answers first in the next node selection. The fragments of a node begin together, not one after another (see [How a graph plays](#5-how-a-graph-plays)). To play them one after another, put them under a fragment that sequences its fragments, ex) Joint Native's `DF_Sequence`.
 - Don't write values that are equal to the class default. Remove a property to reset it.
 - Before you finish, check that everything is in sync: `JointScript.ps1 -Op status -Linked` (or `-Path <file>`).
 
@@ -69,8 +69,68 @@ Exit codes: 0 = success, 1 = validation failure or drift, 2 = apply, compile or 
 | Copying a document without changing `asset` | The apply refuses it | Set `asset` to the target. Remove the copied `guid` values, so new guids are derived. |
 | Inventing a gameplay tag | Engine validation error | Use the tags registered in the project. The offline validator can't check them. |
 | Writing a property that is `VisibleAnywhere` | Unknown property error | It is derived, usually from links. Write the link instead. |
+| Expecting the fragments of a node to play in turn | They all begin at once. A text and a wait placed side by side start together | Put them under a sequencing fragment, ex) `DF_Sequence`. |
 
-## 5. Write a C++ fragment
+## 5. How a graph plays
+
+Read this before you write a fragment, or game code that plays a graph. The functions are on `UJointNodeBase`, the base class of nodes and fragments, and on `AJointActor`.
+
+### Order
+
+- An `AJointActor` plays one Joint manager. Its manager fragments begin first, when the Joint starts, and end last, when it ends.
+- Then the base node linked to the manager's `Start` pin plays. One base node plays at a time.
+- When a node begins, it begins all of its fragments in the same pass, in the order of `fragments`. Each fragment begins its own fragments the same way, depth first. They run side by side: the order only decides which begins first.
+- Begin, pending and end requests go through the actor's queue. A request made inside a lifecycle function runs after that function returns.
+
+### States
+
+A node or fragment goes through three states.
+
+| State | Meaning |
+|---|---|
+| begun | It is playing. `PreNodeBeginPlay`, then the begin delegates, then `PostNodeBeginPlay`. |
+| pending | It no longer holds the playback, but it is still active: a text stays on screen, a sound keeps playing. `MarkNodePendingByForce()` makes it pending. |
+| ended | It is stopped. `PreNodeEndPlay`, then the end delegates, then `PostNodeEndPlay`, which ends its fragments. An ended node is also pending. |
+
+- **A node without fragments ends as soon as it begins.** The default `PostNodeBeginPlay` begins the fragments when there are any, and otherwise requests the end. A fragment that must wait for something overrides it without calling `Super` (see [Waiting](#waiting)).
+- A node becomes pending when all its fragments are pending (`CheckCanMarkNodeAsPending`, which a class can override). When a fragment becomes pending, its parent checks again.
+- When the playing base node becomes pending, it ends, and that ends its fragments. Clean-up belongs in the end, not in the pending.
+
+### Next node
+
+After the playing base node ends, the actor calls its `SelectNextNodes`.
+
+- The default asks the fragments in order, depth first, and takes the first answer that is not empty. Fragments that never began are skipped, ex) a branch that a select didn't choose, or a node excluded by a build preset.
+- A foundation node (`JN_Foundation`) uses its `Out` link when no fragment answers.
+- When nothing answers, the Joint ends.
+
+### Networking
+
+- Only the authority selects the next base node. It replicates which base node plays (a playback snapshot with the node's guid), so a client that joins late starts at the same node.
+- Every machine plays the lifecycle of the nodes locally. The states of fragments are not replicated, on purpose: each client takes the time its content needs, ex) a voice line in its own language. A fragment that waits for all players must make them agree itself, ex) Joint Native's `DF_ServerClient_WaitSkip`.
+- Logic in `SelectNextNodes` only matters on the authority. Replicate the state that clients show, ex) the result of a roll: `SetReplicates(true)` in the constructor, `UPROPERTY(Replicated)` and `GetLifetimeReplicatedProps`.
+- A node can't run RPCs itself: no client owns it. Relay them through an actor the client owns, ex) its player controller. `bUsePlayerControllerAsRPCFunctionCallspace` sends a node's RPCs through the player controller instead; Joint marks it experimental.
+- When manager fragments need gameplay context that is replicated separately, subclass `AJointActor` and override `IsExternalRuntimeContextReady` and `ApplyExternalRuntimeContext`. The local start waits until the context is ready (it retries on a short timer). Call `NotifyRuntimeContextChanged` when the context arrives.
+- The Joint Runtime project settings have `MinimumReplicatedPlaybackLifetime` and `EndStateReplicationGracePeriod`, so short Joints still reach the clients.
+
+## 6. Play a graph from game code
+
+```cpp
+#include "JointActor.h"
+#include "SubSystem/JointSubsystem.h"
+
+AJointActor* Joint = UJointSubsystem::CreateJoint(this, Manager, nullptr); // spawns, doesn't start
+Joint->StartJoint();
+```
+
+- In multiplayer, create and start a Joint on the authority only. The actor replicates.
+- `CreateJoint` only spawns the actor. Nothing plays until `StartJoint`. To start from another base node, change `StartNodes` of `Joint->GetJointManager()` before that.
+- `UJointSubsystem` has `FindJoint`, `GetAllJoints`, and the delegates `OnJointBeginDelegate` and `OnJointEndDelegate`. A listener that binds after a Joint started on the same frame can read `GetJointsGuidStartedOnThisFrame` and `GetJointsGuidEndedOnThisFrame`.
+- The actor plays a copy of the manager. Look nodes up on `Joint->GetJointManager()`, not on the asset.
+- Put the nodes that game code must reach in manager fragments, and find them with `FindManagerFragmentByClass` or `FindManagerFragmentWithTag` (with `...OnLowerHierarchy` variants that search their fragments too). `FindBaseNodeWithGuid` and `FindFragmentWithGuid` search the whole graph.
+- To leave a node out of client, server or specific target builds, set its `BuildPreset` to a Joint Build Preset asset. Its fragments are left out with it.
+
+## 7. Write a C++ fragment
 
 Write a C++ fragment when no existing class does what the graph needs. Blueprint node classes also work with text, but C++ is preferred for logic.
 
@@ -146,21 +206,19 @@ private:
 
 UDF_ChanceBranch::UDF_ChanceBranch()
 {
-	//The result is decided on the authority and replicated, so every machine plays the same branch.
+	//Only the authority selects the next node. The result is replicated for the clients that show it.
 	SetReplicates(true);
 }
 
 void UDF_ChanceBranch::PostNodeBeginPlay_Implementation()
 {
-	Super::PostNodeBeginPlay_Implementation();
-
 	if (const AJointActor* JointActor = GetHostingJointInstance(); JointActor && JointActor->HasAuthority())
 	{
 		bPassed = FMath::FRand() < PassChance;
 	}
 
-	//Nothing to wait for: let the parent node finish.
-	MarkNodePendingByForce();
+	//Nothing to wait for. Without fragments, the default ends this fragment, which also marks it pending.
+	Super::PostNodeBeginPlay_Implementation();
 }
 
 TArray<UJointNodeBase*> UDF_ChanceBranch::SelectNextNodes_Implementation(AJointActor* InHostingJointInstance)
@@ -222,16 +280,46 @@ In a document:
 
 | Part | Use |
 |---|---|
-| `PreNodeBeginPlay` / `PostNodeBeginPlay` | Start the fragment's work. Call `Super::..._Implementation()` first. |
-| `MarkNodePendingByForce()` | Tell Joint the fragment is done. A node finishes when all its fragments are pending (`CheckCanMarkNodeAsPending`). A fragment that waits for something (input, an animation, a widget) calls it later. A fragment that never calls it holds its node forever. |
-| `PreNodeEndPlay` / `PostNodeEndPlay` | Clean up: unbind delegates, stop timers. |
-| `SelectNextNodes` | Return the nodes to play after this node. The base node asks its fragments in order and takes the first non-empty answer. A foundation node falls back to its `Out` link. Return an empty array to let the others decide. |
+| `PreNodeBeginPlay` | Prepare before the begin delegates run. |
+| `PostNodeBeginPlay` | Start the fragment's work. The default (`Super`) begins the fragment's own fragments, or ends it at once when it has none. Call it when the fragment doesn't wait. Leave it out when it waits (see [Waiting](#waiting)). |
+| `MarkNodePendingByForce()` | Tell Joint the fragment is done. It stays active until its base node ends. A node becomes pending when all its fragments are pending (`CheckCanMarkNodeAsPending`). |
+| `PreNodeEndPlay` / `PostNodeEndPlay` | Clean up: unbind delegates, stop timers. Call `Super::PostNodeEndPlay_Implementation()`, which ends the fragment's own fragments. |
+| `SelectNextNodes` | Return the nodes to play after the base node, ex) the nodes of a pin. It runs on the authority, after the base node ended. The base node asks the fragments that began, in order, and takes the first non-empty answer. A foundation node falls back to its `Out` link. Return an empty array to let the others decide. |
 | `OnUpdatePinData` | Add or remove pins with `UJointFunctionLibrary::ImplementPins`, which keeps the existing pins (and their links) that still match. Pins can depend on properties, ex) one pin per option. Wrap it in `WITH_EDITOR`. |
 | `OnPinConnectionChanged` | Store the linked nodes in `VisibleAnywhere` properties of type `FJointNodes`, so they are saved with the node and read at runtime. Wrap it in `WITH_EDITOR`. |
-| `OnCompileNode` | Report authoring mistakes with `FJointEdLogMessage`. Warnings show in the apply result. An error fails the apply, so nothing is saved. |
+| `OnCompileNode` | Report authoring mistakes with `FJointEdLogMessage`. Warnings show in the apply result. An error fails the apply, so nothing is saved. The cook compiles every Joint manager again, so the messages also show there. |
 | `CanAttachThisAtParentNode` / `CanAttachSubNodeOnThis` | Restrict where the fragment can be attached, or what can be attached to it. Text validation enforces them. |
-| `SetReplicates(true)` in the constructor + `UPROPERTY(Replicated)` + `GetLifetimeReplicatedProps` | Replicate state that the authority decides. Every peer plays its own copy of the graph, so decide once and replicate it, as `bPassed` does. |
+| `SetReplicates(true)` in the constructor + `UPROPERTY(Replicated)` + `GetLifetimeReplicatedProps` | Replicate state that the authority decides and the clients need. The next node is already decided by the authority alone; `bPassed` is replicated for the clients that show the result. |
 | `EdNodeSetting` (in `WITH_EDITORONLY_DATA`) | Cosmetic defaults of the node in the graph editor, ex) `EdNodeSetting.NodeBodyColor`. |
+
+### Waiting
+
+A fragment that waits for something (input, a timer, an animation, a widget) overrides `PostNodeBeginPlay` without calling `Super`, and marks itself pending when it is done:
+
+```cpp
+void UDF_WaitSeconds::PostNodeBeginPlay_Implementation()
+{
+	//No Super: without fragments, the default would end this fragment right away.
+	GetWorld()->GetTimerManager().SetTimer(WaitHandle, this, &UDF_WaitSeconds::OnWaitFinished, Seconds);
+}
+
+void UDF_WaitSeconds::OnWaitFinished()
+{
+	//Let the node move on. The fragment stays active until its base node ends.
+	MarkNodePendingByForce();
+}
+
+void UDF_WaitSeconds::PostNodeEndPlay_Implementation()
+{
+	if (UWorld* World = GetWorld()) World->GetTimerManager().ClearTimer(WaitHandle);
+
+	Super::PostNodeEndPlay_Implementation();
+}
+```
+
+- A waiting fragment that never becomes pending holds its base node, and the whole Joint, until something ends it.
+- Skipping `Super` also skips the begin of the fragment's own fragments. Call `SubNodesBeginPlay()` when they should play.
+- To stop at once instead (nothing to show), call `RequestNodeEndPlay()`.
 
 ### Properties and text
 
@@ -243,20 +331,20 @@ In a document:
 
 ### Optional: an editor node
 
-A fragment works with the default editor node. Add an editor node class only for a custom look in the graph editor, such as a preview. Subclass `UJointEdGraphNode_Fragment` in an editor module, and return the fragment class from `SupportedNodeClass()`. Joint finds the class by itself. Text writes `edClass` only when a node uses a class other than this default.
+A fragment works with the default editor node. Add an editor node class only for a custom look in the graph editor, such as a preview. Subclass `UJointEdGraphNode_Fragment` in an editor module, and return the fragment class from `SupportedNodeClass()`. Joint finds the class by itself. Give each fragment class one editor node class: when two return the same class, the first one in the class cache is used. `ModifyGraphNodeSlate` fills a node's slate when the slate is built, not when a property changes; update it from `OnNodeInstancePropertyChanged`, or call `RequestModifyOfGraphNodeSlate`. Text writes `edClass` only when a node uses a class other than this default.
 
 ### After writing the class
 
 1. Build the project.
 2. Write the catalog again: `JointScript.ps1 -Op catalog`. Until you do, the offline validator doesn't know the class.
 3. Check the new class: `joint_text.py describe <Class>` (properties and pins).
-4. Use it in a document, then run `validate -Compile` and `apply`.
+4. Use it in a document, then run `validate` and `apply`.
 5. Add an automation test for the logic that matters, in the module's test folder.
 
-## 6. Checklist before you finish
+## 8. Checklist before you finish
 
 - `joint_text.py validate` reports no error.
-- `JointScript.ps1 -Op validate -Compile` succeeds (exit code 0).
+- `JointScript.ps1 -Op validate` succeeds (exit code 0).
 - The asset was applied and saved, and `status` reports `inSync`.
 - New C++ classes are built, and the catalog was written again.
 - Ids, guids and text keys that existed before were kept.

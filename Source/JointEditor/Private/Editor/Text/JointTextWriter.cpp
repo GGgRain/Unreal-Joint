@@ -33,7 +33,6 @@ namespace JointTextWriterHelpers
 			TEXT("ParentNode"),
 			TEXT("SubNodes"),
 			TEXT("PinData"),
-			TEXT("ExternalSourceEntry"),
 			TEXT("BoundGraph"),
 			TEXT("SavedViewOffset"),
 			TEXT("SavedZoomAmount"),

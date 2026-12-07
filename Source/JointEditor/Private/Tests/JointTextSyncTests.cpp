@@ -50,6 +50,38 @@ namespace JointTextSyncTests
 	/**
 	 * Documents of the tests live in Saved, inside the project directory as links require.
 	 */
+	/** Link with the default options, or with the given format. */
+	FJointScriptResult LinkFile(UJointManager* Manager, const FString& File, UClass* Format = nullptr)
+	{
+		FJointLinkOptions Options;
+		Options.Format = Format;
+		return UJointScriptingLibrary::Link(Manager, File, Options);
+	}
+
+	/** The linked file is never written from the manager: the link is read only or its format can't write it. */
+	bool IsReadOnly(const UJointManager* Manager)
+	{
+		return FJointTextSync::IsReadOnlyDocument(Manager, FJointTextSync::GetLinkedFile(Manager));
+	}
+
+	/** The linked file of a saved manager, from the asset registry. */
+	FString FindLinkedFile(const FString& PackageName)
+	{
+		for (const FJointLinkedManager& Linked : UJointScriptingLibrary::FindLinkedManagers(FString()))
+		{
+			if (Linked.Asset == PackageName) return Linked.File;
+		}
+		return FString();
+	}
+
+	/** The file Export writes when it isn't given one. */
+	FString GetExportFile(UJointManager* Manager)
+	{
+		FJointExportOptions Options;
+		Options.bDryRun = true;
+		return UJointScriptingLibrary::Export(Manager, FString(), Options).File;
+	}
+
 	FString GetDocumentDirectory()
 	{
 		return FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / TEXT("Saved/JointScriptingTests"));
@@ -147,18 +179,18 @@ bool FJointTextSyncLinkTest::RunTest(const FString& Parameters)
 	const FString Document = FJointTextSync::NormalizePath(GetDocumentDirectory() / TEXT("JM_SyncLinkTest.joint.json"));
 	IFileManager::Get().Delete(*Document, false, true, true);
 
-	TestTrue(TEXT("Not linked at first"), UJointScriptingLibrary::GetLinkedTextFilePath(Manager).IsEmpty());
-	TestEqual(TEXT("Unlinked manager uses the default document"), UJointScriptingLibrary::GetTextFilePath(Manager), UJointScriptingLibrary::GetDefaultTextFilePath(Manager));
+	TestTrue(TEXT("Not linked at first"), FJointTextSync::GetLinkedFile(Manager).IsEmpty());
+	TestEqual(TEXT("Unlinked manager uses the default document"), GetExportFile(Manager), FJointTextSync::GetDefaultFile(Manager->GetPackage()->GetName()));
 
-	const FJointScriptResult LinkResult = UJointScriptingLibrary::LinkJointManagerToTextFile(Manager, Document, true);
+	const FJointScriptResult LinkResult = LinkFile(Manager, Document);
 	if (!TestTrue(TEXT("Link succeeds"), LinkResult.bSucceeded))
 	{
 		DestroyManager(Manager);
 		return false;
 	}
-	TestEqual(TEXT("Linked document"), UJointScriptingLibrary::GetLinkedTextFilePath(Manager), Document);
-	TestEqual(TEXT("Linked manager uses its document"), UJointScriptingLibrary::GetTextFilePath(Manager), Document);
-	TestTrue(TEXT("The link is stored relative to the project"), FPaths::IsRelative(Manager->GetJointGraphAs<UJointEdGraph>()->TextSource));
+	TestEqual(TEXT("Linked document"), FJointTextSync::GetLinkedFile(Manager), Document);
+	TestEqual(TEXT("Linked manager uses its document"), GetExportFile(Manager), Document);
+	TestTrue(TEXT("The link is stored relative to the project"), FPaths::IsRelative(Manager->GetJointGraphAs<UJointEdGraph>()->FileLink.File));
 	TestTrue(TEXT("Missing document is exported"), IFileManager::Get().FileExists(*Document));
 	TestEqual(TEXT("The watcher recognizes its export"), FJointTextSync::GetRecordedHash(ManagerPath, Document, true), FJointTextSync::HashText(ReadFile(Document)));
 	TestTrue(TEXT("An unsaved export is not recorded on disk"), FJointTextSync::GetRecordedHash(ManagerPath, Document).IsEmpty());
@@ -173,43 +205,44 @@ bool FJointTextSyncLinkTest::RunTest(const FString& Parameters)
 
 	UJointManager* Other = CreateManager(TEXT("JM_DuplicateLinkTest"));
 	TestFalse(TEXT("A second manager cannot claim the document"),
-		UJointScriptingLibrary::LinkJointManagerToTextFile(Other, Document, false).bSucceeded);
-	TestTrue(TEXT("The duplicate manager remains unlinked"), UJointScriptingLibrary::GetLinkedTextFilePath(Other).IsEmpty());
+		LinkFile(Other, Document).bSucceeded);
+	TestTrue(TEXT("The duplicate manager remains unlinked"), FJointTextSync::GetLinkedFile(Other).IsEmpty());
 	DestroyManager(Other);
 
 	//A Joint actor plays a duplicate of its manager, outered to the actor. It must not block the link of the asset.
-	UJointManager* RuntimeOwner = UJointScriptingLibrary::CreateTransientJointManager();
+	UJointManager* RuntimeOwner = NewObject<UJointManager>(GetTransientPackage(), NAME_None, RF_Transactional);
+	UJointManagerFactory::CreateDefaultRootGraphForJointManager(RuntimeOwner);
 	UJointManager* RuntimeCopy = DuplicateObject<UJointManager>(Manager, RuntimeOwner);
 	TestEqual(TEXT("The runtime duplicate carries the link"), FJointTextSync::GetLinkedFile(RuntimeCopy), Document);
-	TestTrue(TEXT("A runtime duplicate doesn't block linking"), UJointScriptingLibrary::LinkJointManagerToTextFile(Manager, Document, false).bSucceeded);
+	TestTrue(TEXT("A runtime duplicate doesn't block linking"), LinkFile(Manager, Document).bSucceeded);
 	RuntimeCopy->MarkAsGarbage();
 	RuntimeOwner->MarkAsGarbage();
 
 	const FString SourceFile = GetDocumentDirectory() / TEXT("JM_SyncLinkTest.jdsl");
 	WriteFile(SourceFile, TEXT("source"));
-	TestFalse(TEXT("Only .json files are written"), UJointScriptingLibrary::ExportJointManagerToFile(Manager, SourceFile, FJointTextExportOptions()).bSucceeded);
+	TestFalse(TEXT("Only .json files are written"), UJointScriptingLibrary::Export(Manager, SourceFile, FJointExportOptions()).bSucceeded);
 	TestEqual(TEXT("A file of another format is kept"), ReadFile(SourceFile), FString(TEXT("source")));
 	IFileManager::Get().Delete(*SourceFile, false, true, true);
 
 	//An existing document that differs is neither overwritten nor applied.
 	const FString Changed = JointTextSyncTests::AddNode(ReadFile(Document), TEXT("added"));
 	WriteFile(Document, Changed);
-	UJointScriptingLibrary::UnlinkJointManager(Manager);
+	UJointScriptingLibrary::Unlink(Manager);
 	const int32 NodeCount = CountGraphNodes(Manager);
 
-	const FJointScriptResult RelinkResult = UJointScriptingLibrary::LinkJointManagerToTextFile(Manager, Document, true);
+	const FJointScriptResult RelinkResult = LinkFile(Manager, Document);
 	TestTrue(TEXT("Relink succeeds"), RelinkResult.bSucceeded);
 	TestTrue(TEXT("Relink warns about the different document"), RelinkResult.CountMessages(EJointScriptMessageSeverity::Warning) > 0);
 	TestEqual(TEXT("Relink doesn't overwrite the document"), ReadFile(Document), Changed);
 	TestEqual(TEXT("Relink doesn't apply the document"), CountGraphNodes(Manager), NodeCount);
 	TestNotEqual(TEXT("The different document is not recorded as synced"), FJointTextSync::GetRecordedHash(ManagerPath, Document), FJointTextSync::HashText(Changed));
 
-	TestTrue(TEXT("Unlink succeeds"), UJointScriptingLibrary::UnlinkJointManager(Manager).bSucceeded);
-	TestTrue(TEXT("Unlinked"), UJointScriptingLibrary::GetLinkedTextFilePath(Manager).IsEmpty());
+	TestTrue(TEXT("Unlink succeeds"), UJointScriptingLibrary::Unlink(Manager).bSucceeded);
+	TestTrue(TEXT("Unlinked"), FJointTextSync::GetLinkedFile(Manager).IsEmpty());
 	TestTrue(TEXT("No tag when unlinked"), FJointTextSync::GetLinkedFile(FAssetData(Manager)).IsEmpty());
 	TestTrue(TEXT("Unlink keeps the document"), IFileManager::Get().FileExists(*Document));
 
-	const FJointScriptResult OutsideResult = UJointScriptingLibrary::LinkJointManagerToTextFile(Manager, FPaths::RootDir() / TEXT("../JM_Outside.joint.json"), false);
+	const FJointScriptResult OutsideResult = LinkFile(Manager, FPaths::RootDir() / TEXT("../JM_Outside.joint.json"));
 	TestFalse(TEXT("A document outside the project can't be linked"), OutsideResult.bSucceeded);
 
 	IFileManager::Get().Delete(*Document, false, true, true);
@@ -234,7 +267,7 @@ bool FJointTextSyncHandlersTest::RunTest(const FString& Parameters)
 	const FString Document = FJointTextSync::NormalizePath(GetDocumentDirectory() / TEXT("JM_SyncHandlersTest.joint.json"));
 	IFileManager::Get().Delete(*Document, false, true, true);
 
-	if (!TestTrue(TEXT("Link succeeds"), UJointScriptingLibrary::LinkJointManagerToTextFile(Manager, Document, true).bSucceeded))
+	if (!TestTrue(TEXT("Link succeeds"), LinkFile(Manager, Document).bSucceeded))
 	{
 		DestroyManager(Manager);
 		return false;
@@ -288,7 +321,7 @@ bool FJointTextSyncHandlersTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Broken document fails"), Subsystem->HandleDocumentChanged(Document) == EJointTextSyncAction::ApplyFailed);
 	TestEqual(TEXT("Broken document changes nothing"), CountGraphNodes(Manager), NodesBeforeBroken);
 
-	UJointScriptingLibrary::UnlinkJointManager(Manager);
+	UJointScriptingLibrary::Unlink(Manager);
 	TestTrue(TEXT("Unlinked document is ignored"), Subsystem->HandleDocumentChanged(Document) == EJointTextSyncAction::NotLinked);
 	TestTrue(TEXT("Unlinking forgets the sync record"), FJointTextSync::GetRecordedHash(ManagerPath, Document).IsEmpty());
 
@@ -316,24 +349,25 @@ bool FJointTextSyncReadOnlyTest::RunTest(const FString& Parameters)
 
 	ON_SCOPE_EXIT
 	{
-		UJointScriptingLibrary::UnlinkJointManager(Manager);
+		UJointScriptingLibrary::Unlink(Manager);
 		IFileManager::Get().Delete(*Document, false, true, true);
+		IFileManager::Get().Delete(*OtherDocument, false, true, true);
 		IFileManager::Get().Delete(*ExportFile, false, true, true);
 		DestroyManager(Manager);
 		CleanUp(BackupsBefore);
 	};
 
-	TestFalse(TEXT("An unlinked manager can't be read only"), UJointScriptingLibrary::SetLinkedTextFileReadOnly(Manager, true).bSucceeded);
-
-	if (!TestTrue(TEXT("Link succeeds"), UJointScriptingLibrary::LinkJointManagerToTextFile(Manager, Document, true).bSucceeded)) return false;
-	TestFalse(TEXT("A new link is writable"), UJointScriptingLibrary::IsLinkedTextFileReadOnly(Manager));
+	if (!TestTrue(TEXT("Link succeeds"), LinkFile(Manager, Document).bSucceeded)) return false;
+	TestFalse(TEXT("A new link is writable"), IsReadOnly(Manager));
 
 	Manager->GetPackage()->SetDirtyFlag(false);
-	TestTrue(TEXT("Set read only"), UJointScriptingLibrary::SetLinkedTextFileReadOnly(Manager, true).bSucceeded);
-	TestTrue(TEXT("Read only"), UJointScriptingLibrary::IsLinkedTextFileReadOnly(Manager));
+	FJointLinkOptions ReadOnlyOptions;
+	ReadOnlyOptions.bReadOnly = true;
+	TestTrue(TEXT("Link the same document read only"), UJointScriptingLibrary::Link(Manager, Document, ReadOnlyOptions).bSucceeded);
+	TestTrue(TEXT("Read only"), IsReadOnly(Manager));
 	TestTrue(TEXT("Changing the mode marks the manager dirty"), Manager->GetPackage()->IsDirty());
-	TestTrue(TEXT("Linking the same document again succeeds"), UJointScriptingLibrary::LinkJointManagerToTextFile(Manager, Document, true).bSucceeded);
-	TestTrue(TEXT("Linking the same document again keeps the mode"), UJointScriptingLibrary::IsLinkedTextFileReadOnly(Manager));
+	TestTrue(TEXT("Linking the same document read only again succeeds"), UJointScriptingLibrary::Link(Manager, Document, ReadOnlyOptions).bSucceeded);
+	TestTrue(TEXT("Linking with the read only option keeps it read only"), IsReadOnly(Manager));
 
 	//A changed document is applied and stays as it was written, also on the save.
 	const int32 NodeCount = CountGraphNodes(Manager);
@@ -354,8 +388,8 @@ bool FJointTextSyncReadOnlyTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Editor edits don't reach the document"), ReadFile(Document), Generated);
 	TestTrue(TEXT("The manager is exported for reference"), IFileManager::Get().FileExists(*ExportFile));
 
-	const FJointScriptResult ExportResult = UJointScriptingLibrary::ExportJointManagerToFile(Manager, FString(), FJointTextExportOptions());
-	TestTrue(TEXT("An explicit export is refused"), !ExportResult.bSucceeded && ExportResult.ErrorCode == JointScriptErrorCodes::Unsupported);
+	const FJointScriptResult ExportResult = UJointScriptingLibrary::Export(Manager, FString(), FJointExportOptions());
+	TestTrue(TEXT("An explicit export is refused"), !ExportResult.bSucceeded && ExportResult.ErrorCode == EJointScriptErrorCode::InvalidInput);
 	TestEqual(TEXT("A refused export keeps the document"), ReadFile(Document), Generated);
 
 	//A missing document is not written either.
@@ -363,8 +397,8 @@ bool FJointTextSyncReadOnlyTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("A missing document is reported"), Subsystem->ExportSavedManager(Manager) == EJointTextSyncAction::Conflict);
 	TestFalse(TEXT("A missing document is not written"), IFileManager::Get().FileExists(*Document));
 
-	TestTrue(TEXT("Relink to another document"), UJointScriptingLibrary::LinkJointManagerToTextFile(Manager, OtherDocument, false).bSucceeded);
-	TestFalse(TEXT("A link to another document is writable"), UJointScriptingLibrary::IsLinkedTextFileReadOnly(Manager));
+	TestTrue(TEXT("Relink to another document"), LinkFile(Manager, OtherDocument).bSucceeded);
+	TestFalse(TEXT("A link without the read only option is writable"), IsReadOnly(Manager));
 
 	return true;
 }
@@ -396,6 +430,7 @@ bool FJointTextSyncOwnershipTransferTest::RunTest(const FString& Parameters)
 		if (!bOriginalDeleted) FAssetRegistryModule::AssetDeleted(Original);
 		FAssetRegistryModule::AssetDeleted(Recipient);
 		IFileManager::Get().Delete(*Document, false, true, true);
+		IFileManager::Get().Delete(*NewDocument, false, true, true);
 		IFileManager::Get().DeleteDirectory(*Directory, false, false);
 		if (Recipient->GetPackage() != OriginalRecipientPackage)
 		{
@@ -406,26 +441,25 @@ bool FJointTextSyncOwnershipTransferTest::RunTest(const FString& Parameters)
 		DestroyManager(Original);
 	};
 
-	if (!TestTrue(TEXT("Link the original manager"), UJointScriptingLibrary::LinkJointManagerToTextFile(Original, Document, false).bSucceeded)) return false;
+	if (!TestTrue(TEXT("Link the original manager"), LinkFile(Original, Document).bSucceeded)) return false;
 
 	FString RecipientText;
 	if (!TestTrue(TEXT("Export the recipient as a base for document edits"),
-		UJointScriptingLibrary::ExportJointManagerToText(Recipient, FJointTextExportOptions(), RecipientText).bSucceeded)) return false;
+		UJointScriptingLibrary::ExportText(Recipient, FJointExportOptions(), RecipientText).bSucceeded)) return false;
 
 	//Manual apply supports sharing a document with a differently named manager.
 	const FString SavedText = AddNode(RecipientText, TEXT("saved_node"));
 	WriteFile(Document, SavedText);
-	FJointTextApplyOptions ApplyOptions;
+	FJointApplyOptions ApplyOptions;
 	ApplyOptions.bAllowAssetMismatch = true;
-	FString Plan;
-	if (!TestTrue(TEXT("Apply the document to the original manager"), UJointScriptingLibrary::ApplyTextFileToJointManager(Original, Document, ApplyOptions, Plan).bSucceeded)) return false;
+	if (!TestTrue(TEXT("Apply the document to the original manager"), UJointScriptingLibrary::Apply(Original, Document, ApplyOptions).bSucceeded)) return false;
 	Original->GetPackage()->SetDirtyFlag(false);
 	FJointTextSync::RecordSavedLink(Original);
 
 	const FString PendingText = AddNode(SavedText, TEXT("pending_node"));
 	WriteFile(Document, PendingText);
 	if (!TestTrue(TEXT("Apply another edit without saving the original manager"),
-		UJointScriptingLibrary::ApplyTextFileToJointManager(Original, Document, ApplyOptions, Plan).bSucceeded)) return false;
+		UJointScriptingLibrary::Apply(Original, Document, ApplyOptions).bSucceeded)) return false;
 
 	TestEqual(TEXT("The original manager has a saved hash"), FJointTextSync::GetRecordedHash(OriginalPath, Document), FJointTextSync::HashText(SavedText));
 	TestEqual(TEXT("The original manager has a pending hash"), FJointTextSync::GetRecordedHash(OriginalPath, Document, true), FJointTextSync::HashText(PendingText));
@@ -434,12 +468,12 @@ bool FJointTextSyncOwnershipTransferTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("The watcher skips a duplicate notification for the original manager"), Subsystem->HandleDocumentChanged(Document) == EJointTextSyncAction::Unchanged);
 
 	if (!TestTrue(TEXT("Relink the original manager to another document"),
-		UJointScriptingLibrary::LinkJointManagerToTextFile(Original, NewDocument, false).bSucceeded)) return false;
+		LinkFile(Original, NewDocument).bSucceeded)) return false;
 	TestEqual(TEXT("An unsaved relink retains the original manager's saved baseline"),
 		FJointTextSync::GetRecordedHash(OriginalPath, Document, true), FJointTextSync::HashText(SavedText));
 
 	if (!TestTrue(TEXT("Link the recipient to the original document"),
-		UJointScriptingLibrary::LinkJointManagerToTextFile(Recipient, Document, false).bSucceeded)) return false;
+		LinkFile(Recipient, Document).bSucceeded)) return false;
 	TestEqual(TEXT("The recipient owns the document"), Subsystem->FindLinkedManager(Document), RecipientPath);
 
 	Recipient->GetPackage()->SetDirtyFlag(false);
@@ -455,7 +489,7 @@ bool FJointTextSyncOwnershipTransferTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("The recipient receives both nodes"), CountGraphNodes(Recipient), NodeCount + 2);
 	TestTrue(TEXT("The watcher skips a duplicate notification for the recipient"), Subsystem->HandleDocumentChanged(Document) == EJointTextSyncAction::Unchanged);
 
-	UJointScriptingLibrary::UnlinkJointManager(Original);
+	UJointScriptingLibrary::Unlink(Original);
 	FAssetRegistryModule::AssetDeleted(Original);
 	bOriginalDeleted = true;
 	TestTrue(TEXT("Deleting the unlinked original manager clears its historical saved baseline"), FJointTextSync::GetRecordedHash(OriginalPath, Document).IsEmpty());
@@ -512,7 +546,7 @@ bool FJointTextSyncEventsTest::RunTest(const FString& Parameters)
 	State->PackageFile = FPackageName::LongPackageNameToFilename(Manager->GetPackage()->GetName(), FPackageName::GetAssetPackageExtension());
 	IFileManager::Get().Delete(*State->Document, false, true, true);
 
-	UJointScriptingLibrary::LinkJointManagerToTextFile(Manager, State->Document, true);
+	LinkFile(Manager, State->Document);
 	State->NodeCount = CountGraphNodes(Manager);
 
 	//1. A document written on disk reaches the manager through the directory watcher.
@@ -529,7 +563,7 @@ bool FJointTextSyncEventsTest::RunTest(const FString& Parameters)
 		//2. Saving the manager exports it on the next tick.
 		if (State->Manager.IsValid())
 		{
-			const FJointScriptResult SaveResult = UJointScriptingLibrary::SaveJointManager(State->Manager.Get(), false);
+			const FJointScriptResult SaveResult = UJointScriptingLibrary::Save(State->Manager.Get());
 			TestTrue(TEXT("Save succeeds"), SaveResult.bSucceeded);
 		}
 
@@ -549,11 +583,11 @@ bool FJointTextSyncEventsTest::RunTest(const FString& Parameters)
 
 		//The saved package carries the tag, so the link is found without loading the asset.
 		TestEqual(TEXT("Saved link is in the asset registry"),
-			UJointScriptingLibrary::GetLinkedJointManagers().FindRef(TEXT("/Game/JointScriptingTests/JM_SyncEventsTest")), State->Document);
+			FindLinkedFile(TEXT("/Game/JointScriptingTests/JM_SyncEventsTest")), State->Document);
 
 		if (State->Manager.IsValid())
 		{
-			UJointScriptingLibrary::UnlinkJointManager(State->Manager.Get());
+			UJointScriptingLibrary::Unlink(State->Manager.Get());
 
 			//Release the saved package file before deleting it.
 			ResetLoaders(State->Manager->GetPackage());

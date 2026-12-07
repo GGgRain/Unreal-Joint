@@ -13,7 +13,7 @@
 #include "SharedType/JointSharedTypes.h"
 
 #include "Misc/EngineVersionComparison.h"
-#include "Editor/Script/JointScriptLinker.h"
+#include "Editor/Script/JointFileFormat.h"
 
 #if UE_VERSION_OLDER_THAN(5, 3, 0)
 #include "AIGraph/Classes/AIGraphTypes.h"
@@ -148,23 +148,13 @@ public:
 public:
 	TWeakPtr<FJointEditorToolkit> OptionalToolkit;
 
-private:
-	/**
-	 * Entry data for the external source that this node is from.
-	 * If the node is not from external source, it's IsNull() will return false.
-	 */
-	UPROPERTY(VisibleAnywhere, Category="Developer Mode")
-	FJointScriptLinkerFileEntry ExternalSourceEntry;
-
-	friend class UJointEditorFunctionLibrary;
-	friend class FJointEdGraphNodesCustomizationBase;
-
 public:
+	/**
+	 * Where this node came from: the file, format and version of the apply that created or last changed it.
+	 * Not set (IsSet() is false) for a node made in the editor.
+	 */
 	UFUNCTION(BlueprintPure, Category="Joint Editor Node")
-	FJointScriptLinkerFileEntry GetExternalSourceEntry() const;
-
-	UFUNCTION(BlueprintPure, Category="Joint Editor Node")
-	bool IsLinkedWithExternalSource() const;
+	FJointNodeSource GetNodeSource() const;
 
 public:
 	//Slate Action

@@ -4,14 +4,22 @@
 
 #include "CoreMinimal.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
+#include "Editor/Script/JointFileFormat.h"
 #include "Editor/Script/JointScriptingTypes.h"
 #include "JointScriptingLibrary.generated.h"
 
 class UJointManager;
 
 /**
- * Entry points for tools and commandlets that work on Joint managers without opening the Joint editor.
- * Every function reports its outcome with FJointScriptResult instead of editor notifications.
+ * The Joint scripting operations: Joint managers, joint-text documents, files and their links.
+ * Python (joint_scripting) and the JointScript commandlet call the same operations and return the same FJointScriptResult.
+ *
+ * Every operation checks its whole input before it changes anything, and a failed operation changes nothing.
+ * A changed Joint manager is compiled; a compile error fails the operation and reverts it.
+ * A linked file is always read and written by the format recorded on its link.
+ *
+ * Which file: Export, Apply and Status use the given file; without one, the linked file; without a link, the default document
+ * <Project>/JointScripts/<package path>.joint.json (joint-text).
  *
  * Use FScopedTransaction to group several calls into a single undo step.
  */
@@ -23,170 +31,135 @@ class JOINTEDITOR_API UJointScriptingLibrary : public UBlueprintFunctionLibrary
 public:
 
 	/**
-	 * Compile all the graphs of the provided Joint manager and collect the compile messages of every node.
-	 * Works even when no Joint editor is open for the manager (the editor's compile skips the graphs without a message log).
-	 * @param TargetJointManager The Joint manager to compile.
-	 * @return Succeeds when no node reported an error. Messages hold every compile message with the node Guid it is about.
+	 * Create a Joint manager asset with an empty root graph, as the content browser does. It is not saved - call Save.
+	 * @param PackagePath ex) /Game/Narrative/JM_Greeting
+	 * @param OutResult Fails when the path is invalid or an asset exists there.
 	 */
-	UFUNCTION(BlueprintCallable, Category = "Joint Scripting")
-	static FJointScriptResult CompileJointManager(UJointManager* TargetJointManager);
+	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Asset")
+	static UJointManager* CreateManager(const FString& PackagePath, FJointScriptResult& OutResult);
 
 	/**
-	 * Save the package of the provided Joint manager.
-	 * @param TargetJointManager The Joint manager to save.
-	 * @param bRequireCompileSuccess If true, compile the manager first and refuse to save when the compilation reports an error.
-	 * @return Succeeds when the package has been saved. Contains the compile messages when the manager has been compiled.
+	 * Compile every graph of the Joint manager and collect the compile messages of every node, with or without an open Joint editor.
+	 * @return Fails (CompileFailed) when a node reports an error.
 	 */
-	UFUNCTION(BlueprintCallable, Category = "Joint Scripting")
-	static FJointScriptResult SaveJointManager(UJointManager* TargetJointManager, bool bRequireCompileSuccess = true);
+	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Asset")
+	static FJointScriptResult Compile(UJointManager* Manager);
 
 	/**
-	 * Create a new Joint manager asset with an empty root graph, the same as the content browser does.
-	 * The asset is not saved - call SaveJointManager.
-	 * @param PackagePath Package path of the new asset, ex) /Game/Narrative/JM_Greeting
-	 * @param OutResult Fails when the path is invalid or an asset already exists there.
-	 * @return The created Joint manager. Null on failure.
+	 * Compile and save the Joint manager. A Joint manager with compile errors is not saved.
 	 */
-	UFUNCTION(BlueprintCallable, Category = "Joint Scripting")
-	static UJointManager* CreateJointManager(const FString& PackagePath, FJointScriptResult& OutResult);
-
-	/**
-	 * Create a Joint manager with an empty root graph in the transient package. It is never saved and doesn't appear in the content browser.
-	 * Use it to plan or check a document whose asset doesn't exist yet (apply with bAllowAssetMismatch).
-	 */
-	UFUNCTION(BlueprintCallable, Category = "Joint Scripting")
-	static UJointManager* CreateTransientJointManager();
+	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Asset")
+	static FJointScriptResult Save(UJointManager* Manager);
 
 public:
 
 	/**
-	 * Export the provided Joint manager as a Joint text document (JSON).
-	 * @param TargetJointManager The Joint manager to export.
-	 * @param Options Export options.
-	 * @param OutText The exported text. Empty when the export failed.
-	 * @return Succeeds when the document has been built. Messages hold the warnings found while exporting.
+	 * The Joint manager as a joint-text document, in memory.
 	 */
-	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Text", meta = (AutoCreateRefTerm = "Options"))
-	static FJointScriptResult ExportJointManagerToText(UJointManager* TargetJointManager, const FJointTextExportOptions& Options, FString& OutText);
+	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Document", meta = (AutoCreateRefTerm = "Options"))
+	static FJointScriptResult ExportText(UJointManager* Manager, const FJointExportOptions& Options, FString& OutText);
 
 	/**
-	 * Export the provided Joint manager as a Joint text document file.
-	 * The file is not touched when its content is already the same.
-	 * @param TargetJointManager The Joint manager to export.
-	 * @param FilePath Path of the file to write. When empty, GetTextFilePath() is used: the linked document, else the default path.
-	 * @param Options Export options.
-	 * @return Succeeds when the file holds the exported document. Message tells the written path.
+	 * Apply a joint-text document, in memory. Nodes that match it (by guid, then by id) are updated in place; only the differences are applied.
+	 * @param Manager The Joint manager to change. Null: the one the document's "asset" names (created with bCreateMissing).
+	 * @return The plan is in Plan; the Joint manager in Manager.
 	 */
-	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Text", meta = (AutoCreateRefTerm = "Options"))
-	static FJointScriptResult ExportJointManagerToFile(UJointManager* TargetJointManager, const FString& FilePath, const FJointTextExportOptions& Options);
-
-	/**
-	 * Get the default text file path of the provided Joint manager: <Project>/JointScripts/<package path>.joint.json
-	 * ex) /ShooterCore/Narrative/DM_Hit -> <Project>/JointScripts/ShooterCore/Narrative/DM_Hit.joint.json
-	 */
-	UFUNCTION(BlueprintPure, Category = "Joint Scripting|Text")
-	static FString GetDefaultTextFilePath(const UJointManager* TargetJointManager);
-
-	/**
-	 * Get the document of the provided Joint manager: the linked document if it is linked, else GetDefaultTextFilePath().
-	 */
-	UFUNCTION(BlueprintPure, Category = "Joint Scripting|Text")
-	static FString GetTextFilePath(const UJointManager* TargetJointManager);
-
-	/**
-	 * Get the default text file path of a Joint manager package, even when the asset doesn't exist yet. See GetDefaultTextFilePath.
-	 * @param PackagePath Package path of the Joint manager, ex) /Game/Narrative/JM_Greeting
-	 */
-	UFUNCTION(BlueprintPure, Category = "Joint Scripting|Text")
-	static FString GetDefaultTextFilePathForPackage(const FString& PackagePath);
-
-	/**
-	 * Get the directory the Joint text documents are stored in: <Project>/JointScripts
-	 */
-	UFUNCTION(BlueprintPure, Category = "Joint Scripting|Text")
-	static FString GetJointScriptsDirectory();
-
-	/**
-	 * Export the catalog of the Joint node classes (joint-catalog.json) and the JSON schema of the text format (joint-text.schema.json).
-	 * Scripts use them to author and validate text documents without the engine. Export them again when node classes change.
-	 * @param OutputDirectory Directory to write the files into. When empty, <Project>/JointScripts/_schema is used.
-	 */
-	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Text")
-	static FJointScriptResult ExportCatalog(const FString& OutputDirectory);
+	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Document", meta = (AutoCreateRefTerm = "Options"))
+	static FJointScriptResult ApplyText(UJointManager* Manager, const FString& Text, const FJointApplyOptions& Options);
 
 public:
 
 	/**
-	 * Apply a Joint text document (JSON) to the provided Joint manager.
-	 * Nodes that match the text (by guid, then by id) are updated in place; the others are created or removed. Only the differences are applied.
-	 * A standalone apply runs in one undo step and restores the manager through undo on failure.
-	 * When the caller opens an enclosing transaction, the caller is responsible for rolling it back on failure.
-	 * The manager is not saved - call SaveJointManager.
-	 * @param TargetJointManager The Joint manager to change.
-	 * @param Text The Joint text document.
-	 * @param Options Apply options. Use bDryRun to only get the plan.
-	 * @param OutPlan JSON of the planned operations: create, remove, replace, move, reorder, rename, update, link, unlink.
-	 * @return Succeeds when the document has been applied (and compiled without errors when bCompile is set).
+	 * Write the Joint manager to a file. The linked file is written by its format, and only when the link can be written;
+	 * another file by the format of the options, else as a joint-text document (.json), else by the only format whose extensions match it.
+	 * Never overwrites silently: a linked file with changes the Joint manager doesn't have, or an existing file that is not a document of this Joint manager,
+	 * fails with Conflict unless bOverwrite is set. A file linked to another Joint manager is never written.
+	 * The file is not touched when it already holds the same text.
+	 * @param File Empty: the linked file, else the default document.
 	 */
-	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Text", meta = (AutoCreateRefTerm = "Options"))
-	static FJointScriptResult ApplyTextToJointManager(UJointManager* TargetJointManager, const FString& Text, const FJointTextApplyOptions& Options, FString& OutPlan);
+	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|File", meta = (AutoCreateRefTerm = "Options"))
+	static FJointScriptResult Export(UJointManager* Manager, const FString& File, const FJointExportOptions& Options);
 
 	/**
-	 * Apply a Joint text document file to the provided Joint manager. See ApplyTextToJointManager.
-	 * @param FilePath Path of the document file. When empty, GetTextFilePath() is used: the linked document, else the default path.
+	 * Apply a file. The linked file is read by its format; another file by the only format of its extension (a .json file: joint-text).
+	 * @param Manager The Joint manager to change. Null: the Joint manager linked to the file, else the one the document names (created with bCreateMissing).
+	 * @param File Empty: the linked file of Manager, else its default document.
 	 */
-	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Text", meta = (AutoCreateRefTerm = "Options"))
-	static FJointScriptResult ApplyTextFileToJointManager(UJointManager* TargetJointManager, const FString& FilePath, const FJointTextApplyOptions& Options, FString& OutPlan);
+	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|File", meta = (AutoCreateRefTerm = "Options"))
+	static FJointScriptResult Apply(UJointManager* Manager, const FString& File, const FJointApplyOptions& Options);
+
+	/**
+	 * Check a file against the Joint manager and compile the result, without changing anything: no apply, no save, no write, no sync record.
+	 * The file is read, checked and planned, applied and compiled in a transaction that is then reverted; the undo history stays as it was.
+	 * A document for a Joint manager that doesn't exist yet is checked on a transient Joint manager.
+	 * @param Manager Null: the Joint manager linked to the file, else the one the document names.
+	 * @param File Empty: the linked file of Manager, else its default document.
+	 * @return The plan is in Plan. Fails like Apply would.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|File")
+	static FJointScriptResult Validate(UJointManager* Manager, const FString& File);
+
+	/**
+	 * Compare the Joint manager with a file without changing anything: State is InSync, Drift, MissingFile, MissingAsset, FormatChanged or Error.
+	 * The comparison succeeds when it could be made, whatever the state.
+	 * @param Manager Null: the Joint manager linked to the file, else the one the document names.
+	 * @param File Empty: the linked file of Manager, else its default document.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|File")
+	static FJointScriptResult Status(UJointManager* Manager, const FString& File);
 
 public:
 
 	/**
-	 * Link the provided Joint manager to a Joint text document (text first). While the editor is open, a change of the document is applied to the manager,
-	 * and saving the manager exports it to the document. The link is stored in the asset - save the manager to keep it.
-	 * @param FilePath The .joint.json document, inside the project directory. When empty, GetDefaultTextFilePath() is used.
-	 * @param bExportIfMissing Export the manager when the document does not exist yet.
-	 * @return Succeeds when linked. When the document exists and differs from the manager, a warning tells to apply or export it - linking changes neither.
+	 * Link the Joint manager to a file inside the project. The link stores the exact format and its version: the format given in the options,
+	 * else the only format whose extensions match the file (several matches fail and list them). The extension is never used to choose it again.
+	 * A missing file is written from the Joint manager when the format can create it. An existing file is neither overwritten nor applied;
+	 * a warning tells when it differs from the Joint manager. While the editor is open, a change of the file is applied to the Joint manager,
+	 * and saving the Joint manager writes the file when the link can be written. Save the Joint manager to keep the link.
+	 * The read only mode and the format options are set from the options every time; options that equal the format's defaults are not stored.
+	 * @param File Empty: the default document.
 	 */
-	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Text")
-	static FJointScriptResult LinkJointManagerToTextFile(UJointManager* TargetJointManager, const FString& FilePath, bool bExportIfMissing = true);
+	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Link", meta = (AutoCreateRefTerm = "Options"))
+	static FJointScriptResult Link(UJointManager* Manager, const FString& File, const FJointLinkOptions& Options);
 
 	/**
-	 * Make the linked document of the provided Joint manager read only: changes of the document are still applied to the manager, but it is never written.
-	 * Saving a manager that differs from it warns instead. Use it for documents that are generated from another source (ex, compiled from a scripting language).
-	 * A new link is writable. Linking the same document again keeps the mode. Save the manager to keep the change.
-	 * @return Fails when the manager is not linked.
+	 * Remove the link. The file is kept. Save the Joint manager to keep the change.
 	 */
-	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Text")
-	static FJointScriptResult SetLinkedTextFileReadOnly(UJointManager* TargetJointManager, bool bReadOnly);
+	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Link")
+	static FJointScriptResult Unlink(UJointManager* Manager);
 
 	/**
-	 * Whether the provided Joint manager is linked to a read only document.
+	 * The link of the Joint manager: the file (relative to the project), its format and the format's version. Empty when it is not linked.
 	 */
-	UFUNCTION(BlueprintPure, Category = "Joint Scripting|Text")
-	static bool IsLinkedTextFileReadOnly(const UJointManager* TargetJointManager);
+	UFUNCTION(BlueprintPure, Category = "Joint Scripting|Link")
+	static FJointFileLink GetLink(const UJointManager* Manager);
 
 	/**
-	 * Remove the link of the provided Joint manager. The document is kept. Save the manager to keep the change.
+	 * Where a node came from: the file, format and format version of the apply that created or last changed it, and its position in the file when the format reported it.
+	 * Empty (File is empty) for a node made in the editor.
+	 * @param NodeGuid The guid of the node instance (as in FJointScriptMessage::NodeGuid), or of its editor node.
 	 */
-	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Text")
-	static FJointScriptResult UnlinkJointManager(UJointManager* TargetJointManager);
+	UFUNCTION(BlueprintPure, Category = "Joint Scripting|Link")
+	static FJointNodeSource GetNodeSource(const UJointManager* Manager, const FGuid& NodeGuid);
 
 	/**
-	 * Get the linked document of the provided Joint manager. Empty when it is not linked.
+	 * The saved Joint managers linked to the file, or every linked one when File is empty, from the asset registry (without loading them).
 	 */
-	UFUNCTION(BlueprintPure, Category = "Joint Scripting|Text")
-	static FString GetLinkedTextFilePath(const UJointManager* TargetJointManager);
-
-	/**
-	 * Get the saved Joint managers that are linked, from the asset registry (without loading them): package name -> document path.
-	 */
-	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Text")
-	static TMap<FString, FString> GetLinkedJointManagers();
+	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Link")
+	static TArray<FJointLinkedManager> FindLinkedManagers(const FString& File);
 
 public:
 
 	/**
-	 * Read a joint-text document file.
+	 * Write joint-catalog.json (the node classes) and joint-text.schema.json, which scripts use to write and check documents without the engine.
+	 * @param Directory Empty: <Project>/JointScripts/_schema
 	 */
-	static FJointScriptResult ReadDocumentFile(const FString& FilePath, FString& OutText);
+	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Catalog")
+	static FJointScriptResult WriteCatalog(const FString& Directory);
+
+	/**
+	 * <Project>/JointScripts: the default documents and the catalog.
+	 */
+	UFUNCTION(BlueprintPure, Category = "Joint Scripting|Catalog")
+	static FString GetScriptsDirectory();
 };

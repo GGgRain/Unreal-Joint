@@ -2086,7 +2086,7 @@ bool SJointGraphNodeBase::CheckHasExternalLink() const
 {
 	if (GetCastedGraphNode())
 	{
-		return GetCastedGraphNode()->IsLinkedWithExternalSource();
+		return GetCastedGraphNode()->GetNodeSource().IsSet();
 	}
 	
 	return false;
@@ -2595,12 +2595,15 @@ TSharedRef<SWidget> SJointGraphNodeBase::CreateImportedNodeIndication()
 {
 	SAssignNew(ImportedIndicator, SHorizontalBox)
 	.Visibility(EVisibility::Visible)
-	.ToolTipText(
-		FText::Format(
-		LOCTEXT("ImportedIndicatorToolTip", "This node has a link with an external source. (e.g., JSON file, csv file).\nLinked File Source Path: {0}\nYou can edit node directly, but it is recommended to edit the external source file to keep consistency."),
-		FText::FromString(*GetCastedGraphNode()->GetExternalSourceEntry().FilePath)
-		)
-	)
+	.ToolTipText_Lambda([this]()
+	{
+		const FJointNodeSource Source = GetCastedGraphNode() ? GetCastedGraphNode()->GetNodeSource() : FJointNodeSource();
+		const FString Position = Source.Location.Line > 0 ? FString::Printf(TEXT(", line %d"), Source.Location.Line) : FString();
+
+		return FText::Format(
+			LOCTEXT("ImportedIndicatorToolTip", "This node came from a file.\nFile: {0}{1}\nFormat: {2} (version {3})\nEdit the file to keep them consistent: the next change of the file overwrites edits made here. Right click the node and choose Open Source to open it."),
+			FText::FromString(Source.File), FText::FromString(Position), FText::FromString(Source.Format.GetAssetName()), FText::AsNumber(Source.FormatVersion));
+	})
 	+ SHorizontalBox::Slot()
 	.AutoWidth()
 	.HAlign(HAlign_Left)

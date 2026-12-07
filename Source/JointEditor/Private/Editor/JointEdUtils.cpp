@@ -22,7 +22,6 @@
 #include "JointEditorStyle.h"
 #include "JointFunctionLibrary.h"
 #include "JointNodePreset.h"
-#include "JointScriptParser.h"
 #include "SNodePanel.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "EditorTools/SJointNotificationWidget.h"
@@ -38,7 +37,6 @@
 
 #include "Misc/EngineVersionComparison.h"
 #include "Misc/FileHelper.h"
-#include "Script/JointScriptSettings.h"
 
 
 #define LOCTEXT_NAMESPACE "JointEdUtils"
@@ -1022,11 +1020,6 @@ void FJointEdUtils::FireNotification(const FText& NotificationTitleText, const F
 	}
 }
 
-void FJointEdUtils::OpenJointScriptFileSelectionWindow(TArray<FString>& OutFilePaths, bool bAllowMultipleSelection)
-{
-	UJointEditorFunctionLibrary::OpenJointScriptFileSelectionWindow(OutFilePaths, bAllowMultipleSelection);
-}
-
 void FJointEdUtils::StoreEditorModuleClassCache()
 {
 	FJointEditorModule& EditorModule = FModuleManager::GetModuleChecked<FJointEditorModule>(TEXT("JointEditor"));
@@ -1035,15 +1028,6 @@ void FJointEdUtils::StoreEditorModuleClassCache()
 	EditorModule.StoreClassCaches();
 }
 
-void FJointEdUtils::ImportFileToJointManager(
-	UJointManager* TargetManager,
-	const FString& FilePath,
-	UJointScriptParser* Parser,
-	const bool& bFireNotifications
-)
-{
-	UJointEditorFunctionLibrary::ImportFileToJointManager(TargetManager, FilePath, Parser, bFireNotifications);
-}
 
 void FJointEdUtils::MakeConnectionFromTheDraggedPin(UEdGraphPin* FromPin, UEdGraphNode* ConnectedNode)
 {

@@ -17,14 +17,12 @@
 #include "PropertyCustomizationHelpers.h"
 #include "ScopedTransaction.h"
 #include "EditorTools/SJointNotificationWidget.h"
-#include "EditorWidget/SJointManagerImportingPopup.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "Markdown/SJointMDSlate_Admonitions.h"
 #include "Misc/FileHelper.h"
 #include "Misc/MessageDialog.h"
-#include "Script/JointScriptSettings.h"
 #include "UObject/CoreRedirects.h"
 #include "Widgets/Docking/SDockTab.h"
 #include "Widgets/Images/SImage.h"
@@ -86,60 +84,6 @@ const FName FJointManagementTab_JointEditorUtilityTab::GetTabId()
 }
 
 const ETabState::Type FJointManagementTab_JointEditorUtilityTab::GetInitialTabState()
-{
-	return IJointManagementSubTab::GetInitialTabState();
-}
-
-FJointManagementTab_JointEditorScriptLinkerTab::FJointManagementTab_JointEditorScriptLinkerTab()
-{
-}
-
-FJointManagementTab_JointEditorScriptLinkerTab::~FJointManagementTab_JointEditorScriptLinkerTab()
-{
-}
-
-TSharedRef<IJointManagementSubTab> FJointManagementTab_JointEditorScriptLinkerTab::MakeInstance()
-{
-	return MakeShareable(new FJointManagementTab_JointEditorScriptLinkerTab);
-}
-
-void FJointManagementTab_JointEditorScriptLinkerTab::RegisterTabSpawner(const TSharedPtr<FTabManager>& TabManager)
-{
-	TSharedPtr<FWorkspaceItem> JointEditorGroup = GetParentTabHandler().Pin()->GetActiveGroupFor("JointEditor");
-
-	if (!JointEditorGroup)
-	{
-		JointEditorGroup = TabManager->AddLocalWorkspaceMenuCategory(LOCTEXT("JointEditorGroupName", "Joint Editor"));
-
-		GetParentTabHandler().Pin()->AddActiveGroup("JointEditor", JointEditorGroup);
-	}
-
-	TabManager->RegisterTabSpawner(
-				  GetTabId()
-				  , FOnSpawnTab::CreateLambda(
-					  [=](const FSpawnTabArgs&)
-					  {
-						  return SNew(SDockTab)
-							  .TabRole(ETabRole::PanelTab)
-							  .Label(LOCTEXT("ScriptLinkerTabTitle", "Joint Script Management"))
-							  [
-								  SNew(SJointEditorScriptLinkerTab)
-							  ];
-					  }
-				  )
-			  )
-			  .SetDisplayName(LOCTEXT("JointScriptManagementTabTitle", "Joint Script Management"))
-			  .SetTooltipText(LOCTEXT("JointScriptManagementTooltipText", "Open the Joint Script Management tab."))
-			  .SetGroup(JointEditorGroup.ToSharedRef())
-			  .SetIcon(FSlateIcon(FJointEditorStyle::GetStyleSetName(),"ClassThumbnail.JointScriptLinker"));
-}
-
-const FName FJointManagementTab_JointEditorScriptLinkerTab::GetTabId()
-{
-	return "TAB_JointEditorScriptLinkerTab";
-}
-
-const ETabState::Type FJointManagementTab_JointEditorScriptLinkerTab::GetInitialTabState()
 {
 	return IJointManagementSubTab::GetInitialTabState();
 }
@@ -963,68 +907,6 @@ FReply SJointEditorUtilityTab::ResetNodeEditorStyle()
 }
 
 
-void SJointEditorScriptLinkerTab::Construct(const FArguments& InArgs)
-{
-	ChildSlot.DetachWidget();
-	
-	FPropertyEditorModule& PropertyEditorModule = FModuleManager::GetModuleChecked<FPropertyEditorModule>(
-				"PropertyEditor");
-
-	FDetailsViewArgs DetailsViewArgs;
-	DetailsViewArgs.NameAreaSettings = FDetailsViewArgs::ENameAreaSettings::HideNameArea;
-	DetailsViewArgs.bHideSelectionTip = true;
-	DetailsViewArgs.bAllowSearch = true;
-	DetailsViewArgs.bShowScrollBar = true;
-	//DetailsViewArgs.ViewIdentifier = FName(FGuid::NewGuid().ToString());
-		
-	DetailsView = PropertyEditorModule.CreateDetailView(DetailsViewArgs);
-	DetailsView->SetObject(UJointScriptSettings::Get());
-
-	ChildSlot
-	[
-		SNew(SBorder)
-		.BorderImage(FJointEditorStyle::Get().GetBrush("JointUI.Image.GraphBackground"))
-		.BorderBackgroundColor(FJointEditorStyle::Color_Node_TabBackground)
-		.Padding(FJointEditorStyle::Margin_Normal)
-		.HAlign(HAlign_Fill)
-		.VAlign(VAlign_Fill)
-		[
-			SNew(SScrollBox)
-			+ SScrollBox::Slot()
-			.Padding(FJointEditorStyle::Margin_Normal)
-			.HAlign(HAlign_Fill)
-			.VAlign(VAlign_Center)
-			[
-				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot()
-				.AutoWidth()
-				.HAlign(HAlign_Left)
-				.VAlign(VAlign_Center)
-				[
-					SNew(SImage)
-					.Image(FJointEditorStyle::Get().GetBrush("ClassThumbnail.JointScriptLinker"))
-					.DesiredSizeOverride(FVector2D(48, 48))
-				]
-				+ SHorizontalBox::Slot()
-				.AutoWidth()
-				.HAlign(HAlign_Left)
-				.VAlign(VAlign_Center)
-				[
-					SNew(STextBlock)
-					.TextStyle(FJointEditorStyle::Get(), "JointUI.TextBlock.Regular.h1")
-					.Text(LOCTEXT("ScriptLinkerTabTitle", "Joint Script Management"))
-				]
-			]
-			+ SScrollBox::Slot()
-			.Padding(FJointEditorStyle::Margin_Normal)
-			.HAlign(HAlign_Fill)
-			.VAlign(VAlign_Fill)
-			[
-				DetailsView.ToSharedRef()
-			]
-		]
-	];
-}
 
 FJointManagementTab_NodeClassManagementTab::FJointManagementTab_NodeClassManagementTab()
 {

@@ -8,8 +8,6 @@
 #include "JointGraphConnectionDrawingPolicy.h"
 #include "JointEditorSettings.generated.h"
 
-class UJointScriptParser;
-class UJointScriptLinker;
 class UJointManager;
 class UJointNodeBase;
 

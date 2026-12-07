@@ -54,7 +54,7 @@ An unknown field anywhere in the structure is an error, so a typo can't be silen
 | `props` | Node instance properties that differ from the class defaults (see [Values](#values)). |
 | `ed` | Editor node properties that differ from the editor class defaults, ex) `"SlateDetailLevel"`, or `"Direction"` of a connector. Like `layout`, a missing `ed` keeps the node's current values; `"ed": {}` resets them to the defaults. |
 | `layout` | `{ "x", "y", "w", "h" }` graph position and size, for top level nodes only. `w` and `h` come together, and only when the node has a size. When a node has no layout, the apply places it automatically right of the node that links to it. |
-| `fragments` | The attached fragments, in execution order. Only `node` and `manager` can have fragments. Fragments can have fragments. |
+| `fragments` | The attached fragments. They begin together, in this order, and the first one with an answer selects the next node. To play them one after another, use a sequencing fragment. Only `node` and `manager` can have fragments. Fragments can have fragments. |
 
 Node kinds:
 
@@ -130,25 +130,37 @@ The editor's namespace and collision rules then apply as they do for edits in th
 - Like the editor, attach rules are checked for the fragments that are attached or moved (new fragments, a new parent, a replaced class), not again for the attachments the asset already has. Rules are judged on the document's structure, so a rule that looks up the parent hierarchy sees the parents the fragment will have.
 - A standalone apply groups the changes and compilation in one undo step. If an enclosing transaction is open, its owner rolls it back on failure.
 - The manager is compiled after the apply. A compile error fails the apply (nothing is saved), and compile warnings are reported.
-- A dry run reports the planned operations (`create`, `remove`, `replace`, `move`, `reorder`, `rename`, `update`, `link`, `unlink`) without changing anything.
+- A dry run reports the planned operations (`create`, `remove`, `replace`, `move`, `reorder`, `rename`, `update`, `link`, `unlink`), applies them and compiles in one transaction, then restores the asset. The asset, the files and the editor's undo history stay as they were.
 - Applying a document that already matches the asset plans no operation.
 
 ## Editor API and commandlet
 
-C++ tools that depend on the JointEditor module can include `Editor/Script/JointScriptingLibrary.h`. Use `ExportJointManagerToText` to serialize a manager and `ApplyTextToJointManager` to apply a document. Set `FJointTextApplyOptions::bDryRun` to inspect the plan. Call `SaveJointManager` when ready to persist a successful apply.
+C++ tools that depend on the JointEditor module can include `Editor/Script/JointScriptingLibrary.h`. Every operation returns an `FJointScriptResult` with `bSucceeded`, an `EJointScriptErrorCode`, the messages and, for an apply or a status, the plan.
 
-The JointScript commandlet runs against a project from a terminal. For example, export one manager, validate its edited document with compilation, and save the result.
+| Operation | Does |
+|---|---|
+| `CreateManager`, `Compile`, `Save` | Create an empty manager, compile it, compile and save it. |
+| `ExportText`, `ApplyText` | Export a manager as a document, or apply a document, in memory. |
+| `Export`, `Apply`, `Validate`, `Status` | The same with a file: the given file, else the linked file, else the default document. A linked file is read and written by the format on its link; another file by the only format of its extension (joint-text for `.json`). The files a format read with it (ex, imports) are its dependencies: the editor applies the link again when one changes. `Validate` checks and compiles without changing anything. `Status` compares without changing anything and reports `EJointLinkState`. `Export` never overwrites silently (`bOverwrite` to replace a file). |
+| `Link`, `Unlink`, `GetLink`, `FindLinkedManagers`, `GetNodeSource` | Link a manager to a file with its exact format and options, remove the link, read it, find the linked managers from the asset registry, and find the file, format and position a node was applied from. |
+| `WriteCatalog`, `GetScriptsDirectory` | Write the class catalog and the JSON schema; the `JointScripts` directory. |
+
+`FJointApplyOptions` has `bDryRun`, `bSave`, `bCreateMissing`, `bAllowAssetMismatch`, `bAcceptFormatChange` and `bWriteBack`. A changed manager is always compiled.
+
+The JointScript commandlet runs against a project from a terminal. For example, export one manager, check its edited document with compilation, and save the result.
 
 ```text
 UnrealEditor-Cmd.exe MyProject.uproject -run=JointScript -op=export -asset=/Game/Narrative/JM_Greeting
-UnrealEditor-Cmd.exe MyProject.uproject -run=JointScript -op=validate -compile -asset=/Game/Narrative/JM_Greeting
+UnrealEditor-Cmd.exe MyProject.uproject -run=JointScript -op=validate -asset=/Game/Narrative/JM_Greeting
 UnrealEditor-Cmd.exe MyProject.uproject -run=JointScript -op=apply -asset=/Game/Narrative/JM_Greeting
 ```
 
-Use `-op=status` to check for drift and `-op=catalog` to write the class catalog and JSON schema under `JointScripts/_schema`. Use `-op=link -asset=<package>` to opt in to watching the document in the editor and exporting it on save, or `-op=unlink -asset=<package>` to remove the link.
+Use `-op=create` and `-op=compile` for assets, `-op=status` to check for drift, and `-op=catalog` to write the class catalog and JSON schema under `JointScripts/_schema`. Use `-op=link -asset=<package>` to opt in to watching the document in the editor and exporting it on save, or `-op=unlink -asset=<package>` to remove the link.
 
-Add `-readonly` to `-op=link` (or call `SetLinkedTextFileReadOnly`) when the document is generated from another source, for example by a scripting language that compiles to joint-text. A read only document is applied to its asset but never written: saving an asset that differs from it warns, and leaves a copy under `Saved/JointText/Exports` to port the edits from. Such a language needs nothing else from Joint: it writes `.joint.json` files, and the link does the rest. Unlink to make the document writable again.
+Add `-readonly` to `-op=link` (or set `FJointLinkOptions::bReadOnly`) when the document is generated from another source, for example by a scripting language that compiles to joint-text. A read only document is applied to its asset but never written: saving an asset that differs from it warns, and leaves a copy under `Saved/JointText/Exports` to port the edits from. Such a language needs nothing else from Joint: it writes `.joint.json` files, and the link does the rest. Link it again without `-readonly` to make the document writable again.
+
+A link records the exact format that reads the file (`-format=<class path>`, or the only format whose extensions match the file) and that format's version. When the format's version is no longer compatible with the version on the link, `apply` and `status` report `FormatChanged`; apply with `-acceptformat` after reviewing the file to record the new version.
 
  Close the editor for that project before running commandlet operations that save assets.
 
-`-report=<file.json>` writes a JSON report. Export output and any document rewritten by apply also use the `.json` extension. The report’s `exitCode` is 0 for success, 1 for invalid documents or drift, 2 for apply or save failure, and 3 for argument or environment errors.
+`-report=<file.json>` writes a JSON report. A file that is not linked is written as a joint-text document and must use the `.json` extension. The report’s `exitCode` is 0 for success, 1 for invalid input, drift or a format change, 2 for apply, compile or save failure, and 3 for argument or environment errors.

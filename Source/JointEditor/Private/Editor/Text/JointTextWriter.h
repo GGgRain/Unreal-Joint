@@ -10,6 +10,15 @@ struct FJointTextExportContext;
 class UJointManager;
 
 /**
+ * Options of the writer. The public operations take FJointExportOptions.
+ */
+struct FJointTextExportOptions
+{
+	/** Write the graph positions and sizes of the nodes. */
+	bool bIncludeLayout = true;
+};
+
+/**
  * Builds the text document of a Joint manager from its editor graphs.
  *
  * The editor graph is the source of the document, not the runtime arrays of the manager:

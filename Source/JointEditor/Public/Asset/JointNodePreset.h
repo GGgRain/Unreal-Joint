@@ -15,7 +15,7 @@ class UJointNodeBase;
 
 /**
  * A preset asset for Joint nodes, which can be used to save and apply commonly used settings for Joint nodes.
- * This has been introduced to provide a convenient way for users to manage and reuse their preferred configurations for Joint nodes across different projects or within the same project. Especially with the script parsers.
+ * This has been introduced to provide a convenient way for users to manage and reuse their preferred configurations for Joint nodes across different projects or within the same project.
  */
 UCLASS(BlueprintType)
 class JOINTEDITOR_API UJointNodePreset : public UObject

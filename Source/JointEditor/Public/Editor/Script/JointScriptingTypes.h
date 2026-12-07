@@ -3,10 +3,14 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "UObject/SoftObjectPtr.h"
 #include "JointScriptingTypes.generated.h"
 
+class UJointFileFormat;
+class UJointManager;
+
 /**
- * Severity of a message reported by the Joint scripting API.
+ * Severity of a message reported by the Joint scripting operations.
  */
 UENUM(BlueprintType)
 enum class EJointScriptMessageSeverity : uint8
@@ -17,7 +21,49 @@ enum class EJointScriptMessageSeverity : uint8
 };
 
 /**
- * A single message reported by the Joint scripting API. (ex, a compile message of a node)
+ * Why an operation failed. Scripts compare against these instead of parsing the message text.
+ * The commandlet's exit code comes from it: 1 for InvalidInput, Drift, FormatChanged and Conflict; 2 for ApplyFailed, CompileFailed and SaveFailed; 3 for Environment.
+ */
+UENUM(BlueprintType)
+enum class EJointScriptErrorCode : uint8
+{
+	None,
+	/** The input can't be used: a bad argument or path, a document with errors, a document of another asset, an unsupported change. */
+	InvalidInput,
+	/** The Joint manager and its file differ where they must match. */
+	Drift,
+	/** The linked file's format version is not compatible with the version recorded on the link. */
+	FormatChanged,
+	/** Applying the checked document failed; nothing was changed. */
+	ApplyFailed,
+	/** The changed Joint manager didn't compile; nothing was changed. */
+	CompileFailed,
+	SaveFailed,
+	/** A file has changes the Joint manager doesn't have, so it was not overwritten. */
+	Conflict,
+	/** Something outside the input is missing or failed: a file that can't be read or written, the format class of a link, a tool. */
+	Environment
+};
+
+/**
+ * The state of a Joint manager against a file, reported by Status.
+ */
+UENUM(BlueprintType)
+enum class EJointLinkState : uint8
+{
+	/** Not checked: the operation is not Status. */
+	None,
+	InSync,
+	Drift,
+	MissingFile,
+	/** The document names a Joint manager that doesn't exist. */
+	MissingAsset,
+	FormatChanged,
+	Error
+};
+
+/**
+ * A single message reported by the Joint scripting operations. (ex, a compile message of a node)
  */
 USTRUCT(BlueprintType)
 struct JOINTEDITOR_API FJointScriptMessage
@@ -37,41 +83,31 @@ public:
 
 public:
 
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	UPROPERTY(VisibleAnywhere, BlueprintReadWrite, Category = "Joint Scripting")
 	EJointScriptMessageSeverity Severity = EJointScriptMessageSeverity::Info;
 
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	UPROPERTY(VisibleAnywhere, BlueprintReadWrite, Category = "Joint Scripting")
 	FString Message;
 
-	/**
-	 * Guid of the node instance this message is about. Invalid if the message is not about a specific node.
-	 */
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	/** Guid of the node instance this message is about. Invalid if the message is not about a specific node. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadWrite, Category = "Joint Scripting")
 	FGuid NodeGuid;
+
+	/** The source file of the message, when a format reports a position. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadWrite, Category = "Joint Scripting")
+	FString File;
+
+	/** 1-based. 0 when unknown. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadWrite, Category = "Joint Scripting")
+	int32 Line = 0;
+
+	/** 1-based. 0 when unknown. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadWrite, Category = "Joint Scripting")
+	int32 Column = 0;
 };
 
 /**
- * Error codes of FJointScriptResult. Scripts can compare against these names instead of parsing the message text.
- */
-namespace JointScriptErrorCodes
-{
-	JOINTEDITOR_API extern const FName InvalidArgument;
-	JOINTEDITOR_API extern const FName MissingGraph;
-	JOINTEDITOR_API extern const FName CompileFailed;
-	JOINTEDITOR_API extern const FName TransientPackage;
-	JOINTEDITOR_API extern const FName SaveFailed;
-	JOINTEDITOR_API extern const FName FileWriteFailed;
-	JOINTEDITOR_API extern const FName FileReadFailed;
-	JOINTEDITOR_API extern const FName InvalidText;
-	JOINTEDITOR_API extern const FName AssetMismatch;
-	JOINTEDITOR_API extern const FName Unsupported;
-	JOINTEDITOR_API extern const FName ApplyFailed;
-	JOINTEDITOR_API extern const FName AssetExists;
-}
-
-/**
- * Structured result of a Joint scripting API call.
- * Scripts (Python, commandlets) can't see the editor notifications, so every scripting call reports its outcome through this.
+ * The result of every Joint scripting operation. Scripts (Python, commandlets) can't see the editor notifications, so every operation reports through this.
  */
 USTRUCT(BlueprintType)
 struct JOINTEDITOR_API FJointScriptResult
@@ -83,73 +119,170 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
 	bool bSucceeded = false;
 
-	/**
-	 * Machine readable reason of the failure. None if the call succeeded. See JointScriptErrorCodes.
-	 */
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
-	FName ErrorCode;
-
+	/** One line summary. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
 	FString Message;
 
-	/**
-	 * Detailed messages collected during the call. (ex, compile messages)
-	 */
+	/** Why it failed. None when it succeeded. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	EJointScriptErrorCode ErrorCode = EJointScriptErrorCode::None;
+
+	/** Detailed messages (ex, document errors with their positions, compile messages with their nodes). */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
 	TArray<FJointScriptMessage> Messages;
+
+	/** JSON of the planned operations ({"asset", "operations"}): Apply, ApplyText and Status. Empty otherwise. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	FString Plan;
+
+	/** Status: the state of the Joint manager against the file. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	EJointLinkState State = EJointLinkState::None;
+
+	/** The Joint manager the operation worked on (ex, the one Apply created). Null for a dry run on a Joint manager that doesn't exist. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	TObjectPtr<UJointManager> Manager = nullptr;
+
+	/** Apply created the Joint manager (bCreateMissing). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	bool bCreated = false;
+
+	/** The file the operation read or wrote, absolute. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	FString File;
+
+	/** Other files the format read to make the document (ex, imports), absolute: Apply, Validate and Status of a file. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	TArray<FString> Dependencies;
 
 public:
 
 	static FJointScriptResult Success(const FString& InMessage = FString());
 
-	static FJointScriptResult Failure(const FName& InErrorCode, const FString& InMessage);
+	static FJointScriptResult Failure(EJointScriptErrorCode InErrorCode, const FString& InMessage);
 
-	int32 CountMessages(const EJointScriptMessageSeverity Severity) const;
+	int32 CountMessages(EJointScriptMessageSeverity Severity) const;
+
+	/** The number of planned operations in Plan. */
+	int32 CountOperations() const;
 };
 
 /**
- * Options of the Joint text export.
+ * Options of Apply and ApplyText.
  */
 USTRUCT(BlueprintType)
-struct JOINTEDITOR_API FJointTextExportOptions
+struct JOINTEDITOR_API FJointApplyOptions
 {
 	GENERATED_BODY()
 
 public:
 
-	/**
-	 * Write the graph positions and sizes of the nodes. Without them, the import aligns the nodes automatically.
-	 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Joint Scripting")
-	bool bIncludeLayout = true;
-};
-
-/**
- * Options of applying a Joint text document to a Joint manager.
- */
-USTRUCT(BlueprintType)
-struct JOINTEDITOR_API FJointTextApplyOptions
-{
-	GENERATED_BODY()
-
-public:
-
-	/**
-	 * Only plan: report the operations the apply would do, without changing the manager.
-	 */
+	/** Check, plan and compile, then restore: the asset, the files and the editor's undo history stay as they were. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Joint Scripting")
 	bool bDryRun = false;
 
-	/**
-	 * Allow applying a document whose "asset" names another Joint manager (ex, to make a copy of a graph).
-	 */
+	/** Save the Joint manager after the apply. Without it the Joint manager stays unsaved (one undo step). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Joint Scripting")
+	bool bSave = false;
+
+	/** Create the Joint manager the document names when it doesn't exist. A dry run uses a transient Joint manager instead. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Joint Scripting")
+	bool bCreateMissing = false;
+
+	/** Apply a document whose "asset" names another Joint manager (ex, to make a copy of a graph). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Joint Scripting")
 	bool bAllowAssetMismatch = false;
 
+	/** Read the linked file with the current version of its format even when it isn't compatible with the version recorded on the link, and record the new version. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Joint Scripting")
+	bool bAcceptFormatChange = false;
+
+	/** After a saved apply of a file, write the canonical document back with the guids and text keys the apply decided, when the file can be written. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Joint Scripting")
+	bool bWriteBack = true;
+
 	/**
-	 * Compile the manager after applying. Compile errors make the result fail and the changes are reverted, unless an enclosing transaction is open: its owner reverts them then.
-	 * Turn it off to apply a document that doesn't compile yet.
+	 * Apply: the format of a file that is not linked to the Joint manager. Empty: joint-text for a .json file, else the only format whose extensions match the file.
+	 * A linked file is always read by the format of its link.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Joint Scripting")
-	bool bCompile = true;
+	TSoftClassPtr<UJointFileFormat> Format;
+};
+
+/**
+ * Options of Export and ExportText.
+ */
+USTRUCT(BlueprintType)
+struct JOINTEDITOR_API FJointExportOptions
+{
+	GENERATED_BODY()
+
+public:
+
+	/** Build the document and check that the file can be written, without writing it. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Joint Scripting")
+	bool bDryRun = false;
+
+	/** Write the graph positions and sizes of the nodes. Without them, an apply aligns the nodes automatically. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Joint Scripting")
+	bool bIncludeLayout = true;
+
+	/**
+	 * The format of a file that is not linked to the Joint manager. Empty: joint-text for a .json file, else the only format whose extensions match the file.
+	 * A linked file is always written by the format of its link.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Joint Scripting")
+	TSoftClassPtr<UJointFileFormat> Format;
+
+	/**
+	 * Write over a file that has changes the Joint manager doesn't have, or that is not a document of this Joint manager.
+	 * A file linked to another Joint manager is never written.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Joint Scripting")
+	bool bOverwrite = false;
+};
+
+/**
+ * Options of Link.
+ */
+USTRUCT(BlueprintType)
+struct JOINTEDITOR_API FJointLinkOptions
+{
+	GENERATED_BODY()
+
+public:
+
+	/** The format of the file. Empty: the only format whose extensions match the file. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Joint Scripting")
+	TSoftClassPtr<UJointFileFormat> Format;
+
+	/** Options of the format: property name -> text as the property imports it. Only the ones that differ from the format's defaults are stored. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Joint Scripting")
+	TMap<FName, FString> FormatOptions;
+
+	/** Never write the file from the Joint manager, even when the format can. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Joint Scripting")
+	bool bReadOnly = false;
+};
+
+/**
+ * A saved Joint manager that is linked to a file, from the asset registry.
+ */
+USTRUCT(BlueprintType)
+struct JOINTEDITOR_API FJointLinkedManager
+{
+	GENERATED_BODY()
+
+public:
+
+	/** Package name, ex) /Game/Narrative/JM_Greeting */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	FString Asset;
+
+	/** The linked file, absolute. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	FString File;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	TSoftClassPtr<UJointFileFormat> Format;
 };

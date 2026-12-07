@@ -432,8 +432,8 @@ public:
 	void NotifyGraphOnVisibilityChangeModeForSimpleDisplayPropertyStarted();
 	void NotifyGraphOnVisibilityChangeModeForSimpleDisplayPropertyEnded();
 	
-	void OnUnlinkScriptFromSelectedNodes();
-	bool CanUnlinkScriptFromSelectedNodes();
+	void OnOpenNodeSource();
+	bool CanOpenNodeSource();
 
 	void OnCreateNodePresetFromSelectedBaseNode();
 	bool CanCreateNodePresetFromSelectedBaseNode() const;

@@ -97,6 +97,9 @@ public class JointEditor : ModuleRules
 			"Json",
 			"DirectoryWatcher",
 			"EditorSubsystem",
+			//Opens linked files at a node's position
+			"SourceCodeAccess",
+			"MainFrame",
 
 			//Test
 			"SessionServices",

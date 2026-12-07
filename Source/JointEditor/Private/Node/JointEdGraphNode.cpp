@@ -1998,14 +1998,11 @@ TSubclassOf<UJointNodeBase> UJointEdGraphNode::SupportedNodeClass()
 }
 
 
-FJointScriptLinkerFileEntry UJointEdGraphNode::GetExternalSourceEntry() const
+FJointNodeSource UJointEdGraphNode::GetNodeSource() const
 {
-	return ExternalSourceEntry;
-}
-
-bool UJointEdGraphNode::IsLinkedWithExternalSource() const
-{
-	return !ExternalSourceEntry.IsNull();
+	const UJointManager* Manager = GetJointManager();
+	const UJointEdGraph* RootGraph = Manager ? Manager->GetJointGraphAs<UJointEdGraph>() : nullptr;
+	return RootGraph ? RootGraph->NodeSources.FindRef(NodeGuid) : FJointNodeSource();
 }
 
 void UJointEdGraphNode::ModifyGraphNodeSlate(const TSharedPtr<SJointGraphNodeBase>& InGraphNodeSlate)

@@ -128,8 +128,8 @@ public:
 
 	FDelegateHandle JointNativeMovieTrackCreateEditorHandle;
 
-	/** Adds the "JointTextSource" asset registry tag of the Joint managers linked to a Joint text document. */
-	FDelegateHandle JointTextSourceTagHandle;
+	/** Adds the "JointFileLink" asset registry tag of the Joint managers linked to a file. */
+	FDelegateHandle JointFileLinkTagHandle;
 
 private:
 
@@ -176,10 +176,6 @@ private:
 	FName JointBuildPresetLayoutName;
 	FName JointNodePresetLayoutName;
 	FName JointNodePointerLayoutName;
-	FName JointScriptLinkerFileEntryLayoutName;
-	FName JointScriptLinkerDataElementLayoutName;
-	FName JointScriptLinkerMappingLayoutName;
-	FName JointScriptLinkerDataLayoutName;
 
 public:
 	

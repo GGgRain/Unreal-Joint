@@ -50,10 +50,46 @@ namespace JointTextApplyTests
 		Package->MarkAsGarbage();
 	}
 
+	/**
+	 * Apply a document through the public ApplyText. A setup that skips the compile uses the applier directly: the public operations always compile.
+	 */
+	FJointScriptResult ApplyText(UJointManager* Manager, const FString& Text, const FJointTextApplyOptions& Options, FString& OutPlan)
+	{
+		FJointScriptResult Result;
+
+		if (Options.bCompile)
+		{
+			FJointApplyOptions PublicOptions;
+			PublicOptions.bDryRun = Options.bDryRun;
+			PublicOptions.bAllowAssetMismatch = Options.bAllowAssetMismatch;
+			Result = UJointScriptingLibrary::ApplyText(Manager, Text, PublicOptions);
+		}
+		else
+		{
+			FJointTextDocument Document;
+			TArray<FJointScriptMessage> ReadMessages;
+
+			if (!FJointTextReader::Read(Text, Document, ReadMessages))
+			{
+				Result = FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, TEXT("The text is not a valid Joint text document."));
+				Result.Messages = MoveTemp(ReadMessages);
+			}
+			else
+			{
+				FString Plan;
+				Result = FJointTextApplier::Apply(Manager, Document, Options, Plan);
+				Result.Plan = Plan;
+			}
+		}
+
+		OutPlan = Result.Plan;
+		return Result;
+	}
+
 	FString Export(UJointManager* Manager)
 	{
 		FString Text;
-		UJointScriptingLibrary::ExportJointManagerToText(Manager, FJointTextExportOptions(), Text);
+		UJointScriptingLibrary::ExportText(Manager, FJointExportOptions(), Text);
 		return Text;
 	}
 
@@ -140,7 +176,7 @@ bool FJointTextApplyRoundTripTest::RunTest(const FString& Parameters)
 	Options.bAllowAssetMismatch = true;
 
 	FString Plan;
-	const FJointScriptResult Result = UJointScriptingLibrary::ApplyTextToJointManager(Copy, SourceText, Options, Plan);
+	const FJointScriptResult Result = ApplyText(Copy, SourceText, Options, Plan);
 	TestTrue(TEXT("Apply succeeds: ") + DescribeMessages(Result), Result.bSucceeded);
 
 	//The copy must export exactly the same document, except the asset it is for.
@@ -156,13 +192,13 @@ bool FJointTextApplyRoundTripTest::RunTest(const FString& Parameters)
 
 	//Applying the same document again changes nothing.
 	FString SecondPlan;
-	const FJointScriptResult SecondResult = UJointScriptingLibrary::ApplyTextToJointManager(Copy, CopyText, FJointTextApplyOptions(), SecondPlan);
+	const FJointScriptResult SecondResult = ApplyText(Copy, CopyText, FJointTextApplyOptions(), SecondPlan);
 	TestTrue(TEXT("Re-apply succeeds"), SecondResult.bSucceeded);
 	TestEqual(TEXT("Re-apply has no operation"), CountOperations(SecondPlan, TEXT("create")) + CountOperations(SecondPlan, TEXT("remove")) + CountOperations(SecondPlan, TEXT("update")) + CountOperations(SecondPlan, TEXT("link")) + CountOperations(SecondPlan, TEXT("unlink")), 0);
 
 	//Applying the source's own export to the source changes nothing either.
 	FString SourcePlan;
-	UJointScriptingLibrary::ApplyTextToJointManager(Source, SourceText, FJointTextApplyOptions(), SourcePlan);
+	ApplyText(Source, SourceText, FJointTextApplyOptions(), SourcePlan);
 	TestEqual(TEXT("Source re-apply plan is empty"), ParseJson(SourcePlan)->GetArrayField(TEXT("operations")).Num(), 0);
 
 	DestroyManager(Source);
@@ -203,7 +239,7 @@ bool FJointTextApplyAuthoringTest::RunTest(const FString& Parameters)
 	})JSON"), *Asset, *FoundationClass, *FragmentClass, *PlainFragmentClass, *FoundationClass);
 
 	FString Plan;
-	const FJointScriptResult Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager, Authored, FJointTextApplyOptions(), Plan);
+	const FJointScriptResult Result = ApplyText(Manager, Authored, FJointTextApplyOptions(), Plan);
 
 	if (!TestTrue(TEXT("Apply succeeds: ") + DescribeMessages(Result), Result.bSucceeded)) { DestroyManager(Manager); return false; }
 
@@ -268,7 +304,7 @@ bool FJointTextApplyAuthoringTest::RunTest(const FString& Parameters)
 	FJsonSerializer::Serialize(EditedDocument.ToSharedRef(), TJsonWriterFactory<>::Create(&EditedText));
 
 	FString EditPlan;
-	const FJointScriptResult EditResult = UJointScriptingLibrary::ApplyTextToJointManager(Manager, EditedText, FJointTextApplyOptions(), EditPlan);
+	const FJointScriptResult EditResult = ApplyText(Manager, EditedText, FJointTextApplyOptions(), EditPlan);
 	TestTrue(TEXT("Edit apply succeeds: ") + DescribeMessages(EditResult), EditResult.bSucceeded);
 	TestEqual(TEXT("Removes the fragment"), CountOperations(EditPlan, TEXT("remove")), 1);
 
@@ -308,7 +344,7 @@ bool FJointTextApplySpecialNodesTest::RunTest(const FString& Parameters)
 	})JSON"), *Manager->GetPackage()->GetName());
 
 	FString Plan;
-	const FJointScriptResult Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager, Authored, FJointTextApplyOptions(), Plan);
+	const FJointScriptResult Result = ApplyText(Manager, Authored, FJointTextApplyOptions(), Plan);
 	TestTrue(TEXT("Apply succeeds: ") + DescribeMessages(Result), Result.bSucceeded);
 	TestEqual(TEXT("Creates the three nodes"), CountOperations(Plan, TEXT("create")), 3);
 
@@ -318,13 +354,13 @@ bool FJointTextApplySpecialNodesTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Connector keeps its id"), Exported.Contains(TEXT("\"id\": \"gate\"")));
 
 	FString SecondPlan;
-	UJointScriptingLibrary::ApplyTextToJointManager(Manager, Exported, FJointTextApplyOptions(), SecondPlan);
+	ApplyText(Manager, Exported, FJointTextApplyOptions(), SecondPlan);
 	TestEqual(TEXT("Re-applying the export plans nothing"), ParseJson(SecondPlan)->GetArrayField(TEXT("operations")).Num(), 0);
 
 	//Removing them from the text removes them from the graph.
 	FString RemovePlan;
 	const FString OnlyManager = FString::Printf(TEXT(R"JSON({ "format": "joint-text", "version": 1, "asset": "%s", "graphs": [{ "id": "root", "nodes": [ { "id": "manager", "kind": "manager" } ] }] })JSON"), *Manager->GetPackage()->GetName());
-	const FJointScriptResult RemoveResult = UJointScriptingLibrary::ApplyTextToJointManager(Manager, OnlyManager, FJointTextApplyOptions(), RemovePlan);
+	const FJointScriptResult RemoveResult = ApplyText(Manager, OnlyManager, FJointTextApplyOptions(), RemovePlan);
 	TestTrue(TEXT("Remove apply succeeds: ") + DescribeMessages(RemoveResult), RemoveResult.bSucceeded);
 	TestEqual(TEXT("Removes the three nodes"), CountOperations(RemovePlan, TEXT("remove")), 3);
 	TestEqual(TEXT("Only the manager node is left"), CountGraphNodes(Manager), 1);
@@ -352,69 +388,69 @@ bool FJointTextApplyFailureTest::RunTest(const FString& Parameters)
 	FString Plan;
 
 	//Errors found before the execution: nothing is touched.
-	FJointScriptResult Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager,
+	FJointScriptResult Result = ApplyText(Manager,
 		MakeDocument(TEXT(R"({ "id": "a", "class": "/Script/Joint.NoSuchNode" })")), FJointTextApplyOptions(), Plan);
-	TestTrue(TEXT("Unknown class is an invalid text"), !Result.bSucceeded && Result.ErrorCode == JointScriptErrorCodes::InvalidText);
+	TestTrue(TEXT("Unknown class is an invalid text"), !Result.bSucceeded && Result.ErrorCode == EJointScriptErrorCode::InvalidInput);
 
-	Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager,
+	Result = ApplyText(Manager,
 		MakeDocument(TEXT(R"({ "id": "a", "kind": "composite", "graph": "root" })")), FJointTextApplyOptions(), Plan);
-	TestTrue(TEXT("Creating a composite is reported as unsupported"), !Result.bSucceeded && Result.ErrorCode == JointScriptErrorCodes::Unsupported);
+	TestTrue(TEXT("Creating a composite is reported as unsupported"), !Result.bSucceeded && Result.ErrorCode == EJointScriptErrorCode::InvalidInput);
 
-	Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager,
+	Result = ApplyText(Manager,
 		MakeDocument(TEXT(R"({ "id": "a", "clas": "typo" })")), FJointTextApplyOptions(), Plan);
-	TestTrue(TEXT("Unknown field is an invalid text"), !Result.bSucceeded && Result.ErrorCode == JointScriptErrorCodes::InvalidText);
+	TestTrue(TEXT("Unknown field is an invalid text"), !Result.bSucceeded && Result.ErrorCode == EJointScriptErrorCode::InvalidInput);
 
 	//Value and attachment errors are found by the validation, before the manager is touched.
-	Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager,
+	Result = ApplyText(Manager,
 		MakeDocument(FString::Printf(TEXT(R"({ "id": "a", "class": "%s", "props": { "NoSuchProperty": 1 } })"), *FoundationClass)), FJointTextApplyOptions(), Plan);
-	TestTrue(TEXT("Unknown property is an invalid text"), !Result.bSucceeded && Result.ErrorCode == JointScriptErrorCodes::InvalidText);
+	TestTrue(TEXT("Unknown property is an invalid text"), !Result.bSucceeded && Result.ErrorCode == EJointScriptErrorCode::InvalidInput);
 	TestEqual(TEXT("Invalid text leaves no node behind"), CountGraphNodes(Manager), InitialNodeCount);
 
-	Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager,
+	Result = ApplyText(Manager,
 		MakeDocument(FString::Printf(TEXT(R"({ "id": "a", "class": "%s", "fragments": [ { "id": "a.f", "class": "%s" } ] })"),
 			*FoundationClass, *UJointScriptingTestFragment_RejectParent::StaticClass()->GetPathName())), FJointTextApplyOptions(), Plan);
-	TestTrue(TEXT("Attachment rule violation is an invalid text"), !Result.bSucceeded && Result.ErrorCode == JointScriptErrorCodes::InvalidText);
+	TestTrue(TEXT("Attachment rule violation is an invalid text"), !Result.bSucceeded && Result.ErrorCode == EJointScriptErrorCode::InvalidInput);
 	TestEqual(TEXT("Invalid text leaves no node behind"), CountGraphNodes(Manager), InitialNodeCount);
 
 	//Errors found during the execution (here, a pin that does not exist): the apply is undone.
-	Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager,
+	Result = ApplyText(Manager,
 		FString::Printf(TEXT(R"JSON({ "format": "joint-text", "version": 1, "asset": "%s", "graphs": [{ "id": "root",
 			"nodes": [ { "id": "manager", "kind": "manager" }, { "id": "a", "class": "%s" } ],
 			"links": [ { "from": "manager", "fromPin": "Start", "to": "a", "toPin": "NoSuchPin" } ] }] })JSON"), *Asset, *FoundationClass),
 		FJointTextApplyOptions(), Plan);
-	TestTrue(TEXT("Missing pin fails the apply"), !Result.bSucceeded && Result.ErrorCode == JointScriptErrorCodes::ApplyFailed);
+	TestTrue(TEXT("Missing pin fails the apply"), !Result.bSucceeded && Result.ErrorCode == EJointScriptErrorCode::ApplyFailed);
 	TestEqual(TEXT("Failed apply is undone"), CountGraphNodes(Manager), InitialNodeCount);
 
 	//Dry run plans without changing anything.
 	FJointTextApplyOptions DryRun;
 	DryRun.bDryRun = true;
-	Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager,
+	Result = ApplyText(Manager,
 		MakeDocument(FString::Printf(TEXT(R"({ "id": "a", "class": "%s" })"), *FoundationClass)), DryRun, Plan);
 	TestTrue(TEXT("Dry run succeeds"), Result.bSucceeded);
 	TestEqual(TEXT("Dry run plans the creation"), CountOperations(Plan, TEXT("create")), 1);
 	TestEqual(TEXT("Dry run changes nothing"), CountGraphNodes(Manager), InitialNodeCount);
 
 	//A document for another asset is refused unless allowed.
-	Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager,
+	Result = ApplyText(Manager,
 		MakeDocument(TEXT("{ \"id\": \"x\", \"kind\": \"comment\" }")).Replace(*Asset, TEXT("/Game/Other/JM_Other")), FJointTextApplyOptions(), Plan);
-	TestTrue(TEXT("Asset mismatch is refused"), !Result.bSucceeded && Result.ErrorCode == JointScriptErrorCodes::AssetMismatch);
+	TestTrue(TEXT("Asset mismatch is refused"), !Result.bSucceeded && Result.ErrorCode == EJointScriptErrorCode::InvalidInput);
 
 	const FString CompileErrorDocument = MakeDocument(FString::Printf(TEXT(R"({ "id": "a", "class": "%s", "fragments": [ { "id": "broken", "class": "%s" } ] })"),
 		*FoundationClass, *UJointScriptingTestFragment_CompileError::StaticClass()->GetPathName()));
 	Manager->GetPackage()->SetDirtyFlag(false);
 	const FString InitialText = Export(Manager);
-	Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager, CompileErrorDocument, FJointTextApplyOptions(), Plan);
-	TestTrue(TEXT("Compile error fails the apply"), !Result.bSucceeded && Result.ErrorCode == JointScriptErrorCodes::CompileFailed);
+	Result = ApplyText(Manager, CompileErrorDocument, FJointTextApplyOptions(), Plan);
+	TestTrue(TEXT("Compile error fails the apply"), !Result.bSucceeded && Result.ErrorCode == EJointScriptErrorCode::CompileFailed);
 	TestEqual(TEXT("Compile failure restores the graph"), Export(Manager), InitialText);
 	TestFalse(TEXT("Compile failure restores package dirty state"), Manager->GetPackage()->IsDirty());
 
 	FJointTextApplyOptions SkipCompile;
 	SkipCompile.bCompile = false;
-	Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager, CompileErrorDocument, SkipCompile, Plan);
+	Result = ApplyText(Manager, CompileErrorDocument, SkipCompile, Plan);
 	TestTrue(TEXT("Compiler failures do not block apply when compile is disabled"), Result.bSucceeded);
-	Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager, Export(Manager), FJointTextApplyOptions(), Plan);
+	Result = ApplyText(Manager, Export(Manager), FJointTextApplyOptions(), Plan);
 	TestTrue(TEXT("A matching document still reports a requested compile failure"),
-		!Result.bSucceeded && Result.ErrorCode == JointScriptErrorCodes::CompileFailed);
+		!Result.bSucceeded && Result.ErrorCode == EJointScriptErrorCode::CompileFailed);
 
 	DestroyManager(Manager);
 	return true;
@@ -473,7 +509,7 @@ bool FJointTextApplyCompileValidationTest::RunTest(const FString& Parameters)
 		{ "id": "manager", "kind": "manager" }, { "id": "line", "class": "%s", "fragments": [{ "id": "line.broken", "class": "%s" }] }
 	] }] })JSON"), *Manager->GetPackage()->GetName(), *UJN_Foundation::StaticClass()->GetPathName(), *UJointScriptingTestFragment_CompileError::StaticClass()->GetPathName());
 	const FJointScriptResult ChangedResult = Validate(BrokenText);
-	TestEqual(TEXT("Validation compiles the proposed graph"), ChangedResult.ErrorCode, JointScriptErrorCodes::CompileFailed);
+	TestTrue(TEXT("Validation compiles the proposed graph"), ChangedResult.ErrorCode == EJointScriptErrorCode::CompileFailed);
 	TestEqual(TEXT("Validation restores the original graph"), Export(Manager), InitialText);
 	TestFalse(TEXT("Validation restores a clean package after changes"), Manager->GetPackage()->IsDirty());
 
@@ -486,11 +522,11 @@ bool FJointTextApplyCompileValidationTest::RunTest(const FString& Parameters)
 
 	FJointTextApplyOptions SkipCompile;
 	SkipCompile.bCompile = false;
-	const FJointScriptResult BrokenApply = UJointScriptingLibrary::ApplyTextToJointManager(Manager, BrokenText, SkipCompile, Plan);
+	const FJointScriptResult BrokenApply = ApplyText(Manager, BrokenText, SkipCompile, Plan);
 	TestTrue(TEXT("Set up an unchanged graph with a compile error"), BrokenApply.bSucceeded);
 	const FString BrokenExport = Export(Manager);
 	const FJointScriptResult BrokenMatchingResult = Validate(BrokenExport);
-	TestEqual(TEXT("Validation also compiles an unchanged graph"), BrokenMatchingResult.ErrorCode, JointScriptErrorCodes::CompileFailed);
+	TestTrue(TEXT("Validation also compiles an unchanged graph"), BrokenMatchingResult.ErrorCode == EJointScriptErrorCode::CompileFailed);
 	TestEqual(TEXT("The unchanged graph still exports as before"), Export(Manager), BrokenExport);
 
 	DestroyManager(Manager);
@@ -538,7 +574,7 @@ bool FJointTextApplyFragmentPinsTest::RunTest(const FString& Parameters)
 	})JSON"), *Manager->GetPackage()->GetName(), *Foundation, *Branch, *Foundation, *Foundation, *Foundation, *Branch);
 
 	FString Plan;
-	const FJointScriptResult Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager, Authored, FJointTextApplyOptions(), Plan);
+	const FJointScriptResult Result = ApplyText(Manager, Authored, FJointTextApplyOptions(), Plan);
 
 	//The lonely branch has nothing linked, so the compile reports its warning. Warnings don't fail the apply.
 	if (!TestTrue(TEXT("Apply succeeds: ") + DescribeMessages(Result), Result.bSucceeded)) { DestroyManager(Manager); return false; }
@@ -573,7 +609,7 @@ bool FJointTextApplyFragmentPinsTest::RunTest(const FString& Parameters)
 	FJointTextApplyOptions DryRun;
 	DryRun.bDryRun = true;
 	FString SecondPlan;
-	UJointScriptingLibrary::ApplyTextToJointManager(Manager, Exported, DryRun, SecondPlan);
+	ApplyText(Manager, Exported, DryRun, SecondPlan);
 	TestEqual(TEXT("Applying the export again plans nothing"), CountOperations(SecondPlan, TEXT("update")) + CountOperations(SecondPlan, TEXT("link"))
 		+ CountOperations(SecondPlan, TEXT("unlink")) + CountOperations(SecondPlan, TEXT("create")), 0);
 
@@ -603,14 +639,14 @@ bool FJointTextApplyHierarchyRulesTest::RunTest(const FString& Parameters)
 		*Asset, *Foundation, *Marker, *Requires);
 
 	FString Plan;
-	const FJointScriptResult AllowedResult = UJointScriptingLibrary::ApplyTextToJointManager(Manager, Allowed, FJointTextApplyOptions(), Plan);
+	const FJointScriptResult AllowedResult = ApplyText(Manager, Allowed, FJointTextApplyOptions(), Plan);
 	TestTrue(TEXT("A fragment whose required ancestor is in the document is created: ") + DescribeMessages(AllowedResult), AllowedResult.bSucceeded);
 	TestEqual(TEXT("Creates the node and its two fragments"), CountOperations(Plan, TEXT("create")), 3);
 
 	FJointTextApplyOptions DryRun;
 	DryRun.bDryRun = true;
 	FString SecondPlan;
-	TestTrue(TEXT("The applied document validates against the asset"), UJointScriptingLibrary::ApplyTextToJointManager(Manager, Export(Manager), DryRun, SecondPlan).bSucceeded);
+	TestTrue(TEXT("The applied document validates against the asset"), ApplyText(Manager, Export(Manager), DryRun, SecondPlan).bSucceeded);
 
 	UJointManager* Other = CreateManager(TEXT("JM_HierarchyRulesDenied"));
 	const FString Denied = FString::Printf(TEXT(R"JSON({ "format": "joint-text", "version": 1, "asset": "%s", "graphs": [{ "id": "root", "nodes": [
@@ -619,7 +655,7 @@ bool FJointTextApplyHierarchyRulesTest::RunTest(const FString& Parameters)
 		*Other->GetPackage()->GetName(), *Foundation, *Requires);
 
 	FString DeniedPlan;
-	const FJointScriptResult DeniedResult = UJointScriptingLibrary::ApplyTextToJointManager(Other, Denied, FJointTextApplyOptions(), DeniedPlan);
+	const FJointScriptResult DeniedResult = ApplyText(Other, Denied, FJointTextApplyOptions(), DeniedPlan);
 	TestFalse(TEXT("Without the ancestor, the rule still refuses"), DeniedResult.bSucceeded);
 	TestEqual(TEXT("Nothing was created"), CountGraphNodes(Other), 1);
 
@@ -651,31 +687,31 @@ bool FJointTextApplyDefaultValuesTest::RunTest(const FString& Parameters)
 	};
 
 	FString Plan;
-	const FJointScriptResult Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager, MakeDocument(TEXT(R"({ "IntValue": 5 })")), FJointTextApplyOptions(), Plan);
+	const FJointScriptResult Result = ApplyText(Manager, MakeDocument(TEXT(R"({ "IntValue": 5 })")), FJointTextApplyOptions(), Plan);
 	if (!TestTrue(TEXT("Apply succeeds: ") + DescribeMessages(Result), Result.bSucceeded)) { DestroyManager(Manager); return false; }
 
 	FJointTextApplyOptions DryRun;
 	DryRun.bDryRun = true;
 
 	//An explicitly written class default is equivalent to an omitted property.
-	UJointScriptingLibrary::ApplyTextToJointManager(Manager, MakeDocument(TEXT(R"({ "IntValue": 5, "FloatValue": 0, "EnumValue": "First" })")), DryRun, Plan);
+	ApplyText(Manager, MakeDocument(TEXT(R"({ "IntValue": 5, "FloatValue": 0, "EnumValue": "First" })")), DryRun, Plan);
 	TestEqual(TEXT("Written class defaults change nothing"), CountOperations(Plan, TEXT("update")), 0);
 
-	UJointScriptingLibrary::ApplyTextToJointManager(Manager, MakeDocument(TEXT(R"({ "IntValue": 5, "FloatValue": 0.5 })")), DryRun, Plan);
+	ApplyText(Manager, MakeDocument(TEXT(R"({ "IntValue": 5, "FloatValue": 0.5 })")), DryRun, Plan);
 	TestEqual(TEXT("Another value is an update"), CountOperations(Plan, TEXT("update")), 1);
 
-	UJointScriptingLibrary::ApplyTextToJointManager(Manager, MakeDocument(TEXT(R"({ "IntValue": 0 })")), DryRun, Plan);
+	ApplyText(Manager, MakeDocument(TEXT(R"({ "IntValue": 0 })")), DryRun, Plan);
 	TestEqual(TEXT("Going back to the default value is an update"), CountOperations(Plan, TEXT("update")), 1);
 
 	const FString BeforeInvalidValues = Export(Manager);
-	const FJointScriptResult InvalidValues = UJointScriptingLibrary::ApplyTextToJointManager(Manager,
+	const FJointScriptResult InvalidValues = ApplyText(Manager,
 		MakeDocument(TEXT(R"({ "FloatValue": "garbage", "ByteValue": 256, "LargeValue": "9223372036854775808", "IntValue": 2147483648 })")),
 		FJointTextApplyOptions(), Plan);
 	TestFalse(TEXT("Invalid numeric properties fail validation"), InvalidValues.bSucceeded);
 	TestEqual(TEXT("Each invalid numeric property is diagnosed"), InvalidValues.CountMessages(EJointScriptMessageSeverity::Error), 4);
 	TestEqual(TEXT("Rejected numbers leave the asset unchanged"), Export(Manager), BeforeInvalidValues);
 
-	const FJointScriptResult ValidValues = UJointScriptingLibrary::ApplyTextToJointManager(Manager,
+	const FJointScriptResult ValidValues = ApplyText(Manager,
 		MakeDocument(TEXT(R"({ "FloatValue": 0.125, "ByteValue": 255, "LargeValue": "-9223372036854775808" })")),
 		FJointTextApplyOptions(), Plan);
 	TestTrue(TEXT("Numeric boundary values are accepted: ") + DescribeMessages(ValidValues), ValidValues.bSucceeded);
@@ -704,13 +740,13 @@ bool FJointTextApplyLinkIntegrityTest::RunTest(const FString& Parameters)
 	};
 
 	FString Plan;
-	const FJointScriptResult FanOut = UJointScriptingLibrary::ApplyTextToJointManager(Manager,
+	const FJointScriptResult FanOut = ApplyText(Manager,
 		MakeDocument(TEXT(R"({ "from": "manager", "fromPin": "Start", "to": "a|start", "toPin": "In" },
 			{ "from": "manager", "fromPin": "Start", "to": "b", "toPin": "In" })")), FJointTextApplyOptions(), Plan);
 	TestFalse(TEXT("Schema-rejected fan-out cannot partially apply"), FanOut.bSucceeded);
 	TestEqual(TEXT("A failed link transaction restores the graph"), Export(Manager), InitialText);
 
-	const FJointScriptResult SingleLink = UJointScriptingLibrary::ApplyTextToJointManager(Manager,
+	const FJointScriptResult SingleLink = ApplyText(Manager,
 		MakeDocument(TEXT(R"({ "from": "manager", "fromPin": "Start", "to": "a|start", "toPin": "In" })")),
 		FJointTextApplyOptions(), Plan);
 	TestTrue(TEXT("A link whose node id contains a pipe applies: ") + DescribeMessages(SingleLink), SingleLink.bSucceeded);
@@ -747,7 +783,7 @@ bool FJointTextApplyReferenceReplacementTest::RunTest(const FString& Parameters)
 	FString Plan;
 	FJointTextApplyOptions Options;
 	Options.bCompile = false;
-	const FJointScriptResult Initial = UJointScriptingLibrary::ApplyTextToJointManager(Manager,
+	const FJointScriptResult Initial = ApplyText(Manager,
 		MakeDocument(UJointScriptingTestFragment::StaticClass()), Options, Plan);
 	TestTrue(TEXT("Initial node reference applies: ") + DescribeMessages(Initial), Initial.bSucceeded);
 
@@ -763,7 +799,7 @@ bool FJointTextApplyReferenceReplacementTest::RunTest(const FString& Parameters)
 	const UJointNodeBase* InitialTarget = Holder ? Holder->Pointer.Node.Get() : nullptr;
 	TestNotNull(TEXT("Initial node target is resolved"), InitialTarget);
 
-	const FJointScriptResult Replacement = UJointScriptingLibrary::ApplyTextToJointManager(Manager,
+	const FJointScriptResult Replacement = ApplyText(Manager,
 		MakeDocument(UJointScriptingTestFragment_DedicatedEd::StaticClass()), Options, Plan);
 	TestTrue(TEXT("Class replacement applies: ") + DescribeMessages(Replacement), Replacement.bSucceeded);
 	const UJointNodeBase* NewTarget = Holder ? Holder->Pointer.Node.Get() : nullptr;

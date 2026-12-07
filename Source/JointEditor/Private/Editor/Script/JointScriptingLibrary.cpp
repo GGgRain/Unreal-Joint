@@ -2,6 +2,7 @@
 
 #include "Editor/Script/JointScriptingLibrary.h"
 
+#include "Editor.h"
 #include "FileHelpers.h"
 #include "JointEdGraph.h"
 #include "JointEdGraphNode.h"
@@ -9,39 +10,25 @@
 #include "JointManager.h"
 #include "JointManagerFactory.h"
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "Dom/JsonObject.h"
 #include "Editor/Text/JointCatalogExporter.h"
+#include "Editor/Text/JointPropertyCodec.h"
 #include "Editor/Text/JointTextApplier.h"
+#include "Editor/Text/JointTextDocument.h"
 #include "Editor/Text/JointTextReader.h"
 #include "Editor/Text/JointTextSync.h"
 #include "Editor/Text/JointTextSyncSubsystem.h"
-#include "Editor.h"
-#include "Serialization/JsonReader.h"
-#include "Serialization/JsonSerializer.h"
-#include "Editor/Text/JointPropertyCodec.h"
-#include "Editor/Text/JointTextDocument.h"
 #include "Editor/Text/JointTextWriter.h"
 #include "HAL/FileManager.h"
 #include "Logging/TokenizedMessage.h"
 #include "Misc/FileHelper.h"
+#include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "Node/JointNodeBase.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 #include "UObject/Package.h"
-
-namespace JointScriptErrorCodes
-{
-	const FName InvalidArgument(TEXT("InvalidArgument"));
-	const FName MissingGraph(TEXT("MissingGraph"));
-	const FName CompileFailed(TEXT("CompileFailed"));
-	const FName TransientPackage(TEXT("TransientPackage"));
-	const FName SaveFailed(TEXT("SaveFailed"));
-	const FName FileWriteFailed(TEXT("FileWriteFailed"));
-	const FName FileReadFailed(TEXT("FileReadFailed"));
-	const FName InvalidText(TEXT("InvalidText"));
-	const FName AssetMismatch(TEXT("AssetMismatch"));
-	const FName Unsupported(TEXT("Unsupported"));
-	const FName ApplyFailed(TEXT("ApplyFailed"));
-	const FName AssetExists(TEXT("AssetExists"));
-}
+#include "UObject/UObjectIterator.h"
 
 FJointScriptResult FJointScriptResult::Success(const FString& InMessage)
 {
@@ -51,7 +38,7 @@ FJointScriptResult FJointScriptResult::Success(const FString& InMessage)
 	return Result;
 }
 
-FJointScriptResult FJointScriptResult::Failure(const FName& InErrorCode, const FString& InMessage)
+FJointScriptResult FJointScriptResult::Failure(const EJointScriptErrorCode InErrorCode, const FString& InMessage)
 {
 	FJointScriptResult Result;
 	Result.bSucceeded = false;
@@ -63,6 +50,17 @@ FJointScriptResult FJointScriptResult::Failure(const FName& InErrorCode, const F
 int32 FJointScriptResult::CountMessages(const EJointScriptMessageSeverity Severity) const
 {
 	return Messages.FilterByPredicate([Severity](const FJointScriptMessage& Msg) { return Msg.Severity == Severity; }).Num();
+}
+
+int32 FJointScriptResult::CountOperations() const
+{
+	if (Plan.IsEmpty()) return 0;
+
+	TSharedPtr<FJsonObject> PlanObject;
+	if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Plan), PlanObject) || !PlanObject.IsValid()) return 0;
+
+	const TArray<TSharedPtr<FJsonValue>>* Operations;
+	return PlanObject->TryGetArrayField(TEXT("operations"), Operations) ? Operations->Num() : 0;
 }
 
 namespace JointScriptingLibraryHelpers
@@ -91,14 +89,14 @@ namespace JointScriptingLibraryHelpers
 
 		if (!FFileHelper::SaveStringToFile(Text, *FilePath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
 		{
-			return FJointScriptResult::Failure(JointScriptErrorCodes::FileWriteFailed, FString::Printf(TEXT("Failed to write [%s]."), *FilePath));
+			return FJointScriptResult::Failure(EJointScriptErrorCode::Environment, FString::Printf(TEXT("Failed to write [%s]."), *FilePath));
 		}
 
 		return FJointScriptResult::Success(FString::Printf(TEXT("Wrote [%s]."), *FilePath));
 	}
 
 	/**
-	 * Let the editor's text sync follow a link change before the manager is saved.
+	 * Let the editor's sync follow a link change before the manager is saved.
 	 */
 	void NotifyLinkChanged(UJointManager* Manager)
 	{
@@ -106,11 +104,6 @@ namespace JointScriptingLibraryHelpers
 		{
 			SyncSubsystem->UpdateLink(Manager);
 		}
-	}
-
-	FString GetJointScriptsDirectory()
-	{
-		return FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / TEXT("JointScripts"));
 	}
 
 	void CollectCompileMessages(UJointEdGraphNode* Node, TArray<FJointScriptMessage>& OutMessages)
@@ -125,24 +118,280 @@ namespace JointScriptingLibraryHelpers
 			OutMessages.Emplace(ToScriptSeverity(CompileMessage->GetSeverity()), CompileMessage->ToText().ToString(), NodeGuid);
 		}
 	}
-}
 
-FJointScriptResult UJointScriptingLibrary::CompileJointManager(UJointManager* TargetJointManager)
-{
-	if (!TargetJointManager)
+	FJointScriptResult NullManager()
 	{
-		return FJointScriptResult::Failure(JointScriptErrorCodes::InvalidArgument, TEXT("Target Joint manager is null."));
+		return FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, TEXT("The Joint manager is null."));
 	}
 
-	UJointEdGraph* RootGraph = TargetJointManager->GetJointGraphAs<UJointEdGraph>();
+	UJointManager* LoadManager(const FString& PackageName)
+	{
+		if (PackageName.IsEmpty()) return nullptr;
+		if (!FindPackage(nullptr, *PackageName) && !FPackageName::DoesPackageExist(PackageName)) return nullptr;
+
+		const FString ObjectPath = PackageName + TEXT(".") + FPackageName::GetShortName(PackageName);
+		return LoadObject<UJointManager>(nullptr, *ObjectPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
+	}
+
+	/**
+	 * A Joint manager with an empty root graph in the transient package: never saved, not in the content browser. Dry runs of documents whose asset doesn't exist use it.
+	 */
+	UJointManager* CreateTransientManager()
+	{
+		UJointManager* Manager = NewObject<UJointManager>(GetTransientPackage(), MakeUniqueObjectName(GetTransientPackage(), UJointManager::StaticClass(), TEXT("JointManager_Transient")), RF_Transactional);
+		UJointManagerFactory::CreateDefaultRootGraphForJointManager(Manager);
+		return Manager;
+	}
+
+	/**
+	 * Remove a Joint manager the operation created, when the operation failed after creating it.
+	 */
+	void DeleteCreatedManager(UJointManager* Manager)
+	{
+		if (!Manager) return;
+
+		UPackage* Package = Manager->GetPackage();
+		FAssetRegistryModule::AssetDeleted(Manager);
+		Manager->ClearFlags(RF_Public | RF_Standalone);
+		Manager->MarkAsGarbage();
+		Package->SetDirtyFlag(false);
+		Package->MarkAsGarbage();
+	}
+
+	/**
+	 * The file of an operation: the given one, else the linked file of the manager, else its default document.
+	 */
+	FString ResolveFile(const UJointManager* Manager, const FString& File)
+	{
+		if (!File.IsEmpty()) return FJointTextSync::NormalizePath(File);
+		if (!Manager) return FString();
+
+		const FString LinkedFile = FJointTextSync::GetLinkedFile(Manager);
+		return LinkedFile.IsEmpty() ? FJointTextSync::GetDefaultFile(Manager->GetPackage()->GetName()) : LinkedFile;
+	}
+
+	/**
+	 * The Joint manager linked to the file: a loaded one by its live link first, else a saved one from the asset registry.
+	 */
+	UJointManager* FindManagerLinkedTo(const FString& File)
+	{
+		TSet<FString> LoadedPackages;
+		for (TObjectIterator<UJointManager> It; It; ++It)
+		{
+			//Joint actors play a duplicate of their manager, which carries the link of its source. Only assets own a file.
+			if (!It->IsAsset()) continue;
+
+			LoadedPackages.Add(It->GetPackage()->GetName());
+			if (FJointTextSync::IsLinkedFile(*It, File)) return *It;
+		}
+
+		for (const FJointLinkedManager& Linked : UJointScriptingLibrary::FindLinkedManagers(File))
+		{
+			if (!LoadedPackages.Contains(Linked.Asset)) return LoadManager(Linked.Asset);
+		}
+
+		return nullptr;
+	}
+
+	/**
+	 * The package the joint-text document names in its "asset", or empty.
+	 */
+	FString GetDocumentPackage(const FString& Text)
+	{
+		TSharedPtr<FJsonObject> Root;
+		FString Asset;
+		if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Root) || !Root.IsValid() || !Root->TryGetStringField(TEXT("asset"), Asset)) return FString();
+		return FPackageName::ObjectPathToPackageName(Asset);
+	}
+
+	/**
+	 * Apply a joint-text document. The core of Apply, ApplyText and Validate.
+	 * @param File The file the document was read from, or empty.
+	 * @param Read How the file was read (its text on disk, its format and source map), or null for a document in memory.
+	 */
+	FJointScriptResult ApplyDocument(UJointManager* Manager, const FString& Text, const FJointApplyOptions& Options, const FString& File, const FJointFileRead* Read)
+	{
+		const FString FileText = Read ? Read->FileText : FString();
+
+		FJointTextDocument Document;
+		TArray<FJointScriptMessage> ReadMessages;
+
+		if (!FJointTextReader::Read(Text, Document, ReadMessages))
+		{
+			FJointScriptResult Result = FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, TEXT("The text is not a valid Joint text document. Nothing was changed."));
+			Result.Messages = MoveTemp(ReadMessages);
+			Result.File = File;
+			return Result;
+		}
+
+		FJointTextApplyOptions TextOptions;
+		TextOptions.bAllowAssetMismatch = Options.bAllowAssetMismatch;
+		TextOptions.bCompile = true;
+
+		bool bCreated = false;
+		bool bTransient = false;
+		const FString DocumentPackage = FPackageName::ObjectPathToPackageName(Document.Asset);
+
+		if (!Manager)
+		{
+			if (DocumentPackage.IsEmpty())
+			{
+				FJointScriptResult Result = FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, TEXT("The document has no \"asset\". Give the Joint manager to apply it to."));
+				Result.File = File;
+				return Result;
+			}
+
+			Manager = LoadManager(DocumentPackage);
+
+			if (!Manager)
+			{
+				if (!Options.bCreateMissing)
+				{
+					FJointScriptResult Result = FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput,
+						FString::Printf(TEXT("[%s] doesn't exist. Set bCreateMissing (-create) to create it."), *DocumentPackage));
+					Result.File = File;
+					return Result;
+				}
+
+				if (Options.bDryRun)
+				{
+					//No unsaved asset may appear at the real path for a dry run.
+					Manager = CreateTransientManager();
+					TextOptions.bAllowAssetMismatch = true;
+					bTransient = true;
+				}
+				else
+				{
+					FJointScriptResult CreateResult;
+					Manager = UJointScriptingLibrary::CreateManager(DocumentPackage, CreateResult);
+					if (!Manager)
+					{
+						CreateResult.File = File;
+						return CreateResult;
+					}
+					bCreated = true;
+				}
+			}
+		}
+
+		const FString Target = bTransient ? DocumentPackage : Manager->GetPathName();
+
+		//A dry run applies, compiles and restores in one transaction that leaves the undo history as it was.
+		FString Plan;
+		FJointScriptResult Result = FJointTextApplier::Apply(Manager, Document, TextOptions, Plan, Options.bDryRun);
+		Result.Messages.Insert(ReadMessages, 0);
+		Result.Plan = Plan;
+		Result.File = File;
+		Result.Manager = bTransient ? nullptr : Manager;
+
+		if (!Result.bSucceeded)
+		{
+			if (bCreated)
+			{
+				DeleteCreatedManager(Manager);
+				Result.Manager = nullptr;
+			}
+			return Result;
+		}
+
+		const int32 OperationCount = Result.CountOperations();
+
+		if (Options.bDryRun)
+		{
+			Result.Message = FString::Printf(TEXT("Dry run: %d operation(s) planned for [%s], and the result compiles. Nothing was changed."), OperationCount, *Target);
+			return Result;
+		}
+
+		if (!File.IsEmpty() && FJointTextSync::IsLinkedFile(Manager, File)) FJointTextSync::RecordFormatVersion(Manager);
+
+		//Where the created and changed nodes came from.
+		if (Read && !File.IsEmpty()) FJointTextSync::RecordNodeSources(Manager, File, Read->Format, Result.Plan, Read->SourceMap);
+
+		if (Options.bSave && (OperationCount > 0 || bCreated || Manager->GetPackage()->IsDirty()))
+		{
+			FJointScriptResult SaveResult = UJointScriptingLibrary::Save(Manager);
+			if (!SaveResult.bSucceeded)
+			{
+				SaveResult.Messages.Insert(Result.Messages, 0);
+				SaveResult.Plan = Result.Plan;
+				SaveResult.File = File;
+				SaveResult.Manager = Manager;
+				return SaveResult;
+			}
+		}
+
+		//The manager now holds what the file holds, so the editor won't apply it again or refuse to export over it.
+		if (!File.IsEmpty()) FJointTextSync::RecordSyncedIfLinked(Manager, File, FileText, Read ? &Read->Dependencies : nullptr);
+
+		//Write the canonical document back with the guids and text keys the apply decided. An unsaved apply leaves it to the save of the asset.
+		//The file is written over only when it is still what was applied.
+		if (Options.bSave && Options.bWriteBack && Read && !FJointTextSync::IsReadOnlyDocument(Manager, File))
+		{
+			FString CurrentText;
+			const bool bUnchanged = FFileHelper::LoadFileToString(CurrentText, *File) && CurrentText.Equals(FileText, ESearchCase::CaseSensitive);
+
+			FJointExportOptions WriteOptions;
+			WriteOptions.bOverwrite = bUnchanged;
+
+			const FJointScriptResult WriteResult = bUnchanged ? UJointScriptingLibrary::Export(Manager, File, WriteOptions)
+				: FJointScriptResult::Failure(EJointScriptErrorCode::Conflict, FString::Printf(TEXT("[%s] changed during the apply."), *File));
+
+			if (!WriteResult.bSucceeded)
+			{
+				Result.bSucceeded = false;
+				Result.ErrorCode = WriteResult.ErrorCode;
+				Result.Message += TEXT(" The canonical document could not be written back: ") + WriteResult.Message;
+				Result.Messages.Append(WriteResult.Messages);
+			}
+		}
+
+		Result.bCreated = bCreated;
+		if (bCreated && Result.bSucceeded) Result.Message = FString::Printf(TEXT("Created [%s]. %s"), *Manager->GetPathName(), *Result.Message);
+		return Result;
+	}
+}
+
+UJointManager* UJointScriptingLibrary::CreateManager(const FString& PackagePath, FJointScriptResult& OutResult)
+{
+	FText Reason;
+
+	if (!FPackageName::IsValidLongPackageName(PackagePath, false, &Reason))
+	{
+		OutResult = FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, FString::Printf(TEXT("[%s] is not a valid package path: %s"), *PackagePath, *Reason.ToString()));
+		return nullptr;
+	}
+
+	if (FindPackage(nullptr, *PackagePath) || FPackageName::DoesPackageExist(PackagePath))
+	{
+		OutResult = FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, FString::Printf(TEXT("An asset already exists at [%s]."), *PackagePath));
+		return nullptr;
+	}
+
+	UPackage* Package = CreatePackage(*PackagePath);
+	UJointManager* Manager = NewObject<UJointManager>(Package, *FPackageName::GetShortName(PackagePath), RF_Public | RF_Standalone | RF_Transactional);
+	UJointManagerFactory::CreateDefaultRootGraphForJointManager(Manager);
+
+	FAssetRegistryModule::AssetCreated(Manager);
+	Package->MarkPackageDirty();
+
+	OutResult = FJointScriptResult::Success(FString::Printf(TEXT("Created [%s]."), *Manager->GetPathName()));
+	OutResult.Manager = Manager;
+	return Manager;
+}
+
+FJointScriptResult UJointScriptingLibrary::Compile(UJointManager* Manager)
+{
+	if (!Manager) return JointScriptingLibraryHelpers::NullManager();
+
+	UJointEdGraph* RootGraph = Manager->GetJointGraphAs<UJointEdGraph>();
 
 	if (!RootGraph)
 	{
-		return FJointScriptResult::Failure(JointScriptErrorCodes::MissingGraph,
-			FString::Printf(TEXT("Joint manager [%s] has no Joint graph."), *TargetJointManager->GetPathName()));
+		return FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput,
+			FString::Printf(TEXT("Joint manager [%s] has no Joint graph."), *Manager->GetPathName()));
 	}
 
-	const TArray<UJointEdGraph*> Graphs = UJointEdGraph::GetAllGraphsFrom(TargetJointManager);
+	const TArray<UJointEdGraph*> Graphs = UJointEdGraph::GetAllGraphsFrom(Manager);
 
 	//The editor compile only runs when the root graph has its message log (created by an opened Joint editor).
 	//Use it when available so the opened editor shows the same result, and compile the nodes directly otherwise.
@@ -154,6 +403,7 @@ FJointScriptResult UJointScriptingLibrary::CompileJointManager(UJointManager* Ta
 	}
 
 	FJointScriptResult Result = FJointScriptResult::Success();
+	Result.Manager = Manager;
 
 	for (UJointEdGraph* Graph : Graphs)
 	{
@@ -182,155 +432,462 @@ FJointScriptResult UJointScriptingLibrary::CompileJointManager(UJointManager* Ta
 	const int32 ErrorCount = Result.CountMessages(EJointScriptMessageSeverity::Error);
 	const int32 WarningCount = Result.CountMessages(EJointScriptMessageSeverity::Warning);
 
-	Result.Message = FString::Printf(TEXT("Compiled [%s]: %d error(s), %d warning(s)."), *TargetJointManager->GetPathName(), ErrorCount, WarningCount);
+	Result.Message = FString::Printf(TEXT("Compiled [%s]: %d error(s), %d warning(s)."), *Manager->GetPathName(), ErrorCount, WarningCount);
 
 	if (ErrorCount > 0)
 	{
 		Result.bSucceeded = false;
-		Result.ErrorCode = JointScriptErrorCodes::CompileFailed;
+		Result.ErrorCode = EJointScriptErrorCode::CompileFailed;
 	}
 
 	return Result;
 }
 
-FJointScriptResult UJointScriptingLibrary::SaveJointManager(UJointManager* TargetJointManager, const bool bRequireCompileSuccess)
+FJointScriptResult UJointScriptingLibrary::Save(UJointManager* Manager)
 {
-	if (!TargetJointManager)
-	{
-		return FJointScriptResult::Failure(JointScriptErrorCodes::InvalidArgument, TEXT("Target Joint manager is null."));
-	}
+	if (!Manager) return JointScriptingLibraryHelpers::NullManager();
 
-	UPackage* Package = TargetJointManager->GetPackage();
+	UPackage* Package = Manager->GetPackage();
 
 	if (!Package || Package == GetTransientPackage() || Package->HasAnyFlags(RF_Transient))
 	{
-		return FJointScriptResult::Failure(JointScriptErrorCodes::TransientPackage,
-			FString::Printf(TEXT("Joint manager [%s] is not in a savable package."), *TargetJointManager->GetPathName()));
+		return FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput,
+			FString::Printf(TEXT("Joint manager [%s] is not in a savable package."), *Manager->GetPathName()));
 	}
 
-	FJointScriptResult Result = FJointScriptResult::Success();
+	FJointScriptResult Result = Compile(Manager);
 
-	if (bRequireCompileSuccess)
+	if (!Result.bSucceeded)
 	{
-		Result = CompileJointManager(TargetJointManager);
-
-		if (!Result.bSucceeded)
-		{
-			Result.Message = FString::Printf(TEXT("Save skipped. %s"), *Result.Message);
-			return Result;
-		}
+		Result.Message = FString::Printf(TEXT("Not saved. %s"), *Result.Message);
+		return Result;
 	}
 
 	if (!UEditorLoadingAndSavingUtils::SavePackages({Package}, false))
 	{
 		Result.bSucceeded = false;
-		Result.ErrorCode = JointScriptErrorCodes::SaveFailed;
+		Result.ErrorCode = EJointScriptErrorCode::SaveFailed;
 		Result.Message = FString::Printf(TEXT("Failed to save package [%s]."), *Package->GetName());
 		return Result;
 	}
 
 	Result.Message = FString::Printf(TEXT("Saved [%s]."), *Package->GetName());
-
 	return Result;
 }
 
-FJointScriptResult UJointScriptingLibrary::ExportJointManagerToText(UJointManager* TargetJointManager, const FJointTextExportOptions& Options, FString& OutText)
+FJointScriptResult UJointScriptingLibrary::ExportText(UJointManager* Manager, const FJointExportOptions& Options, FString& OutText)
 {
 	OutText.Reset();
 
-	if (!TargetJointManager)
-	{
-		return FJointScriptResult::Failure(JointScriptErrorCodes::InvalidArgument, TEXT("Target Joint manager is null."));
-	}
+	if (!Manager) return JointScriptingLibraryHelpers::NullManager();
+
+	FJointTextExportOptions TextOptions;
+	TextOptions.bIncludeLayout = Options.bIncludeLayout;
 
 	FJointTextExportContext Context;
 	FJointTextDocument Document;
 
-	if (!FJointTextWriter::BuildDocument(TargetJointManager, Options, Context, Document))
+	if (!FJointTextWriter::BuildDocument(Manager, TextOptions, Context, Document))
 	{
-		return FJointScriptResult::Failure(JointScriptErrorCodes::MissingGraph,
-			FString::Printf(TEXT("Joint manager [%s] has no Joint graph."), *TargetJointManager->GetPathName()));
+		return FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput,
+			FString::Printf(TEXT("Joint manager [%s] has no Joint graph."), *Manager->GetPathName()));
 	}
 
 	OutText = Document.ToJsonString();
 
 	FJointScriptResult Result = FJointScriptResult::Success();
+	Result.Manager = Manager;
 	Result.Messages = MoveTemp(Context.Messages);
 	Result.Message = FString::Printf(TEXT("Exported [%s]: %d warning(s), %d error(s)."),
-		*TargetJointManager->GetPathName(),
+		*Manager->GetPathName(),
 		Result.CountMessages(EJointScriptMessageSeverity::Warning),
 		Result.CountMessages(EJointScriptMessageSeverity::Error));
 
 	return Result;
 }
 
-FJointScriptResult UJointScriptingLibrary::ExportJointManagerToFile(UJointManager* TargetJointManager, const FString& FilePath, const FJointTextExportOptions& Options)
+FJointScriptResult UJointScriptingLibrary::ApplyText(UJointManager* Manager, const FString& Text, const FJointApplyOptions& Options)
 {
-	const FString FinalPath = FilePath.IsEmpty() ? GetTextFilePath(TargetJointManager) : FPaths::ConvertRelativePathToFull(FilePath);
+	return JointScriptingLibraryHelpers::ApplyDocument(Manager, Text, Options, FString(), nullptr);
+}
 
-	//Never write JSON over a file of another format. (ex, the source that a document is generated from)
-	if (!FinalPath.EndsWith(TEXT(".json")))
+FJointScriptResult UJointScriptingLibrary::Export(UJointManager* Manager, const FString& File, const FJointExportOptions& Options)
+{
+	using namespace JointScriptingLibraryHelpers;
+
+	if (!Manager) return NullManager();
+
+	const FString FinalPath = ResolveFile(Manager, File);
+
+	auto Fail = [&FinalPath, Manager](const EJointScriptErrorCode Code, const FString& Message)
 	{
-		return FJointScriptResult::Failure(JointScriptErrorCodes::InvalidArgument,
-			FString::Printf(TEXT("[%s] can't be written: Joint text documents must have the .json extension."), *FinalPath));
+		FJointScriptResult Result = FJointScriptResult::Failure(Code, Message);
+		Result.File = FinalPath;
+		Result.Manager = Manager;
+		return Result;
+	};
+
+	const bool bLinkedFile = FJointTextSync::IsLinkedFile(Manager, FinalPath);
+
+	UClass* RequestedFormat = nullptr;
+	if (!Options.Format.IsNull())
+	{
+		RequestedFormat = Options.Format.LoadSynchronous();
+		if (!RequestedFormat || !RequestedFormat->IsChildOf(UJointFileFormat::StaticClass()) || RequestedFormat->HasAnyClassFlags(CLASS_Abstract))
+		{
+			return Fail(EJointScriptErrorCode::InvalidInput, FString::Printf(TEXT("[%s] is not a Joint file format that can be used."), *Options.Format.ToString()));
+		}
 	}
 
-	if (FJointTextSync::IsReadOnlyDocument(TargetJointManager, FinalPath))
+	//The format that writes a file that is not linked: the given one, joint-text for .json, else the only one that matches the file.
+	UClass* UnlinkedFormat = nullptr;
+
+	if (bLinkedFile)
 	{
-		return FJointScriptResult::Failure(JointScriptErrorCodes::Unsupported,
-			FString::Printf(TEXT("[%s] is linked read only, so it is never written from its asset."), *FinalPath));
+		if (RequestedFormat && FJointTextSync::GetLink(Manager).Format != TSoftClassPtr<UJointFileFormat>(RequestedFormat))
+		{
+			return Fail(EJointScriptErrorCode::InvalidInput, FString::Printf(TEXT("[%s] is linked with [%s]. Link it again to change its format."),
+				*FinalPath, *FJointTextSync::GetLink(Manager).Format.ToString()));
+		}
+
+		FString Reason;
+		if (!FJointTextSync::CanWriteFile(Manager, FinalPath, Reason)) return Fail(EJointScriptErrorCode::InvalidInput, Reason);
+	}
+	else
+	{
+		const FString OtherManager = FJointTextSync::FindOtherLinkedManager(Manager, FinalPath);
+		if (!OtherManager.IsEmpty())
+		{
+			return Fail(EJointScriptErrorCode::Conflict, FString::Printf(TEXT("[%s] is linked to [%s], so it is not written from [%s]."), *FinalPath, *OtherManager, *Manager->GetName()));
+		}
+
+		FString FormatError;
+		UnlinkedFormat = RequestedFormat ? RequestedFormat : FJointTextSync::FindUnlinkedFormat(FinalPath, FormatError);
+		if (!UnlinkedFormat) return Fail(EJointScriptErrorCode::InvalidInput, FormatError);
+
+		const EJointFormatWrite WriteSupport = UnlinkedFormat->GetDefaultObject<UJointFileFormat>()->WriteSupport;
+		if (WriteSupport == EJointFormatWrite::None || (WriteSupport == EJointFormatWrite::CreateOnly && IFileManager::Get().FileExists(*FinalPath)))
+		{
+			return Fail(EJointScriptErrorCode::InvalidInput, WriteSupport == EJointFormatWrite::None
+				? FString::Printf(TEXT("[%s] can't write files."), *UnlinkedFormat->GetName())
+				: FString::Printf(TEXT("[%s] can only create [%s], not update it."), *UnlinkedFormat->GetName(), *FinalPath));
+		}
 	}
 
 	FString Text;
-	FJointScriptResult Result = ExportJointManagerToText(TargetJointManager, Options, Text);
+	FJointScriptResult Result = ExportText(Manager, Options, Text);
+	Result.File = FinalPath;
 
 	if (!Result.bSucceeded) return Result;
 
-	const FJointScriptResult WriteResult = JointScriptingLibraryHelpers::WriteTextFile(FinalPath, Text);
+	//Never overwrite silently.
+	FString ExistingText;
+	if (!Options.bOverwrite && FFileHelper::LoadFileToString(ExistingText, *FinalPath) && !ExistingText.TrimStartAndEnd().IsEmpty())
+	{
+		if (bLinkedFile)
+		{
+			//The file changed since the last sync: it may have changes the manager doesn't have.
+			if (FJointTextSync::HashText(ExistingText) != FJointTextSync::GetRecordedHash(FSoftObjectPath(Manager), FinalPath)
+				&& !FJointTextSync::MatchesPendingSync(Manager, FinalPath, ExistingText)
+				&& Status(Manager, FinalPath).State != EJointLinkState::InSync)
+			{
+				return Fail(EJointScriptErrorCode::Conflict, FString::Printf(
+					TEXT("[%s] has changes that are not in [%s], so it was not overwritten. Apply it to the asset, or export with bOverwrite (-force)."),
+					*FinalPath, *Manager->GetName()));
+			}
+		}
+		else if (UnlinkedFormat == UJointFileFormat_JointText::StaticClass()
+			? GetDocumentPackage(ExistingText) != Manager->GetPackage()->GetName()
+			: true)
+		{
+			//A file that is not linked is written over only when it is a joint-text document of this manager.
+			return Fail(EJointScriptErrorCode::Conflict, FString::Printf(
+				TEXT("[%s] exists and is not a document of [%s], so it was not overwritten. Export with bOverwrite (-force) to replace it."),
+				*FinalPath, *Manager->GetName()));
+		}
+	}
 
-	if (WriteResult.bSucceeded) FJointTextSync::RecordSyncedIfLinked(TargetJointManager, FinalPath, Text);
+	if (Options.bDryRun)
+	{
+		Result.Message = FString::Printf(TEXT("Dry run: [%s] can be written. Nothing was written."), *FinalPath);
+		return Result;
+	}
+
+	FString FileText;
+	const FJointScriptResult WriteResult = FJointTextSync::WriteFile(Manager, FinalPath, Text, FileText, UnlinkedFormat);
+
+	if (WriteResult.bSucceeded) FJointTextSync::RecordSyncedIfLinked(Manager, FinalPath, FileText);
 
 	Result.bSucceeded = WriteResult.bSucceeded;
 	Result.ErrorCode = WriteResult.ErrorCode;
 	Result.Message = WriteResult.Message;
+	Result.Messages.Append(WriteResult.Messages);
 
 	return Result;
 }
 
-FString UJointScriptingLibrary::GetTextFilePath(const UJointManager* TargetJointManager)
+FJointScriptResult UJointScriptingLibrary::Apply(UJointManager* Manager, const FString& File, const FJointApplyOptions& Options)
 {
-	const FString LinkedFile = FJointTextSync::GetLinkedFile(TargetJointManager);
-	return LinkedFile.IsEmpty() ? GetDefaultTextFilePath(TargetJointManager) : LinkedFile;
+	using namespace JointScriptingLibraryHelpers;
+
+	if (!Manager && File.IsEmpty())
+	{
+		return FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, TEXT("Give a Joint manager, a file, or both."));
+	}
+
+	const FString FinalPath = ResolveFile(Manager, File);
+	if (!Manager) Manager = FindManagerLinkedTo(FinalPath);
+
+	UClass* UnlinkedFormat = nullptr;
+	if (!Options.Format.IsNull())
+	{
+		UnlinkedFormat = Options.Format.LoadSynchronous();
+		if (!UnlinkedFormat) return FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, FString::Printf(TEXT("The format [%s] doesn't exist."), *Options.Format.ToString()));
+	}
+
+	FJointFileRead Read;
+	FJointScriptResult ReadResult = FJointTextSync::ReadFile(Manager, FinalPath, Read, Options.bAcceptFormatChange, UnlinkedFormat);
+
+	if (!ReadResult.bSucceeded)
+	{
+		ReadResult.File = FinalPath;
+		ReadResult.Manager = Manager;
+		return ReadResult;
+	}
+
+	FJointScriptResult Result = ApplyDocument(Manager, Read.Document, Options, FinalPath, &Read);
+	Result.Messages.Insert(ReadResult.Messages, 0);
+	Result.Dependencies = Read.Dependencies;
+	return Result;
 }
 
-FString UJointScriptingLibrary::GetDefaultTextFilePath(const UJointManager* TargetJointManager)
+FJointScriptResult UJointScriptingLibrary::Validate(UJointManager* Manager, const FString& File)
 {
-	if (!TargetJointManager) return FString();
+	FJointApplyOptions Options;
+	Options.bDryRun = true;
+	Options.bCreateMissing = true;
 
-	return GetDefaultTextFilePathForPackage(TargetJointManager->GetPackage()->GetName());
+	FJointScriptResult Result = Apply(Manager, File, Options);
+	if (Result.bSucceeded) Result.Message.ReplaceInline(TEXT("Dry run: "), TEXT("Valid: "), ESearchCase::CaseSensitive);
+	return Result;
 }
 
-FString UJointScriptingLibrary::GetDefaultTextFilePathForPackage(const FString& PackagePath)
+FJointScriptResult UJointScriptingLibrary::Status(UJointManager* Manager, const FString& File)
 {
-	if (PackagePath.IsEmpty()) return FString();
+	using namespace JointScriptingLibraryHelpers;
 
-	//Package names start with the mount point: /Game/..., /ShooterCore/...
-	FString RelativePath = PackagePath;
-	RelativePath.RemoveFromStart(TEXT("/"));
+	if (!Manager && File.IsEmpty())
+	{
+		return FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, TEXT("Give a Joint manager, a file, or both."));
+	}
 
-	return GetJointScriptsDirectory() / RelativePath + TEXT(".joint.json");
+	const FString FinalPath = ResolveFile(Manager, File);
+	if (!Manager) Manager = FindManagerLinkedTo(FinalPath);
+
+	FJointFileRead Read;
+
+	auto Finish = [&FinalPath, &Read](FJointScriptResult Result, const EJointLinkState State, UJointManager* InManager)
+	{
+		Result.State = State;
+		Result.File = FinalPath;
+		Result.Manager = InManager;
+		Result.Dependencies = Read.Dependencies;
+		return Result;
+	};
+
+	if (!IFileManager::Get().FileExists(*FinalPath))
+	{
+		return Finish(FJointScriptResult::Success(FString::Printf(TEXT("[%s] doesn't exist."), *FinalPath)), EJointLinkState::MissingFile, Manager);
+	}
+
+	const FJointScriptResult ReadResult = FJointTextSync::ReadFile(Manager, FinalPath, Read);
+	const FString& FileText = Read.FileText;
+	const FString& DocumentText = Read.Document;
+
+	if (!ReadResult.bSucceeded)
+	{
+		return Finish(ReadResult, ReadResult.ErrorCode == EJointScriptErrorCode::FormatChanged ? EJointLinkState::FormatChanged : EJointLinkState::Error, Manager);
+	}
+
+	FJointTextDocument Document;
+	TArray<FJointScriptMessage> DocumentMessages;
+
+	if (!FJointTextReader::Read(DocumentText, Document, DocumentMessages))
+	{
+		FJointScriptResult Result = FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, TEXT("The file is not a valid Joint text document."));
+		Result.Messages = MoveTemp(DocumentMessages);
+		return Finish(Result, EJointLinkState::Error, Manager);
+	}
+
+	if (!Manager)
+	{
+		const FString PackageName = FPackageName::ObjectPathToPackageName(Document.Asset);
+		Manager = LoadManager(PackageName);
+
+		if (!Manager)
+		{
+			return Finish(FJointScriptResult::Success(FString::Printf(TEXT("[%s] doesn't exist."), *PackageName)), EJointLinkState::MissingAsset, nullptr);
+		}
+	}
+
+	//Only plan: a status changes nothing.
+	FJointTextApplyOptions PlanOptions;
+	PlanOptions.bDryRun = true;
+	PlanOptions.bCompile = false;
+
+	FString Plan;
+	FJointScriptResult Result = FJointTextApplier::Apply(Manager, Document, PlanOptions, Plan);
+	Result.Messages.Insert(ReadResult.Messages, 0);
+	Result.Messages.Insert(DocumentMessages, 0);
+	Result.Plan = Plan;
+
+	if (!Result.bSucceeded) return Finish(Result, EJointLinkState::Error, Manager);
+
+	const int32 OperationCount = Result.CountOperations();
+
+	if (OperationCount == 0)
+	{
+		FJointTextSync::RecordSyncedIfLinked(Manager, FinalPath, FileText, &Read.Dependencies);
+		Result.Message = FString::Printf(TEXT("[%s] is in sync with [%s]."), *Manager->GetPathName(), *FinalPath);
+		return Finish(Result, EJointLinkState::InSync, Manager);
+	}
+
+	Result.Message = FString::Printf(TEXT("[%s] differs from [%s]: %d operation(s) would apply the file."), *Manager->GetPathName(), *FinalPath, OperationCount);
+	return Finish(Result, EJointLinkState::Drift, Manager);
 }
 
-FString UJointScriptingLibrary::GetJointScriptsDirectory()
+FJointScriptResult UJointScriptingLibrary::Link(UJointManager* Manager, const FString& File, const FJointLinkOptions& Options)
 {
-	return JointScriptingLibraryHelpers::GetJointScriptsDirectory();
+	if (!Manager) return JointScriptingLibraryHelpers::NullManager();
+
+	UClass* Format = nullptr;
+	if (!Options.Format.IsNull())
+	{
+		Format = Options.Format.LoadSynchronous();
+		if (!Format)
+		{
+			return FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, FString::Printf(TEXT("The format [%s] doesn't exist."), *Options.Format.ToString()));
+		}
+	}
+
+	const FString FinalPath = FJointTextSync::NormalizePath(File.IsEmpty() ? FJointTextSync::GetDefaultFile(Manager->GetPackage()->GetName()) : File);
+
+	FString Error;
+	if (!FJointTextSync::SetLink(Manager, FinalPath, Error, Format, &Options.FormatOptions))
+	{
+		FJointScriptResult Result = FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, Error);
+		Result.File = FinalPath;
+		return Result;
+	}
+
+	if (FJointTextSync::GetLink(Manager).bReadOnly != Options.bReadOnly) FJointTextSync::SetLinkReadOnly(Manager, Options.bReadOnly, Error);
+
+	JointScriptingLibraryHelpers::NotifyLinkChanged(Manager);
+
+	const FJointFileLink NewLink = GetLink(Manager);
+	FJointScriptResult Result = FJointScriptResult::Success(FString::Printf(TEXT("Linked [%s] to [%s] with [%s] version %d%s."),
+		*Manager->GetPathName(), *FinalPath, *NewLink.Format.GetAssetName(), NewLink.FormatVersion, NewLink.bReadOnly ? TEXT(", read only") : TEXT("")));
+	Result.File = FinalPath;
+	Result.Manager = Manager;
+
+	if (!IFileManager::Get().FileExists(*FinalPath))
+	{
+		FString Reason;
+		if (!FJointTextSync::CanWriteFile(Manager, FinalPath, Reason))
+		{
+			Result.Messages.Emplace(EJointScriptMessageSeverity::Warning, TEXT("The file doesn't exist and was not written: ") + Reason);
+			return Result;
+		}
+
+		const FJointScriptResult ExportResult = Export(Manager, FinalPath, FJointExportOptions());
+		Result.Messages = ExportResult.Messages;
+
+		if (!ExportResult.bSucceeded)
+		{
+			Result.bSucceeded = false;
+			Result.ErrorCode = ExportResult.ErrorCode;
+			Result.Message += TEXT(" ") + ExportResult.Message;
+		}
+
+		return Result;
+	}
+
+	//Linking never overwrites or applies an existing file. It is recorded as synced only when it matches the manager.
+	const FJointScriptResult StatusResult = Status(Manager, FinalPath);
+
+	if (StatusResult.State != EJointLinkState::InSync)
+	{
+		Result.Messages.Emplace(EJointScriptMessageSeverity::Warning,
+			FJointTextSync::IsReadOnlyDocument(Manager, FinalPath)
+				? TEXT("The read only file differs from the manager. Apply it to the manager.")
+				: TEXT("The file differs from the manager. Apply it to the manager, or export the manager over it."));
+		if (!StatusResult.bSucceeded) Result.Messages.Emplace(EJointScriptMessageSeverity::Warning, StatusResult.Message);
+		Result.Messages.Append(StatusResult.Messages);
+	}
+
+	return Result;
 }
 
-FJointScriptResult UJointScriptingLibrary::ExportCatalog(const FString& OutputDirectory)
+FJointScriptResult UJointScriptingLibrary::Unlink(UJointManager* Manager)
 {
-	const FString FinalDirectory = OutputDirectory.IsEmpty()
-		? JointScriptingLibraryHelpers::GetJointScriptsDirectory() / TEXT("_schema")
-		: FPaths::ConvertRelativePathToFull(OutputDirectory);
+	if (!Manager) return JointScriptingLibraryHelpers::NullManager();
+
+	FString Error;
+	if (!FJointTextSync::SetLink(Manager, FString(), Error))
+	{
+		return FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, Error);
+	}
+
+	JointScriptingLibraryHelpers::NotifyLinkChanged(Manager);
+
+	FJointScriptResult Result = FJointScriptResult::Success(FString::Printf(TEXT("Unlinked [%s]."), *Manager->GetPathName()));
+	Result.Manager = Manager;
+	return Result;
+}
+
+FJointFileLink UJointScriptingLibrary::GetLink(const UJointManager* Manager)
+{
+	return FJointTextSync::GetLink(Manager);
+}
+
+FJointNodeSource UJointScriptingLibrary::GetNodeSource(const UJointManager* Manager, const FGuid& NodeGuid)
+{
+	return FJointTextSync::GetNodeSource(Manager, NodeGuid);
+}
+
+TArray<FJointLinkedManager> UJointScriptingLibrary::FindLinkedManagers(const FString& File)
+{
+	//Commandlets (ex, a Python script run headless) don't scan the assets on startup.
+	IAssetRegistry& AssetRegistry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
+	if (IsRunningCommandlet()) AssetRegistry.SearchAllAssets(true);
+	AssetRegistry.WaitForCompletion();
+
+	TArray<FAssetData> AssetDatas;
+	FJointEdUtils::GetAssetOfType<UJointManager>(AssetDatas, true);
+
+	const FString FilePath = File.IsEmpty() ? FString() : FJointTextSync::NormalizePath(File);
+	TArray<FJointLinkedManager> Linked;
+
+	for (const FAssetData& AssetData : AssetDatas)
+	{
+		const FJointFileLink Link = FJointTextSync::GetLink(AssetData);
+		if (!Link.IsLinked()) continue;
+
+		FJointLinkedManager& Entry = Linked.AddDefaulted_GetRef();
+		Entry.Asset = AssetData.PackageName.ToString();
+		Entry.File = FJointTextSync::GetLinkedFile(AssetData);
+		Entry.Format = Link.Format;
+
+		if (!FilePath.IsEmpty() && !FPaths::IsSamePath(Entry.File, FilePath)) Linked.Pop();
+	}
+
+	Linked.Sort([](const FJointLinkedManager& A, const FJointLinkedManager& B) { return A.Asset < B.Asset; });
+	return Linked;
+}
+
+FJointScriptResult UJointScriptingLibrary::WriteCatalog(const FString& Directory)
+{
+	const FString FinalDirectory = Directory.IsEmpty() ? GetScriptsDirectory() / TEXT("_schema") : FPaths::ConvertRelativePathToFull(Directory);
 
 	const TSharedRef<FJsonObject> Catalog = FJointCatalogExporter::BuildCatalog();
 
@@ -344,233 +901,13 @@ FJointScriptResult UJointScriptingLibrary::ExportCatalog(const FString& OutputDi
 	Result = JointScriptingLibraryHelpers::WriteTextFile(FinalDirectory / TEXT("joint-text.schema.json"), Schema);
 	if (!Result.bSucceeded) return Result;
 
-	return FJointScriptResult::Success(FString::Printf(TEXT("Exported the catalog (%d node classes) to [%s]."),
+	Result = FJointScriptResult::Success(FString::Printf(TEXT("Wrote the catalog (%d node classes) to [%s]."),
 		Catalog->GetArrayField(TEXT("classes")).Num(), *FinalDirectory));
-}
-
-FJointScriptResult UJointScriptingLibrary::ApplyTextToJointManager(UJointManager* TargetJointManager, const FString& Text, const FJointTextApplyOptions& Options, FString& OutPlan)
-{
-	OutPlan.Reset();
-
-	if (!TargetJointManager)
-	{
-		return FJointScriptResult::Failure(JointScriptErrorCodes::InvalidArgument, TEXT("Target Joint manager is null."));
-	}
-
-	FJointTextDocument Document;
-	TArray<FJointScriptMessage> ReadMessages;
-
-	if (!FJointTextReader::Read(Text, Document, ReadMessages))
-	{
-		FJointScriptResult Result = FJointScriptResult::Failure(JointScriptErrorCodes::InvalidText, TEXT("The text is not a valid Joint text document. Nothing was changed."));
-		Result.Messages = MoveTemp(ReadMessages);
-		return Result;
-	}
-
-	return FJointTextApplier::Apply(TargetJointManager, Document, Options, OutPlan);
-}
-
-FJointScriptResult UJointScriptingLibrary::ApplyTextFileToJointManager(UJointManager* TargetJointManager, const FString& FilePath, const FJointTextApplyOptions& Options, FString& OutPlan)
-{
-	OutPlan.Reset();
-
-	if (!TargetJointManager)
-	{
-		return FJointScriptResult::Failure(JointScriptErrorCodes::InvalidArgument, TEXT("Target Joint manager is null."));
-	}
-
-	const FString FinalPath = FilePath.IsEmpty() ? GetTextFilePath(TargetJointManager) : FPaths::ConvertRelativePathToFull(FilePath);
-
-	FString Text;
-	const FJointScriptResult ReadResult = ReadDocumentFile(FinalPath, Text);
-	if (!ReadResult.bSucceeded) return ReadResult;
-
-	FJointScriptResult Result = ApplyTextToJointManager(TargetJointManager, Text, Options, OutPlan);
-	Result.Messages.Insert(ReadResult.Messages, 0);
-
-	//The manager now holds what the file holds.
-	if (Result.bSucceeded && !Options.bDryRun) FJointTextSync::RecordSyncedIfLinked(TargetJointManager, FinalPath, Text);
-
+	Result.File = FinalDirectory;
 	return Result;
 }
 
-UJointManager* UJointScriptingLibrary::CreateJointManager(const FString& PackagePath, FJointScriptResult& OutResult)
+FString UJointScriptingLibrary::GetScriptsDirectory()
 {
-	FText Reason;
-
-	if (!FPackageName::IsValidLongPackageName(PackagePath, false, &Reason))
-	{
-		OutResult = FJointScriptResult::Failure(JointScriptErrorCodes::InvalidArgument, FString::Printf(TEXT("[%s] is not a valid package path: %s"), *PackagePath, *Reason.ToString()));
-		return nullptr;
-	}
-
-	if (FindPackage(nullptr, *PackagePath) || FPackageName::DoesPackageExist(PackagePath))
-	{
-		OutResult = FJointScriptResult::Failure(JointScriptErrorCodes::AssetExists, FString::Printf(TEXT("An asset already exists at [%s]."), *PackagePath));
-		return nullptr;
-	}
-
-	UPackage* Package = CreatePackage(*PackagePath);
-	UJointManager* Manager = NewObject<UJointManager>(Package, *FPackageName::GetShortName(PackagePath), RF_Public | RF_Standalone | RF_Transactional);
-	UJointManagerFactory::CreateDefaultRootGraphForJointManager(Manager);
-
-	FAssetRegistryModule::AssetCreated(Manager);
-	Package->MarkPackageDirty();
-
-	OutResult = FJointScriptResult::Success(FString::Printf(TEXT("Created [%s]."), *Manager->GetPathName()));
-	return Manager;
-}
-
-UJointManager* UJointScriptingLibrary::CreateTransientJointManager()
-{
-	UJointManager* Manager = NewObject<UJointManager>(GetTransientPackage(), MakeUniqueObjectName(GetTransientPackage(), UJointManager::StaticClass(), TEXT("JointManager_Transient")), RF_Transactional);
-	UJointManagerFactory::CreateDefaultRootGraphForJointManager(Manager);
-	return Manager;
-}
-
-FJointScriptResult UJointScriptingLibrary::LinkJointManagerToTextFile(UJointManager* TargetJointManager, const FString& FilePath, const bool bExportIfMissing)
-{
-	if (!TargetJointManager)
-	{
-		return FJointScriptResult::Failure(JointScriptErrorCodes::InvalidArgument, TEXT("Target Joint manager is null."));
-	}
-
-	const FString FinalPath = FJointTextSync::NormalizePath(FilePath.IsEmpty() ? GetDefaultTextFilePath(TargetJointManager) : FilePath);
-
-	FString Error;
-	if (!FJointTextSync::SetLink(TargetJointManager, FinalPath, Error))
-	{
-		return FJointScriptResult::Failure(JointScriptErrorCodes::InvalidArgument, Error);
-	}
-
-	JointScriptingLibraryHelpers::NotifyLinkChanged(TargetJointManager);
-
-	FJointScriptResult Result = FJointScriptResult::Success(FString::Printf(TEXT("Linked [%s] to [%s]."), *TargetJointManager->GetPathName(), *FinalPath));
-
-	if (!IFileManager::Get().FileExists(*FinalPath))
-	{
-		if (!bExportIfMissing) return Result;
-
-		const FJointScriptResult ExportResult = ExportJointManagerToFile(TargetJointManager, FinalPath, FJointTextExportOptions());
-		Result.Messages = ExportResult.Messages;
-
-		if (!ExportResult.bSucceeded)
-		{
-			Result.bSucceeded = false;
-			Result.ErrorCode = ExportResult.ErrorCode;
-			Result.Message += TEXT(" ") + ExportResult.Message;
-		}
-
-		return Result;
-	}
-
-	//Linking never overwrites or applies an existing document. It is recorded as synced only when it matches the manager.
-	FString Text;
-	const FJointScriptResult ReadResult = ReadDocumentFile(FinalPath, Text);
-
-	if (!ReadResult.bSucceeded)
-	{
-		Result.Messages.Emplace(EJointScriptMessageSeverity::Warning, TEXT("The document could not be read for comparison with the manager: ") + ReadResult.Message);
-		Result.Messages.Append(ReadResult.Messages);
-		return Result;
-	}
-
-	FJointTextApplyOptions DryRun;
-	DryRun.bDryRun = true;
-
-	FString Plan;
-	const FJointScriptResult CheckResult = ApplyTextToJointManager(TargetJointManager, Text, DryRun, Plan);
-
-	TSharedPtr<FJsonObject> PlanObject;
-	const bool bInSync = CheckResult.bSucceeded
-		&& FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Plan), PlanObject) && PlanObject.IsValid()
-		&& PlanObject->GetArrayField(TEXT("operations")).Num() == 0;
-
-	if (bInSync)
-	{
-		FJointTextSync::RecordSyncedIfLinked(TargetJointManager, FinalPath, Text);
-	}
-	else
-	{
-		Result.Messages.Emplace(EJointScriptMessageSeverity::Warning,
-			IsLinkedTextFileReadOnly(TargetJointManager)
-				? TEXT("The read only document differs from the manager. Apply it to the manager.")
-				: TEXT("The document differs from the manager. Apply it to the manager, or export the manager over it."));
-		Result.Messages.Append(CheckResult.Messages);
-	}
-
-	return Result;
-}
-
-FJointScriptResult UJointScriptingLibrary::UnlinkJointManager(UJointManager* TargetJointManager)
-{
-	if (!TargetJointManager)
-	{
-		return FJointScriptResult::Failure(JointScriptErrorCodes::InvalidArgument, TEXT("Target Joint manager is null."));
-	}
-
-	FString Error;
-	if (!FJointTextSync::SetLink(TargetJointManager, FString(), Error))
-	{
-		return FJointScriptResult::Failure(JointScriptErrorCodes::InvalidArgument, Error);
-	}
-
-	JointScriptingLibraryHelpers::NotifyLinkChanged(TargetJointManager);
-
-	return FJointScriptResult::Success(FString::Printf(TEXT("Unlinked [%s]."), *TargetJointManager->GetPathName()));
-}
-
-FJointScriptResult UJointScriptingLibrary::SetLinkedTextFileReadOnly(UJointManager* TargetJointManager, const bool bReadOnly)
-{
-	if (!TargetJointManager)
-	{
-		return FJointScriptResult::Failure(JointScriptErrorCodes::InvalidArgument, TEXT("Target Joint manager is null."));
-	}
-
-	FString Error;
-	if (!FJointTextSync::SetLinkReadOnly(TargetJointManager, bReadOnly, Error))
-	{
-		return FJointScriptResult::Failure(JointScriptErrorCodes::InvalidArgument, Error);
-	}
-
-	return FJointScriptResult::Success(FString::Printf(TEXT("The document of [%s] is %s."), *TargetJointManager->GetPathName(), bReadOnly ? TEXT("read only") : TEXT("writable")));
-}
-
-bool UJointScriptingLibrary::IsLinkedTextFileReadOnly(const UJointManager* TargetJointManager)
-{
-	return FJointTextSync::IsReadOnlyDocument(TargetJointManager, FJointTextSync::GetLinkedFile(TargetJointManager));
-}
-
-FString UJointScriptingLibrary::GetLinkedTextFilePath(const UJointManager* TargetJointManager)
-{
-	return FJointTextSync::GetLinkedFile(TargetJointManager);
-}
-
-TMap<FString, FString> UJointScriptingLibrary::GetLinkedJointManagers()
-{
-	TArray<FAssetData> AssetDatas;
-	FJointEdUtils::GetAssetOfType<UJointManager>(AssetDatas, true);
-
-	TMap<FString, FString> Links;
-
-	for (const FAssetData& AssetData : AssetDatas)
-	{
-		const FString LinkedFile = FJointTextSync::GetLinkedFile(AssetData);
-		if (!LinkedFile.IsEmpty()) Links.Add(AssetData.PackageName.ToString(), LinkedFile);
-	}
-
-	Links.KeySort(TLess<FString>());
-	return Links;
-}
-
-FJointScriptResult UJointScriptingLibrary::ReadDocumentFile(const FString& FilePath, FString& OutText)
-{
-	OutText.Reset();
-
-	if (!FFileHelper::LoadFileToString(OutText, *FilePath))
-	{
-		return FJointScriptResult::Failure(JointScriptErrorCodes::FileReadFailed, FString::Printf(TEXT("Failed to read [%s]."), *FilePath));
-	}
-
-	return FJointScriptResult::Success();
+	return FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / TEXT("JointScripts"));
 }

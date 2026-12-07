@@ -1,16 +1,18 @@
 <#
 .SYNOPSIS
-    Runs the JointScript commandlet: export, apply, validate, status, catalog, link or unlink of the Joint text documents (JointScripts) without the editor UI.
+    Runs the JointScript commandlet: create, compile, export, apply, validate, status, catalog, link or unlink of Joint managers and their files without the editor UI.
 
 .DESCRIPTION
     Wraps UnrealEditor-Cmd.exe -run=JointScript. The commandlet's JSON report decides the exit code:
-    0 = success, 1 = validation failure or drift, 2 = apply/compile/save failure, 3 = environment error.
+    0 = success, 1 = invalid input, drift or format change, 2 = apply/compile/save failure, 3 = environment error.
 
     apply (without -DryRun) is refused while an editor has the same project open, because both would write the same packages.
     Close the editor, or use the editor's Python (joint_scripting) instead.
 
 .EXAMPLE
     .\JointScript.ps1 -EngineRoot C:\UnrealEngine -Op status -All
+.EXAMPLE
+    .\JointScript.ps1 -Op validate -Path JointScripts/Game/Narrative/JM_Greeting.joint.json     # check and compile only; changes nothing
 .EXAMPLE
     .\JointScript.ps1 -EngineRoot C:\UnrealEngine -Op apply -Path JointScripts/Game/Narrative -Create
 .EXAMPLE
@@ -19,7 +21,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('export', 'apply', 'validate', 'status', 'catalog', 'link', 'unlink')]
+    [ValidateSet('create', 'compile', 'export', 'apply', 'validate', 'status', 'catalog', 'link', 'unlink')]
     [string]$Op,
 
     # Engine root that contains Engine\Binaries. Default: $env:UE_ENGINE_ROOT.
@@ -31,23 +33,32 @@ param(
     # Package paths, ex) /Game/Narrative/JM_Greeting
     [string[]]$Asset,
 
-    # Document files or directories. Relative paths are relative to the project directory.
+    # Files or directories (apply, validate, status), the file of a single asset (export, link) or the catalog directory. Relative paths are relative to the project directory.
     [string[]]$Path,
 
     [switch]$All,
 
-    # The Joint managers linked to a document.
+    # The Joint managers linked to a file.
     [switch]$Linked,
     [string[]]$Under,
     [switch]$DryRun,
     [switch]$Create,
-    [switch]$Compile,
+    [switch]$AllowMismatch,
+
+    # apply: read a linked file whose format version changed, and record the new version.
+    [switch]$AcceptFormat,
     [switch]$NoExport,
     [switch]$NoLayout,
 
-    # link: never write the document from the asset.
+    # link, export: the format class path. Default: joint-text for .json (export), else the only format whose extensions match the file.
+    # A linked file is always exported by the format of its link.
+    [string]$Format,
+
+    # export: write over a file that has changes the asset doesn't have, or that is not a document of the asset.
+    [switch]$Force,
+
+    # link: never write the file from the asset.
     [switch]$ReadOnly,
-    [string]$Out,
     [string]$Root,
 
     # Where to write the JSON report. Default: a file in Saved/JointScript.
@@ -88,14 +99,14 @@ if (-not $EngineRoot) { Fail "No engine. Pass -EngineRoot or set UE_ENGINE_ROOT.
 $EditorCmd = Join-Path $EngineRoot 'Engine\Binaries\Win64\UnrealEditor-Cmd.exe'
 if (-not (Test-Path -LiteralPath $EditorCmd)) { Fail "UnrealEditor-Cmd.exe not found under [$EngineRoot]." }
 
-# apply, link and unlink save packages.
-if (($Op -eq 'apply' -and -not $DryRun) -or $Op -eq 'link' -or $Op -eq 'unlink') {
+# create, apply, link and unlink save packages.
+if (($Op -eq 'apply' -and -not $DryRun) -or $Op -eq 'create' -or $Op -eq 'link' -or $Op -eq 'unlink') {
     $projectKey = Normalize $Project
     $editors = Get-CimInstance Win32_Process -Filter "Name LIKE 'UnrealEditor%'" -ErrorAction SilentlyContinue |
         Where-Object { $_.CommandLine -and (Normalize $_.CommandLine).Contains($projectKey) }
     if ($editors) {
         $ids = ($editors | ForEach-Object { $_.ProcessId }) -join ', '
-        Fail "An editor has [$Project] open (process $ids). $Op would save the same packages. Close it, or use the editor: linked documents are applied there when they change, and the editor's Python (joint_scripting) has the same operations."
+        Fail "An editor has [$Project] open (process $ids). $Op would save the same packages. Close it, or use the editor: linked files are applied there when they change, and the editor's Python (joint_scripting) has the same operations."
     }
 }
 
@@ -112,16 +123,18 @@ $arguments = @("`"$Project`"", '-run=JointScript', "-op=$Op", '-unattended', '-n
 if ($Asset) { $arguments += "`"-asset=$($Asset -join ',')`"" }
 if ($Path) { $arguments += "`"-path=$($Path -join ',')`"" }
 if ($Under) { $arguments += "`"-under=$($Under -join ',')`"" }
-if ($Out) { $arguments += "`"-out=$Out`"" }
+if ($Format) { $arguments += "`"-format=$Format`"" }
 if ($Root) { $arguments += "`"-root=$Root`"" }
 if ($All) { $arguments += '-all' }
 if ($Linked) { $arguments += '-linked' }
 if ($DryRun) { $arguments += '-dryrun' }
 if ($Create) { $arguments += '-create' }
-if ($Compile) { $arguments += '-compile' }
+if ($AllowMismatch) { $arguments += '-allowmismatch' }
+if ($AcceptFormat) { $arguments += '-acceptformat' }
 if ($NoExport) { $arguments += '-noexport' }
 if ($NoLayout) { $arguments += '-nolayout' }
 if ($ReadOnly) { $arguments += '-readonly' }
+if ($Force) { $arguments += '-force' }
 
 # WaitForExit instead of -Wait: -Wait also waits for the helper processes the editor may leave running.
 $process = Start-Process -FilePath $EditorCmd -ArgumentList $arguments -NoNewWindow -PassThru -RedirectStandardOutput "$LogFile.stdout"

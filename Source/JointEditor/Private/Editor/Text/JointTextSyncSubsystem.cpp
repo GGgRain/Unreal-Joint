@@ -5,6 +5,7 @@
 #include "DirectoryWatcherModule.h"
 #include "IDirectoryWatcher.h"
 #include "JointEdUtils.h"
+#include "Editor/FileLink/JointFileLinkUI.h"
 #include "JointEditorLogChannels.h"
 #include "JointManager.h"
 #include "AssetRegistry/AssetRegistryModule.h"
@@ -26,22 +27,13 @@ namespace JointTextSyncSubsystemHelpers
 {
 	const TCHAR* DocumentExtension = TEXT(".joint.json");
 
-	int32 CountOperations(const FString& Plan)
-	{
-		TSharedPtr<FJsonObject> PlanObject;
-		if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Plan), PlanObject) || !PlanObject.IsValid()) return 0;
-
-		const TArray<TSharedPtr<FJsonValue>>* Operations;
-		return PlanObject->TryGetArrayField(TEXT("operations"), Operations) ? Operations->Num() : 0;
-	}
-
 	FString FirstErrors(const FJointScriptResult& Result, const int32 MaxCount = 3)
 	{
 		TArray<FString> Lines;
 		for (const FJointScriptMessage& Message : Result.Messages)
 		{
 			if (Message.Severity != EJointScriptMessageSeverity::Error) continue;
-			Lines.Add(Message.Message);
+			Lines.Add(FJointFileLinkUI::FormatMessage(Message));
 			if (Lines.Num() >= MaxCount) break;
 		}
 		return FString::Join(Lines, TEXT("\n"));
@@ -77,6 +69,7 @@ void UJointTextSyncSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	IAssetRegistry& AssetRegistry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
 	AssetRemovedHandle = AssetRegistry.OnAssetRemoved().AddUObject(this, &UJointTextSyncSubsystem::OnAssetRemoved);
 	AssetRenamedHandle = AssetRegistry.OnAssetRenamed().AddUObject(this, &UJointTextSyncSubsystem::OnAssetRenamed);
+	SyncRecordedHandle = FJointTextSync::OnSyncRecorded().AddUObject(this, &UJointTextSyncSubsystem::OnSyncRecorded);
 
 	//The links come from the asset registry tags, so wait for the initial scan.
 	if (AssetRegistry.IsLoadingAssets())
@@ -94,6 +87,7 @@ void UJointTextSyncSubsystem::Deinitialize()
 	if (bActive)
 	{
 		UPackage::PackageSavedWithContextEvent.Remove(PackageSavedHandle);
+		FJointTextSync::OnSyncRecorded().Remove(SyncRecordedHandle);
 
 		if (FAssetRegistryModule* AssetRegistryModule = FModuleManager::GetModulePtr<FAssetRegistryModule>("AssetRegistry"))
 		{
@@ -120,6 +114,8 @@ void UJointTextSyncSubsystem::Deinitialize()
 	WatchedDirectories.Empty();
 	FileToManager.Empty();
 	ManagerToFile.Empty();
+	DocumentDependencies.Empty();
+	DependencyToDocuments.Empty();
 	bActive = false;
 
 	Super::Deinitialize();
@@ -132,6 +128,8 @@ void UJointTextSyncSubsystem::RefreshLinks()
 
 	FileToManager.Empty();
 	ManagerToFile.Empty();
+	DocumentDependencies.Empty();
+	DependencyToDocuments.Empty();
 
 	for (const FAssetData& AssetData : AssetDatas)
 	{
@@ -165,9 +163,18 @@ void UJointTextSyncSubsystem::SetLink(const FSoftObjectPath& Manager, const FStr
 	{
 		if (*OldFile == Key) return;
 
-		FJointTextSync::ForgetPendingSync(Manager, *OldFile);
-		FileToManager.Remove(*OldFile);
+		const FString Old = *OldFile;
+		FJointTextSync::ForgetPendingSync(Manager, Old);
+		FileToManager.Remove(Old);
 		ManagerToFile.Remove(Manager);
+
+		//Forget the dependencies of the old document.
+		DocumentDependencies.Remove(Old);
+		for (auto It = DependencyToDocuments.CreateIterator(); It; ++It)
+		{
+			It.Value().Remove(Old);
+			if (It.Value().Num() == 0) It.RemoveCurrent();
+		}
 	}
 
 	if (Key.IsEmpty()) return;
@@ -182,6 +189,50 @@ void UJointTextSyncSubsystem::SetLink(const FSoftObjectPath& Manager, const FStr
 
 	FileToManager.Add(Key, Manager);
 	ManagerToFile.Add(Manager, Key);
+	UpdateDependencies(Key);
+}
+
+bool UJointTextSyncSubsystem::UpdateDependencies(const FString& Document)
+{
+	const FSoftObjectPath* Manager = FileToManager.Find(Document);
+	TArray<FString> Dependencies = Manager ? FJointTextSync::GetRecordedDependencies(*Manager, Document, true) : TArray<FString>();
+
+	const TArray<FString>* Previous = DocumentDependencies.Find(Document);
+	if (Previous ? *Previous == Dependencies : Dependencies.Num() == 0) return false;
+
+	if (Previous)
+	{
+		for (const FString& Dependency : *Previous)
+		{
+			if (TSet<FString>* Documents = DependencyToDocuments.Find(Dependency))
+			{
+				Documents->Remove(Document);
+				if (Documents->Num() == 0) DependencyToDocuments.Remove(Dependency);
+			}
+		}
+	}
+
+	for (const FString& Dependency : Dependencies) DependencyToDocuments.FindOrAdd(Dependency).Add(Document);
+
+	if (Dependencies.Num() > 0) DocumentDependencies.Add(Document, MoveTemp(Dependencies));
+	else DocumentDependencies.Remove(Document);
+	return true;
+}
+
+void UJointTextSyncSubsystem::OnSyncRecorded(const FSoftObjectPath& Owner, const FString& FilePath)
+{
+	const FString* Document = ManagerToFile.Find(Owner);
+	if (!Document || *Document != FJointTextSync::NormalizePath(FilePath)) return;
+
+	if (UpdateDependencies(*Document)) UpdateWatchedDirectories();
+}
+
+TArray<FString> UJointTextSyncSubsystem::FindDependentDocuments(const FString& FilePath) const
+{
+	const TSet<FString>* Documents = DependencyToDocuments.Find(FJointTextSync::NormalizePath(FilePath));
+	TArray<FString> Result = Documents ? Documents->Array() : TArray<FString>();
+	Result.Sort();
+	return Result;
 }
 
 FSoftObjectPath UJointTextSyncSubsystem::FindLinkedManager(const FString& FilePath) const
@@ -195,12 +246,19 @@ void UJointTextSyncSubsystem::UpdateWatchedDirectories()
 	if (!bActive) return;
 
 	//Watching is recursive: one watch on JointScripts covers its documents. Documents elsewhere get a watch on their folder.
-	const FString ScriptsDirectory = FJointTextSync::NormalizePath(UJointScriptingLibrary::GetJointScriptsDirectory());
+	const FString ScriptsDirectory = FJointTextSync::NormalizePath(UJointScriptingLibrary::GetScriptsDirectory());
 
 	TSet<FString> Needed;
+	auto AddDirectoryOf = [&Needed, &ScriptsDirectory](const FString& File)
+	{
+		Needed.Add(File.StartsWith(ScriptsDirectory + TEXT("/")) ? ScriptsDirectory : FPaths::GetPath(File));
+	};
+
+	for (const TPair<FString, TSet<FString>>& Pair : DependencyToDocuments) AddDirectoryOf(Pair.Key);
+
 	for (const TPair<FString, FSoftObjectPath>& Pair : FileToManager)
 	{
-		Needed.Add(Pair.Key.StartsWith(ScriptsDirectory + TEXT("/")) ? ScriptsDirectory : FPaths::GetPath(Pair.Key));
+		AddDirectoryOf(Pair.Key);
 
 	}
 
@@ -242,17 +300,43 @@ void UJointTextSyncSubsystem::OnDirectoryChanged(const TArray<FFileChangeData>& 
 
 	for (const FFileChangeData& Change : Changes)
 	{
-		if (Change.Action != FFileChangeData::FCA_Added && Change.Action != FFileChangeData::FCA_Modified) continue;
-		if (!Change.Filename.EndsWith(JointTextSyncSubsystemHelpers::DocumentExtension)) continue;
+		//A removed dependency changes the documents that use it too.
+		const FString File = FJointTextSync::NormalizePath(Change.Filename);
+		const bool bDependency = DependencyToDocuments.Contains(File);
+		if (Change.Action == FFileChangeData::FCA_Removed && !bDependency) continue;
 
-		const FString Document = FJointTextSync::NormalizePath(Change.Filename);
-		if (FileToManager.Contains(Document)) ChangedDocuments.AddUnique(Document);
+		if (FileToManager.Contains(File)) ChangedDocuments.AddUnique(File);
+		if (bDependency)
+		{
+			for (const FString& Document : DependencyToDocuments[File]) ChangedDocuments.AddUnique(Document);
+		}
 	}
 
+	//Each document is applied once, however many of its files changed.
 	for (const FString& Document : ChangedDocuments)
 	{
 		HandleDocumentChanged(Document);
 	}
+}
+
+EJointTextSyncAction UJointTextSyncSubsystem::HandleFileChanged(const FString& FilePath)
+{
+	const FString File = FJointTextSync::NormalizePath(FilePath);
+
+	TArray<FString> Documents = FindDependentDocuments(File);
+	if (FileToManager.Contains(File)) Documents.AddUnique(File);
+	if (Documents.Num() == 0) return EJointTextSyncAction::NotLinked;
+
+	bool bApplied = false;
+	bool bFailed = false;
+	for (const FString& Document : Documents)
+	{
+		const EJointTextSyncAction Action = HandleDocumentChanged(Document);
+		bApplied |= Action == EJointTextSyncAction::Applied;
+		bFailed |= Action == EJointTextSyncAction::ApplyFailed;
+	}
+
+	return bFailed ? EJointTextSyncAction::ApplyFailed : bApplied ? EJointTextSyncAction::Applied : EJointTextSyncAction::Unchanged;
 }
 
 EJointTextSyncAction UJointTextSyncSubsystem::HandleDocumentChanged(const FString& FilePath)
@@ -270,8 +354,12 @@ EJointTextSyncAction UJointTextSyncSubsystem::HandleDocumentChanged(const FStrin
 	FString Text;
 	if (!FFileHelper::LoadFileToString(Text, *Document)) return EJointTextSyncAction::Unchanged;
 
-	//Our own exports, and documents applied before.
-	if (FJointTextSync::HashText(Text) == FJointTextSync::GetRecordedHash(ManagerPath, Document, true)) return EJointTextSyncAction::Unchanged;
+	//Our own exports, and documents applied before - unless a file the document was made from changed since.
+	if (FJointTextSync::HashText(Text) == FJointTextSync::GetRecordedHash(ManagerPath, Document, true)
+		&& FJointTextSync::GetChangedDependencies(ManagerPath, Document, true).Num() == 0)
+	{
+		return EJointTextSyncAction::Unchanged;
+	}
 
 	UJointManager* Manager = Cast<UJointManager>(ManagerPath.TryLoad());
 
@@ -293,11 +381,10 @@ EJointTextSyncAction UJointTextSyncSubsystem::HandleDocumentChanged(const FStrin
 		}
 	}
 
-	FString Plan;
-	const FJointScriptResult Result = UJointScriptingLibrary::ApplyTextToJointManager(Manager, Text, FJointTextApplyOptions(), Plan);
-	const int32 OperationCount = CountOperations(Plan);
-
-	if (Result.bSucceeded) FJointTextSync::RecordSyncedIfLinked(Manager, Document, Text);
+	//The link's format reads the file: a missing format or an incompatible version is reported, never applied.
+	//The apply records the format version, the node sources and the sync.
+	const FJointScriptResult Result = UJointScriptingLibrary::Apply(Manager, Document, FJointApplyOptions());
+	const int32 OperationCount = Result.CountOperations();
 
 	const FString BackupNote = Backup.IsEmpty() ? FString() : FString::Printf(TEXT("\nIts unsaved changes were backed up to [%s]."), *Backup);
 
@@ -307,7 +394,8 @@ EJointTextSyncAction UJointTextSyncSubsystem::HandleDocumentChanged(const FStrin
 			*FPaths::GetCleanFilename(Document), *Manager->GetName(), *Result.Message, *FirstErrors(Result), *BackupNote);
 
 		UE_LOG(LogJointEditor, Warning, TEXT("Joint text sync: %s"), *Message);
-		Notify(LOCTEXT("ApplyFailedTitle", "Joint text document not applied"), Message, EJointMDAdmonitionType::Error);
+		FJointFileLinkUI::LogResult(FText::Format(LOCTEXT("ApplyFailedLogTitle", "{0} not applied to {1}"), FText::FromString(FPaths::GetCleanFilename(Document)), FText::FromString(Manager->GetName())), Result);
+		Notify(LOCTEXT("ApplyFailedTitle", "Joint text document not applied"), Message + TEXT("\n(Message Log > Joint Files)"), EJointMDAdmonitionType::Error);
 
 		return EJointTextSyncAction::ApplyFailed;
 	}
@@ -327,7 +415,7 @@ EJointTextSyncAction UJointTextSyncSubsystem::HandleDocumentChanged(const FStrin
 FString UJointTextSyncSubsystem::WriteBackup(UJointManager* Manager) const
 {
 	FString Text;
-	const FJointScriptResult ExportResult = UJointScriptingLibrary::ExportJointManagerToText(Manager, FJointTextExportOptions(), Text);
+	const FJointScriptResult ExportResult = UJointScriptingLibrary::ExportText(Manager, FJointExportOptions(), Text);
 	if (!ExportResult.bSucceeded || ExportResult.CountMessages(EJointScriptMessageSeverity::Error) > 0) return FString();
 
 	FString Name = Manager->GetPackage()->GetName();
@@ -395,36 +483,25 @@ EJointTextSyncAction UJointTextSyncSubsystem::ExportSavedManager(UJointManager* 
 
 	if (FJointTextSync::IsReadOnlyDocument(Manager, Document)) return CheckSavedReadOnlyManager(Manager, Document);
 
-	FString Text;
+	//Export refuses a document with changes that are missing from the manager.
+	const FJointScriptResult Result = UJointScriptingLibrary::Export(Manager, Document, FJointExportOptions());
 
-	if (FFileHelper::LoadFileToString(Text, *Document) && FJointTextSync::HashText(Text) != FJointTextSync::GetRecordedHash(ManagerPath, Document)
-		&& !FJointTextSync::MatchesPendingSync(Manager, Document, Text))
+	if (Result.ErrorCode == EJointScriptErrorCode::Conflict)
 	{
-		//The document changed since the last recorded sync. Preserve changes that are missing from the manager.
-		FJointTextApplyOptions DryRun;
-		DryRun.bDryRun = true;
+		const FString Message = FString::Printf(TEXT("[%s] has changes that are not in [%s], so the save did not overwrite it. ")
+			TEXT("Apply the document to the asset, or export the asset over it."), *FPaths::GetCleanFilename(Document), *Manager->GetName());
 
-		FString Plan;
-		const FJointScriptResult Check = UJointScriptingLibrary::ApplyTextToJointManager(Manager, Text, DryRun, Plan);
+		UE_LOG(LogJointEditor, Warning, TEXT("Joint text sync: %s"), *Message);
+		Notify(LOCTEXT("ConflictTitle", "Joint text document not exported"), Message, EJointMDAdmonitionType::Warning);
 
-		if (!Check.bSucceeded || CountOperations(Plan) > 0)
-		{
-			const FString Message = FString::Printf(TEXT("[%s] has changes that are not in [%s], so the save did not overwrite it. ")
-				TEXT("Apply the document to the asset, or export the asset over it."), *FPaths::GetCleanFilename(Document), *Manager->GetName());
-
-			UE_LOG(LogJointEditor, Warning, TEXT("Joint text sync: %s"), *Message);
-			Notify(LOCTEXT("ConflictTitle", "Joint text document not exported"), Message, EJointMDAdmonitionType::Warning);
-
-			return EJointTextSyncAction::Conflict;
-		}
+		return EJointTextSyncAction::Conflict;
 	}
-
-	const FJointScriptResult Result = UJointScriptingLibrary::ExportJointManagerToFile(Manager, Document, FJointTextExportOptions());
 
 	if (!Result.bSucceeded)
 	{
 		UE_LOG(LogJointEditor, Warning, TEXT("Joint text sync: exporting [%s] failed: %s"), *Manager->GetName(), *Result.Message);
-		Notify(LOCTEXT("ExportFailedTitle", "Joint text document not exported"), Result.Message, EJointMDAdmonitionType::Error);
+		FJointFileLinkUI::LogResult(FText::Format(LOCTEXT("ExportFailedLogTitle", "{0} not exported"), FText::FromString(Manager->GetName())), Result);
+		Notify(LOCTEXT("ExportFailedTitle", "Joint text document not exported"), Result.Message + TEXT("\n(Message Log > Joint Files)"), EJointMDAdmonitionType::Error);
 		return EJointTextSyncAction::ApplyFailed;
 	}
 
@@ -435,22 +512,8 @@ EJointTextSyncAction UJointTextSyncSubsystem::CheckSavedReadOnlyManager(UJointMa
 {
 	using namespace JointTextSyncSubsystemHelpers;
 
-	FString Text;
-
-	if (FFileHelper::LoadFileToString(Text, *Document))
-	{
-		FJointTextApplyOptions DryRun;
-		DryRun.bDryRun = true;
-
-		FString Plan;
-		const FJointScriptResult Check = UJointScriptingLibrary::ApplyTextToJointManager(Manager, Text, DryRun, Plan);
-
-		if (Check.bSucceeded && CountOperations(Plan) == 0)
-		{
-			FJointTextSync::RecordSyncedIfLinked(Manager, Document, Text);
-			return EJointTextSyncAction::Unchanged;
-		}
-	}
+	//Status records the sync when the asset matches its document.
+	if (UJointScriptingLibrary::Status(Manager, Document).State == EJointLinkState::InSync) return EJointTextSyncAction::Unchanged;
 
 	//Keep the state of the manager where its edits can be ported from.
 	FString Name = Manager->GetPackage()->GetName();
@@ -458,7 +521,7 @@ EJointTextSyncAction UJointTextSyncSubsystem::CheckSavedReadOnlyManager(UJointMa
 	Name.ReplaceCharInline(TEXT('/'), TEXT('_'));
 
 	const FString ExportFile = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("JointText/Exports") / Name + DocumentExtension);
-	const FJointScriptResult ExportResult = UJointScriptingLibrary::ExportJointManagerToFile(Manager, ExportFile, FJointTextExportOptions());
+	const FJointScriptResult ExportResult = UJointScriptingLibrary::Export(Manager, ExportFile, FJointExportOptions());
 
 	FString Message = FString::Printf(TEXT("[%s] differs from its read only document [%s]. The next change of the document overwrites the asset, so port the edits to the source of the document."),
 		*Manager->GetName(), *FPaths::GetCleanFilename(Document));

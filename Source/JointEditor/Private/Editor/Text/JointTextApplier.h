@@ -9,6 +9,21 @@
 class UJointManager;
 
 /**
+ * Options of the applier. The public operations take FJointApplyOptions and always compile.
+ */
+struct FJointTextApplyOptions
+{
+	/** Only plan. */
+	bool bDryRun = false;
+
+	/** Apply a document whose "asset" names another Joint manager. */
+	bool bAllowAssetMismatch = false;
+
+	/** Compile after applying. Off only for internal plans and test setups. */
+	bool bCompile = true;
+};
+
+/**
  * Applies a Joint text document to a Joint manager.
  *
  * The apply reconciles instead of rebuilding: nodes that match the text (by guid, then by id) are updated in place,

@@ -61,9 +61,8 @@ public:
 	
 	TSharedPtr<FUICommandInfo> CreateNodePresetFromSelectedBaseNode;
 
-public:
-	
-	TSharedPtr<FUICommandInfo> UnlinkScriptFromSelectedNodes;
+	/** Open the file of the selected node's source (UJointEdGraphNode::GetNodeSource) at its position. */
+	TSharedPtr<FUICommandInfo> OpenNodeSource;
 
 public:
 

@@ -7,6 +7,7 @@
 #include "UnrealEdGlobals.h"
 #include "Editor/Debug/JointNodeDebugData.h"
 #include "EdGraph/EdGraph.h"
+#include "Editor/Script/JointFileFormat.h"
 #include "JointEdGraph.generated.h"
 
 class UJointManager;
@@ -39,19 +40,19 @@ public:
 	TMap<FGuid, FString> NodeTextIds;
 
 	/**
-	 * Joint text document this Joint manager is linked to, relative to the project directory. Only set on the root graph.
-	 * A linked manager is kept in sync with its document: the editor applies the document when it changes, and exports the manager to it when the manager is saved.
-	 * Exposed as the asset registry tag "JointTextSource".
+	 * The file this Joint manager is linked to, with the exact format that reads it. Only set on the root graph.
+	 * A linked manager is kept in sync with its file: the editor applies the file when it changes, and writes the manager to it when the manager is saved and the link can be written.
+	 * Exposed as the asset registry tag "JointFileLink".
 	 */
 	UPROPERTY()
-	FString TextSource;
+	FJointFileLink FileLink;
 
 	/**
-	 * Whether the linked document is read only: it is applied to the manager, but never written from it. Only set on the root graph.
-	 * For documents that are generated from another source (ex, compiled from a scripting language).
+	 * Where each node came from: the file, format and version of the apply that created or last changed it, keyed by the editor node Guid.
+	 * Only set on the root graph, for the nodes of every graph. Nodes made in the editor have no entry.
 	 */
 	UPROPERTY()
-	bool bTextSourceReadOnly = false;
+	TMap<FGuid, FJointNodeSource> NodeSources;
 
 public:
 	

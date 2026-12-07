@@ -16,7 +16,6 @@
 class UJointNodePreset;
 enum class EJointMDAdmonitionType : uint8;
 class UJointEdGraphNode;
-class UJointScriptParser;
 class UJointEdGraph;
 
 class JOINTEDITOR_API FJointEdUtils
@@ -272,21 +271,6 @@ public:
 		const bool& bReportOnLog = true
 	);
 	
-public:
-	
-	static void OpenJointScriptFileSelectionWindow(TArray<FString>& OutFilePaths, bool bAllowMultipleSelection);
-
-	/**
-	 * Import files to the provided Joint manager. (e.g., importing csv files to create & update nodes)
-	 */
-	static void ImportFileToJointManager(
-		UJointManager* TargetManager, 
-		const FString& FilePath, 
-		UJointScriptParser* Parser,
-		const bool& bFireNotifications = true
-	);
-	
-public:
 
 	static void MakeConnectionFromTheDraggedPin(UEdGraphPin* FromPin, UEdGraphNode* ConnectedNode);
 

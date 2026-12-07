@@ -14,7 +14,7 @@ It is found by walking up from the document (or the current directory); pass --c
 Exit codes: 0 = success, 1 = validation errors or files that need formatting, 3 = environment error (missing file, catalog, bad arguments).
 
 What only the engine can check: node classes that override their attach or compile rules, gameplay tags being registered,
-asset references existing, and the pins a node creates from its property values. Run -op=validate -compile for those.
+asset references existing, and the pins a node creates from its property values. Run -op=validate for those.
 """
 
 import argparse

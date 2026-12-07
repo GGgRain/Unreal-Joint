@@ -8,10 +8,9 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
+#include "Editor/Script/JointFileFormat.h"
 #include "Editor/Script/JointScriptingLibrary.h"
-#include "Editor/Text/JointTextApplier.h"
 #include "Editor/Text/JointTextDocument.h"
-#include "Editor/Text/JointTextReader.h"
 #include "Editor/Text/JointTextSync.h"
 #include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
@@ -22,7 +21,7 @@
 
 namespace JointScriptCommandletHelpers
 {
-	constexpr int32 ReportVersion = 1;
+	constexpr int32 ReportVersion = 2;
 
 	namespace ExitCodes
 	{
@@ -35,32 +34,36 @@ namespace JointScriptCommandletHelpers
 	/**
 	 * Exit code of a failed result. The codes are ordered by severity, and the run returns the highest one.
 	 */
-	int32 GetExitCode(const FJointScriptResult& Result, const bool bCompileIsValidation)
+	int32 GetExitCode(const FJointScriptResult& Result)
 	{
 		if (Result.bSucceeded) return ExitCodes::Success;
 
-		const FName& Code = Result.ErrorCode;
-
-		if (Code == JointScriptErrorCodes::InvalidText
-			|| Code == JointScriptErrorCodes::AssetMismatch
-			|| Code == JointScriptErrorCodes::Unsupported)
+		switch (Result.ErrorCode)
 		{
+		case EJointScriptErrorCode::InvalidInput:
+		case EJointScriptErrorCode::Drift:
+		case EJointScriptErrorCode::FormatChanged:
+		case EJointScriptErrorCode::Conflict:
 			return ExitCodes::Validation;
-		}
-
-		if (Code == JointScriptErrorCodes::CompileFailed)
-		{
-			return bCompileIsValidation ? ExitCodes::Validation : ExitCodes::Apply;
-		}
-
-		if (Code == JointScriptErrorCodes::ApplyFailed
-			|| Code == JointScriptErrorCodes::SaveFailed
-			|| Code == JointScriptErrorCodes::FileWriteFailed)
-		{
+		case EJointScriptErrorCode::ApplyFailed:
+		case EJointScriptErrorCode::CompileFailed:
+		case EJointScriptErrorCode::SaveFailed:
 			return ExitCodes::Apply;
+		default:
+			return ExitCodes::Environment;
 		}
+	}
 
-		return ExitCodes::Environment;
+	template <typename EnumType>
+	FString EnumName(const EnumType Value)
+	{
+		return StaticEnum<EnumType>()->GetNameStringByValue(static_cast<int64>(Value));
+	}
+
+	FString CamelCase(FString Name)
+	{
+		if (!Name.IsEmpty()) Name[0] = FChar::ToLower(Name[0]);
+		return Name;
 	}
 
 	const TCHAR* SeverityToString(const EJointScriptMessageSeverity Severity)
@@ -106,7 +109,7 @@ namespace JointScriptCommandletHelpers
 	}
 
 	/**
-	 * One processed document or asset.
+	 * One processed file or asset.
 	 */
 	struct FEntry
 	{
@@ -114,7 +117,6 @@ namespace JointScriptCommandletHelpers
 		FString File;
 		FString Status;
 		FJointScriptResult Result;
-		TSharedPtr<FJsonObject> Plan;
 		int32 ExitCode = ExitCodes::Success;
 
 		TSharedRef<FJsonObject> ToJson() const
@@ -124,8 +126,15 @@ namespace JointScriptCommandletHelpers
 			if (!File.IsEmpty()) Object->SetStringField(TEXT("file"), File);
 			Object->SetStringField(TEXT("status"), Status);
 			Object->SetBoolField(TEXT("succeeded"), ExitCode == ExitCodes::Success);
-			if (!Result.ErrorCode.IsNone()) Object->SetStringField(TEXT("errorCode"), Result.ErrorCode.ToString());
+			if (Result.ErrorCode != EJointScriptErrorCode::None) Object->SetStringField(TEXT("errorCode"), EnumName(Result.ErrorCode));
+			if (Result.State != EJointLinkState::None) Object->SetStringField(TEXT("state"), CamelCase(EnumName(Result.State)));
 			Object->SetStringField(TEXT("message"), Result.Message);
+
+			if (Result.Manager)
+			{
+				const FJointFileLink Link = UJointScriptingLibrary::GetLink(Result.Manager);
+				if (Link.IsLinked()) Object->SetStringField(TEXT("format"), Link.Format.ToString());
+			}
 
 			TArray<TSharedPtr<FJsonValue>> Messages;
 			for (const FJointScriptMessage& Message : Result.Messages)
@@ -134,11 +143,23 @@ namespace JointScriptCommandletHelpers
 				MessageObject->SetStringField(TEXT("severity"), SeverityToString(Message.Severity));
 				MessageObject->SetStringField(TEXT("message"), Message.Message);
 				if (Message.NodeGuid.IsValid()) MessageObject->SetStringField(TEXT("nodeGuid"), Message.NodeGuid.ToString(EGuidFormats::DigitsWithHyphens));
+				if (!Message.File.IsEmpty()) MessageObject->SetStringField(TEXT("file"), Message.File);
+				if (Message.Line > 0) MessageObject->SetNumberField(TEXT("line"), Message.Line);
+				if (Message.Column > 0) MessageObject->SetNumberField(TEXT("column"), Message.Column);
 				Messages.Add(MakeShared<FJsonValueObject>(MessageObject));
 			}
 			if (Messages.Num() > 0) Object->SetArrayField(TEXT("messages"), Messages);
 
-			if (Plan.IsValid()) Object->SetArrayField(TEXT("operations"), Plan->GetArrayField(TEXT("operations")));
+			TArray<TSharedPtr<FJsonValue>> Dependencies;
+			for (const FString& Dependency : Result.Dependencies) Dependencies.Add(MakeShared<FJsonValueString>(Dependency));
+			if (Dependencies.Num() > 0) Object->SetArrayField(TEXT("dependencies"), Dependencies);
+
+			TSharedPtr<FJsonObject> Plan;
+			if (!Result.Plan.IsEmpty() && FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Result.Plan), Plan) && Plan.IsValid()
+				&& Plan->HasTypedField<EJson::Array>(TEXT("operations")))
+			{
+				Object->SetArrayField(TEXT("operations"), Plan->GetArrayField(TEXT("operations")));
+			}
 
 			return Object;
 		}
@@ -160,22 +181,24 @@ namespace JointScriptCommandletHelpers
 			const FString Report = GetParam(TEXT("report"));
 			if (!Report.IsEmpty())
 			{
-				if (!CheckJsonOutput(Report)) return Finish();
+				if (!Report.EndsWith(TEXT(".json")))
+				{
+					Fail(FString::Printf(TEXT("The report path [%s] must have the .json extension."), *Report));
+					return Finish();
+				}
 				ReportFile = FJointTextSync::NormalizePath(ToProjectPath(Report));
 			}
 
-			if (Op == TEXT("export")) RunExport();
-			else if (Op == TEXT("apply")) RunDocuments();
-			else if (Op == TEXT("validate")) RunDocuments();
-			else if (Op == TEXT("status")) RunDocuments();
+			if (Op == TEXT("create")) RunCreate();
+			else if (Op == TEXT("compile")) RunAssets();
+			else if (Op == TEXT("export")) RunAssets();
+			else if (Op == TEXT("apply")) RunFiles();
+			else if (Op == TEXT("status")) RunFiles();
+			else if (Op == TEXT("validate")) RunFiles();
 			else if (Op == TEXT("catalog")) RunCatalog();
 			else if (Op == TEXT("link")) RunLink(true);
 			else if (Op == TEXT("unlink")) RunLink(false);
-			else
-			{
-				Fail(JointScriptErrorCodes::InvalidArgument,
-					FString::Printf(TEXT("Unknown -op=%s. Use export, apply, validate, status, catalog, link or unlink."), *Op), ExitCodes::Environment);
-			}
+			else Fail(FString::Printf(TEXT("Unknown -op=%s. Use create, compile, export, apply, validate, status, catalog, link or unlink."), *Op));
 
 			return Finish();
 		}
@@ -197,23 +220,14 @@ namespace JointScriptCommandletHelpers
 		}
 
 		/**
-		 * Record a failure that is not about a single document or asset (ex, invalid arguments).
+		 * Record a failure that is not about a single file or asset (ex, invalid arguments).
 		 */
-		void Fail(const FName& ErrorCode, const FString& Message, const int32 ExitCode)
+		void Fail(const FString& Message)
 		{
 			FEntry& Entry = Entries.AddDefaulted_GetRef();
 			Entry.Status = TEXT("failed");
-			Entry.Result = FJointScriptResult::Failure(ErrorCode, Message);
-			Entry.ExitCode = ExitCode;
-		}
-
-		bool CheckJsonOutput(const FString& Path)
-		{
-			if (Path.EndsWith(TEXT(".json"))) return true;
-
-			Fail(JointScriptErrorCodes::InvalidArgument,
-				FString::Printf(TEXT("The JSON output path [%s] must have the .json extension."), *Path), ExitCodes::Environment);
-			return false;
+			Entry.Result = FJointScriptResult::Failure(EJointScriptErrorCode::Environment, Message);
+			Entry.ExitCode = ExitCodes::Environment;
 		}
 
 		bool CheckReportPath(const FString& Path)
@@ -221,87 +235,98 @@ namespace JointScriptCommandletHelpers
 			if (ReportFile.IsEmpty() || Path.IsEmpty() || !FPaths::IsSamePath(ReportFile, Path)) return true;
 
 			bReportPathCollision = true;
-			Fail(JointScriptErrorCodes::InvalidArgument,
-				FString::Printf(TEXT("The report path [%s] overlaps a Joint text input or output."), *ReportFile), ExitCodes::Environment);
+			Fail(FString::Printf(TEXT("The report path [%s] overlaps a Joint file input or output."), *ReportFile));
 			return false;
 		}
 
-		void SetPlan(FEntry& Entry, const FString& PlanText)
+		FEntry& AddEntry(const FString& Asset, const FString& File, const FJointScriptResult& Result, const FString& Status)
 		{
-			if (PlanText.IsEmpty()) return;
-
-			TSharedPtr<FJsonObject> Plan;
-			if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(PlanText), Plan) && Plan.IsValid() && Plan->HasTypedField<EJson::Array>(TEXT("operations")))
-			{
-				Entry.Plan = Plan;
-			}
+			FEntry& Entry = Entries.AddDefaulted_GetRef();
+			Entry.Asset = Asset;
+			Entry.File = File.IsEmpty() ? Result.File : File;
+			Entry.Result = Result;
+			Entry.ExitCode = GetExitCode(Result);
+			Entry.Status = Result.bSucceeded ? Status : TEXT("failed");
+			return Entry;
 		}
 
 		/**
-		 * Directory of the documents: -root, or <Project>/JointScripts.
+		 * Directory of the default documents: -root, or <Project>/JointScripts.
 		 */
 		FString GetDocumentRoot() const
 		{
 			const FString Root = GetParam(TEXT("root"));
-			return Root.IsEmpty() ? UJointScriptingLibrary::GetJointScriptsDirectory() : ToProjectPath(Root);
+			return Root.IsEmpty() ? UJointScriptingLibrary::GetScriptsDirectory() : ToProjectPath(Root);
 		}
 
 		/**
-		 * Default document of a package: <root>/<package path>.joint.json - the same layout as UJointScriptingLibrary::GetDefaultTextFilePath.
+		 * File of a package: its linked file when the asset is linked, else the default document under the root.
 		 */
-		FString GetDefaultDocumentFile(const FString& PackageName) const
+		FString GetAssetFile(const FString& PackageName) const
 		{
+			if (const FString* LinkedFile = GetLinkedManagers().Find(PackageName)) return *LinkedFile;
+
 			FString RelativePath = PackageName;
 			RelativePath.RemoveFromStart(TEXT("/"));
-			return GetDocumentRoot() / RelativePath + TEXT(".joint.json");
+			return FJointTextSync::NormalizePath(GetDocumentRoot() / RelativePath + TEXT(".joint.json"));
 		}
 
 		/**
-		 * Document of a package: its linked document when the asset is linked, else the default document under the root.
-		 */
-		FString GetDocumentFile(const FString& PackageName) const
-		{
-			const FString* LinkedFile = GetLinkedManagers().Find(PackageName);
-			return LinkedFile ? *LinkedFile : GetDefaultDocumentFile(PackageName);
-		}
-
-		/**
-		 * Linked managers from the asset registry: package name -> document.
+		 * Linked Joint managers from the asset registry: package name -> file.
 		 */
 		const TMap<FString, FString>& GetLinkedManagers() const
 		{
-			if (!LinkedManagers.IsSet()) LinkedManagers = UJointScriptingLibrary::GetLinkedJointManagers();
+			if (!LinkedManagers.IsSet())
+			{
+				TMap<FString, FString> Map;
+				for (const FJointLinkedManager& Linked : UJointScriptingLibrary::FindLinkedManagers(FString())) Map.Add(Linked.Asset, Linked.File);
+				LinkedManagers = MoveTemp(Map);
+			}
 			return LinkedManagers.GetValue();
 		}
 
-		static int32 CountOperations(const FEntry& Entry)
+		TArray<FString> GetAssetParam() const
 		{
-			return Entry.Plan.IsValid() ? Entry.Plan->GetArrayField(TEXT("operations")).Num() : 0;
+			TArray<FString> Assets;
+			for (const FString& Asset : SplitList(GetParam(TEXT("asset")))) Assets.AddUnique(ToPackageName(Asset));
+			return Assets;
 		}
 
 	private:
 
+		void RunCreate()
+		{
+			const TArray<FString> Assets = GetAssetParam();
+			if (Assets.Num() == 0) return Fail(TEXT("Pass -asset=<package>[,..]."));
+
+			for (const FString& Asset : Assets)
+			{
+				FJointScriptResult Result;
+				if (UJointManager* Manager = UJointScriptingLibrary::CreateManager(Asset, Result))
+				{
+					FJointScriptResult SaveResult = UJointScriptingLibrary::Save(Manager);
+					SaveResult.Message = Result.Message + TEXT(" ") + SaveResult.Message;
+					Result = SaveResult;
+				}
+				AddEntry(Asset, FString(), Result, TEXT("created"));
+			}
+		}
+
 		void RunCatalog()
 		{
-			const FString Out = GetParam(TEXT("out"));
-			const FString OutputDirectory = Out.IsEmpty() ? GetDocumentRoot() / TEXT("_schema") : ToProjectPath(Out);
-			if (!CheckReportPath(OutputDirectory) || !CheckReportPath(OutputDirectory / TEXT("joint-catalog.json"))
-				|| !CheckReportPath(OutputDirectory / TEXT("joint-text.schema.json"))) return;
+			const FString Path = GetParam(TEXT("path"));
+			const FString OutputDirectory = Path.IsEmpty() ? GetDocumentRoot() / TEXT("_schema") : ToProjectPath(Path);
+			if (!CheckReportPath(OutputDirectory / TEXT("joint-catalog.json")) || !CheckReportPath(OutputDirectory / TEXT("joint-text.schema.json"))) return;
 
-			FEntry& Entry = Entries.AddDefaulted_GetRef();
-			Entry.File = OutputDirectory;
-			Entry.Result = UJointScriptingLibrary::ExportCatalog(Entry.File);
-			Entry.Status = Entry.Result.bSucceeded ? TEXT("exported") : TEXT("failed");
-			Entry.ExitCode = GetExitCode(Entry.Result, false);
+			AddEntry(FString(), OutputDirectory, UJointScriptingLibrary::WriteCatalog(OutputDirectory), TEXT("exported"));
 		}
 
 		/**
-		 * Package names of the Joint managers to export: -asset, the linked managers with -linked, or every Joint manager with -all (optionally under -under).
+		 * Package names of the Joint managers for compile and export: -asset, the linked managers with -linked, or every Joint manager with -all (optionally under -under).
 		 */
-		TArray<FString> CollectExportAssets()
+		TArray<FString> CollectAssets()
 		{
-			TArray<FString> Assets;
-			for (const FString& Asset : SplitList(GetParam(TEXT("asset")))) Assets.AddUnique(ToPackageName(Asset));
+			TArray<FString> Assets = GetAssetParam();
 
 			if (HasSwitch(TEXT("linked")))
 			{
@@ -339,78 +364,70 @@ namespace JointScriptCommandletHelpers
 			return Assets;
 		}
 
-		void RunExport()
+		void RunAssets()
 		{
-			const TArray<FString> Assets = CollectExportAssets();
+			const bool bExport = Op == TEXT("export");
+			const TArray<FString> Assets = CollectAssets();
 
-			if (Assets.Num() == 0)
-			{
-				Fail(JointScriptErrorCodes::InvalidArgument, TEXT("Nothing to export. Pass -asset=<package>[,..], -linked or -all."), ExitCodes::Environment);
-				return;
-			}
+			if (Assets.Num() == 0) return Fail(TEXT("No Joint manager selected. Pass -asset=<package>[,..], -linked or -all."));
 
-			const FString OutPath = GetParam(TEXT("out"));
+			const FString Path = bExport ? GetParam(TEXT("path")) : FString();
+			if (!Path.IsEmpty() && Assets.Num() != 1) return Fail(TEXT("-path can only be used with a single asset."));
 
-			if (!OutPath.IsEmpty() && Assets.Num() != 1)
-			{
-				Fail(JointScriptErrorCodes::InvalidArgument, TEXT("-out can only be used with a single asset."), ExitCodes::Environment);
-				return;
-			}
-
-			FJointTextExportOptions Options;
+			FJointExportOptions Options;
 			Options.bIncludeLayout = !HasSwitch(TEXT("nolayout"));
+			Options.bDryRun = HasSwitch(TEXT("dryrun"));
+			Options.bOverwrite = HasSwitch(TEXT("force"));
+
+			const FString Format = GetParam(TEXT("format"));
+			if (!Format.IsEmpty()) Options.Format = TSoftClassPtr<UJointFileFormat>(FSoftObjectPath(Format));
 
 			for (const FString& Asset : Assets)
 			{
-				const FString Document = OutPath.IsEmpty() ? GetDocumentFile(Asset) : ToProjectPath(OutPath);
-				if (!CheckJsonOutput(Document) || !CheckReportPath(Document)) return;
+				if (bExport && !CheckReportPath(Path.IsEmpty() ? GetAssetFile(Asset) : ToProjectPath(Path))) return;
 			}
 
 			for (const FString& Asset : Assets)
 			{
-				FEntry& Entry = Entries.AddDefaulted_GetRef();
-				Entry.Asset = Asset;
-
 				UJointManager* Manager = LoadManager(Asset);
 
 				if (!Manager)
 				{
-					Entry.Status = TEXT("failed");
-					Entry.Result = FJointScriptResult::Failure(JointScriptErrorCodes::InvalidArgument, FString::Printf(TEXT("[%s] is not a Joint manager asset."), *Asset));
-					Entry.ExitCode = ExitCodes::Environment;
+					AddEntry(Asset, FString(), FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, FString::Printf(TEXT("[%s] is not a Joint manager asset."), *Asset)), FString());
 					continue;
 				}
 
-				const FString LinkedFile = FJointTextSync::GetLinkedFile(Manager);
-				Entry.File = !OutPath.IsEmpty() ? ToProjectPath(OutPath) : !LinkedFile.IsEmpty() ? LinkedFile : GetDefaultDocumentFile(Asset);
-				if (!CheckJsonOutput(Entry.File) || !CheckReportPath(Entry.File)) return;
-
-				//The document is the source of its asset: there is nothing to export.
-				if (OutPath.IsEmpty() && FJointTextSync::IsReadOnlyDocument(Manager, Entry.File))
+				if (!bExport)
 				{
-					Entry.Status = TEXT("skipped");
-					Entry.Result = FJointScriptResult::Success(TEXT("The asset is linked to a read only document; it is not exported."));
+					AddEntry(Asset, FString(), UJointScriptingLibrary::Compile(Manager), TEXT("compiled"));
+					continue;
+				}
+
+				const FString File = Path.IsEmpty() ? GetAssetFile(Asset) : ToProjectPath(Path);
+
+				//The file is the source of its asset: there is nothing to export.
+				if (Path.IsEmpty() && FJointTextSync::IsReadOnlyDocument(Manager, File))
+				{
+					AddEntry(Asset, File, FJointScriptResult::Success(TEXT("The asset is linked to a read only file; it is not exported.")), TEXT("skipped"));
 					continue;
 				}
 
 				FString Before;
-				const bool bExisted = FFileHelper::LoadFileToString(Before, *Entry.File);
+				const bool bExisted = FFileHelper::LoadFileToString(Before, *File);
 
-				Entry.Result = UJointScriptingLibrary::ExportJointManagerToFile(Manager, Entry.File, Options);
-				Entry.ExitCode = GetExitCode(Entry.Result, false);
+				const FJointScriptResult Result = UJointScriptingLibrary::Export(Manager, File, Options);
 
 				FString After;
-				const bool bChanged = !bExisted || !FFileHelper::LoadFileToString(After, *Entry.File) || !After.Equals(Before, ESearchCase::CaseSensitive);
+				const bool bChanged = !bExisted || !FFileHelper::LoadFileToString(After, *File) || !After.Equals(Before, ESearchCase::CaseSensitive);
 
-				Entry.Status = !Entry.Result.bSucceeded ? TEXT("failed") : bChanged ? TEXT("exported") : TEXT("unchanged");
+				AddEntry(Asset, File, Result, Options.bDryRun ? TEXT("planned") : bChanged ? TEXT("exported") : TEXT("unchanged"));
 			}
 		}
 
 		/**
-		 * Document files to work on: -path (files or directories), -asset (their document), the documents of the linked managers with -linked,
-		 * or every document under JointScripts with -all.
+		 * Files for apply and status: -path (files or directories), -asset (their files), the linked files with -linked, or every document under the root with -all.
 		 */
-		TArray<FString> CollectDocumentFiles(TMap<FString, TArray<FString>>& ExpectedAssets)
+		TArray<FString> CollectFiles(TMap<FString, TArray<FString>>& ExpectedAssets)
 		{
 			TArray<FString> Files;
 			TArray<FString> Directories;
@@ -423,30 +440,28 @@ namespace JointScriptCommandletHelpers
 				else Files.AddUnique(FullPath);
 			}
 
-			auto AddAssetDocument = [&Files, &ExpectedAssets](const FString& File, const FString& Asset)
+			auto AddAssetFile = [&Files, &ExpectedAssets](const FString& File, const FString& Asset)
 			{
 				const FString Normalized = FJointTextSync::NormalizePath(File);
 				Files.AddUnique(Normalized);
 				ExpectedAssets.FindOrAdd(Normalized).AddUnique(Asset);
 			};
 
-			for (const FString& Asset : SplitList(GetParam(TEXT("asset"))))
-			{
-				const FString PackageName = ToPackageName(Asset);
-				AddAssetDocument(GetDocumentFile(PackageName), PackageName);
-			}
+			for (const FString& Asset : GetAssetParam()) AddAssetFile(GetAssetFile(Asset), Asset);
 
 			if (HasSwitch(TEXT("linked")))
 			{
-				for (const TPair<FString, FString>& Pair : GetLinkedManagers()) AddAssetDocument(Pair.Value, Pair.Key);
+				for (const TPair<FString, FString>& Pair : GetLinkedManagers()) AddAssetFile(Pair.Value, Pair.Key);
 			}
 
 			if (HasSwitch(TEXT("all"))) Directories.Add(GetDocumentRoot());
 
+			//The files of a directory: the documents that a format reads (by its extensions, without the files it says are not documents).
+
 			for (const FString& Directory : Directories)
 			{
 				TArray<FString> Found;
-				IFileManager::Get().FindFilesRecursive(Found, *Directory, TEXT("*.joint.json"), true, false);
+				IFileManager::Get().FindFilesRecursive(Found, *Directory, TEXT("*"), true, false);
 				Found.Sort();
 
 				for (FString& File : Found)
@@ -455,6 +470,7 @@ namespace JointScriptCommandletHelpers
 
 					//The schema folder holds the catalog and schema.
 					if (File.Contains(TEXT("/_schema/"))) continue;
+					if (!UJointFileFormat::IsDocumentOfAnyFormat(File)) continue;
 
 					Files.AddUnique(File);
 				}
@@ -463,274 +479,130 @@ namespace JointScriptCommandletHelpers
 			return Files;
 		}
 
-		void RunDocuments()
+		void RunFiles()
 		{
+			const bool bStatus = Op == TEXT("status");
+			const bool bValidate = Op == TEXT("validate");
+
 			TMap<FString, TArray<FString>> ExpectedAssets;
-			const TArray<FString> Files = CollectDocumentFiles(ExpectedAssets);
+			const TArray<FString> Files = CollectFiles(ExpectedAssets);
 
-			if (Files.Num() == 0)
-			{
-				Fail(JointScriptErrorCodes::InvalidArgument, TEXT("No document found. Pass -path=<file or dir>[,..], -asset=<package>[,..], -linked or -all."), ExitCodes::Environment);
-				return;
-			}
-
-			const bool bWillRewriteDocuments = Op == TEXT("apply") && !HasSwitch(TEXT("dryrun")) && !HasSwitch(TEXT("noexport"));
-			for (const FString& File : Files)
-			{
-				if ((bWillRewriteDocuments && !CheckJsonOutput(File)) || !CheckReportPath(File)) return;
-			}
+			if (Files.Num() == 0) return Fail(TEXT("No file found. Pass -path=<file or dir>[,..], -asset=<package>[,..], -linked or -all."));
 
 			for (const FString& File : Files)
 			{
-				FEntry& Entry = Entries.AddDefaulted_GetRef();
-				Entry.File = File;
+				if (!CheckReportPath(File)) return;
+			}
+
+			FJointApplyOptions Options;
+			Options.bDryRun = HasSwitch(TEXT("dryrun"));
+			Options.bSave = true;
+			Options.bCreateMissing = HasSwitch(TEXT("create"));
+			Options.bAllowAssetMismatch = HasSwitch(TEXT("allowmismatch"));
+			Options.bAcceptFormatChange = HasSwitch(TEXT("acceptformat"));
+			Options.bWriteBack = !HasSwitch(TEXT("noexport"));
+
+			const FString Format = GetParam(TEXT("format"));
+			if (!Format.IsEmpty()) Options.Format = TSoftClassPtr<UJointFileFormat>(FSoftObjectPath(Format));
+
+			for (const FString& File : Files)
+			{
+				FString Asset;
 
 				if (const TArray<FString>* Assets = ExpectedAssets.Find(File))
 				{
 					if (Assets->Num() > 1)
 					{
-						Entry.Result = FJointScriptResult::Failure(JointScriptErrorCodes::AssetMismatch,
-							FString::Printf(TEXT("[%s] was selected for several assets: %s."), *File, *FString::Join(*Assets, TEXT(", "))));
-						Entry.Status = TEXT("failed");
-						Entry.ExitCode = ExitCodes::Validation;
+						AddEntry(FString(), File, FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput,
+							FString::Printf(TEXT("[%s] was selected for several assets: %s."), *File, *FString::Join(*Assets, TEXT(", ")))), FString());
 						continue;
 					}
 
-					Entry.Asset = (*Assets)[0];
+					Asset = (*Assets)[0];
 				}
 
-				ProcessDocument(Entry);
+				UJointManager* Manager = Asset.IsEmpty() ? nullptr : LoadManager(Asset);
+
+				if (bStatus)
+				{
+					RecordStatus(Asset, File, UJointScriptingLibrary::Status(Manager, File));
+					continue;
+				}
+
+				if (bValidate)
+				{
+					//Check and compile only: nothing is applied, saved, written or recorded.
+					const FJointScriptResult Result = UJointScriptingLibrary::Validate(Manager, File);
+					AddEntry(Result.Manager ? Result.Manager->GetPackage()->GetName() : Asset, File, Result, TEXT("valid"));
+					continue;
+				}
+
+				const FJointScriptResult Result = UJointScriptingLibrary::Apply(Manager, File, Options);
+				const FString ResultAsset = Result.Manager ? Result.Manager->GetPackage()->GetName() : Asset;
+				const int32 OperationCount = Result.CountOperations();
+
+				AddEntry(ResultAsset, File, Result, Options.bDryRun
+					? (OperationCount == 0 ? TEXT("upToDate") : TEXT("planned"))
+					: Result.bCreated ? TEXT("created") : OperationCount == 0 ? TEXT("upToDate") : TEXT("applied"));
 			}
 		}
 
-		void ProcessDocument(FEntry& Entry)
+		void RecordStatus(const FString& Asset, const FString& File, const FJointScriptResult& Result)
 		{
-			const bool bIsApply = Op == TEXT("apply");
-			const bool bIsValidate = Op == TEXT("validate");
-			const bool bIsStatus = Op == TEXT("status");
+			const FString ResultAsset = Result.Manager ? Result.Manager->GetPackage()->GetName() : Asset;
+			FEntry& Entry = AddEntry(ResultAsset, File, Result, CamelCase(EnumName(Result.State)));
 
-			auto SetFailure = [&Entry, bIsApply](const FJointScriptResult& Result)
+			//A comparison that found a difference is a validation failure.
+			if (Result.bSucceeded && Result.State != EJointLinkState::InSync)
 			{
-				Entry.Result = Result;
-				Entry.Status = TEXT("failed");
-				Entry.ExitCode = GetExitCode(Result, !bIsApply);
-			};
-
-			FString Text;
-			const FJointScriptResult ReadResult = UJointScriptingLibrary::ReadDocumentFile(Entry.File, Text);
-
-			if (!ReadResult.bSucceeded)
-			{
-				SetFailure(ReadResult);
-				return;
+				Entry.ExitCode = ExitCodes::Validation;
+				Entry.Status = Result.State == EJointLinkState::MissingAsset ? TEXT("assetMissing") : CamelCase(EnumName(Result.State));
 			}
-
-			FJointTextDocument Document;
-			TArray<FJointScriptMessage> ReadMessages;
-
-			if (!FJointTextReader::Read(Text, Document, ReadMessages))
+			else if (!Result.bSucceeded && Result.State == EJointLinkState::FormatChanged)
 			{
-				FJointScriptResult Result = FJointScriptResult::Failure(JointScriptErrorCodes::InvalidText, TEXT("The text is not a valid Joint text document."));
-				Result.Messages = MoveTemp(ReadMessages);
-				SetFailure(Result);
-				return;
-			}
-
-			const FString DocumentAsset = ToPackageName(Document.Asset);
-			if (!Entry.Asset.IsEmpty() && Entry.Asset != DocumentAsset)
-			{
-				SetFailure(FJointScriptResult::Failure(JointScriptErrorCodes::AssetMismatch,
-					FString::Printf(TEXT("[%s] names [%s], but the selected asset is [%s]."), *Entry.File, *DocumentAsset, *Entry.Asset)));
-				return;
-			}
-
-			Entry.Asset = DocumentAsset;
-
-			UJointManager* Manager = LoadManager(Entry.Asset);
-			bool bCreated = false;
-
-			if (!Manager)
-			{
-				if (bIsStatus)
-				{
-					Entry.Status = TEXT("assetMissing");
-					Entry.Result = FJointScriptResult::Failure(JointScriptErrorCodes::InvalidArgument, FString::Printf(TEXT("[%s] doesn't exist."), *Entry.Asset));
-					Entry.ExitCode = ExitCodes::Validation;
-					return;
-				}
-
-				const bool bDryRun = bIsValidate || HasSwitch(TEXT("dryrun"));
-
-				if (!bDryRun && !HasSwitch(TEXT("create")))
-				{
-					SetFailure(FJointScriptResult::Failure(JointScriptErrorCodes::InvalidArgument,
-						FString::Printf(TEXT("[%s] doesn't exist. Pass -create to create it."), *Entry.Asset)));
-					return;
-				}
-
-				//Validation and dry runs work on a manager that only lives in memory. It is never saved.
-				FJointScriptResult CreateResult;
-				Manager = UJointScriptingLibrary::CreateJointManager(Entry.Asset, CreateResult);
-
-				if (!Manager)
-				{
-					SetFailure(CreateResult);
-					return;
-				}
-
-				bCreated = true;
-			}
-
-			FJointTextApplyOptions Options;
-			Options.bCompile = true;
-			Options.bDryRun = bIsStatus || (bIsValidate && !HasSwitch(TEXT("compile"))) || (bIsApply && HasSwitch(TEXT("dryrun")));
-
-			FString PlanText;
-			const bool bValidateCompile = bIsValidate && HasSwitch(TEXT("compile"));
-			const FJointScriptResult ApplyResult = FJointTextApplier::Apply(Manager, Document, Options, PlanText, bValidateCompile);
-			SetPlan(Entry, PlanText);
-
-			if (!ApplyResult.bSucceeded)
-			{
-				SetFailure(ApplyResult);
-				return;
-			}
-
-			Entry.Result = ApplyResult;
-			Entry.Result.Messages.Insert(ReadResult.Messages, 0);
-			const int32 OperationCount = CountOperations(Entry);
-
-			if (bIsStatus)
-			{
-				Entry.Status = OperationCount == 0 ? TEXT("inSync") : TEXT("drift");
-				Entry.ExitCode = OperationCount == 0 ? ExitCodes::Success : ExitCodes::Validation;
-
-				if (OperationCount == 0) FJointTextSync::RecordSyncedIfLinked(Manager, Entry.File, Text);
-				return;
-			}
-
-			if (bIsValidate)
-			{
-				Entry.Status = TEXT("valid");
-				return;
-			}
-
-			if (Options.bDryRun)
-			{
-				Entry.Status = OperationCount == 0 ? TEXT("upToDate") : TEXT("planned");
-				return;
-			}
-
-			if (OperationCount == 0 && !bCreated)
-			{
-				Entry.Status = TEXT("upToDate");
-			}
-			else
-			{
-				//The apply has compiled the manager already when it changed anything.
-				const FJointScriptResult SaveResult = UJointScriptingLibrary::SaveJointManager(Manager, OperationCount == 0);
-
-				if (!SaveResult.bSucceeded)
-				{
-					FJointScriptResult Result = SaveResult;
-					Result.Messages.Insert(ApplyResult.Messages, 0);
-					SetFailure(Result);
-					return;
-				}
-
-				Entry.Status = bCreated ? TEXT("created") : TEXT("applied");
-			}
-
-			//The saved manager holds what the document holds, so the editor won't apply it again or refuse to export over it.
-			FJointTextSync::RecordSyncedIfLinked(Manager, Entry.File, Text);
-
-			//Text first: write the document back in the canonical form, with the guids and text keys the apply has decided.
-			//A read only document stays as it was written.
-			if (!HasSwitch(TEXT("noexport")) && !FJointTextSync::IsReadOnlyDocument(Manager, Entry.File))
-			{
-				const FJointScriptResult ExportResult = UJointScriptingLibrary::ExportJointManagerToFile(Manager, Entry.File, FJointTextExportOptions());
-
-				if (!ExportResult.bSucceeded)
-				{
-					FJointScriptResult Result = ExportResult;
-					Result.Message = (Entry.Status == TEXT("upToDate") ? FString(TEXT("The asset was up to date. ")) : FString(TEXT("The asset was saved. ")))
-						+ TEXT("The canonical document could not be written. ") + ExportResult.Message;
-					Result.Messages.Insert(Entry.Result.Messages, 0);
-					SetFailure(Result);
-					Entry.Status = TEXT("documentWriteFailed");
-					Entry.ExitCode = ExitCodes::Apply;
-				}
+				Entry.Status = TEXT("formatChanged");
 			}
 		}
 
 		/**
-		 * Link the -asset managers to their documents (-path for a single asset, else the default document), or unlink them. Saves the managers.
+		 * Link the -asset managers to their files (-path for a single asset, else the default document), or unlink them. Saves the managers.
 		 */
 		void RunLink(const bool bLink)
 		{
-			TArray<FString> Assets;
-			for (const FString& Asset : SplitList(GetParam(TEXT("asset")))) Assets.AddUnique(ToPackageName(Asset));
-
-			if (Assets.Num() == 0)
-			{
-				Fail(JointScriptErrorCodes::InvalidArgument, TEXT("Pass -asset=<package>[,..]."), ExitCodes::Environment);
-				return;
-			}
+			const TArray<FString> Assets = GetAssetParam();
+			if (Assets.Num() == 0) return Fail(TEXT("Pass -asset=<package>[,..]."));
 
 			const FString Path = GetParam(TEXT("path"));
+			if (!Path.IsEmpty() && Assets.Num() != 1) return Fail(TEXT("-path can only be used with a single asset."));
 
-			if (!Path.IsEmpty() && Assets.Num() != 1)
-			{
-				Fail(JointScriptErrorCodes::InvalidArgument, TEXT("-path can only be used with a single asset."), ExitCodes::Environment);
-				return;
-			}
-
-			for (const FString& Asset : Assets)
-			{
-				const FString Document = bLink ? (Path.IsEmpty() ? GetDefaultDocumentFile(Asset) : ToProjectPath(Path)) : GetLinkedManagers().FindRef(Asset);
-				if (!CheckReportPath(Document)) return;
-			}
+			FJointLinkOptions Options;
+			Options.bReadOnly = HasSwitch(TEXT("readonly"));
+			const FString Format = GetParam(TEXT("format"));
+			if (!Format.IsEmpty()) Options.Format = TSoftClassPtr<UJointFileFormat>(FSoftObjectPath(Format));
 
 			for (const FString& Asset : Assets)
 			{
-				FEntry& Entry = Entries.AddDefaulted_GetRef();
-				Entry.Asset = Asset;
-
 				UJointManager* Manager = LoadManager(Asset);
 
 				if (!Manager)
 				{
-					Entry.Status = TEXT("failed");
-					Entry.Result = FJointScriptResult::Failure(JointScriptErrorCodes::InvalidArgument, FString::Printf(TEXT("[%s] is not a Joint manager asset."), *Asset));
-					Entry.ExitCode = ExitCodes::Environment;
+					AddEntry(Asset, FString(), FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, FString::Printf(TEXT("[%s] is not a Joint manager asset."), *Asset)), FString());
 					continue;
 				}
 
-				Entry.File = bLink ? (!Path.IsEmpty() ? ToProjectPath(Path) : GetDefaultDocumentFile(Asset)) : FJointTextSync::GetLinkedFile(Manager);
-				if (!CheckReportPath(Entry.File)) return;
+				const FString File = bLink ? (Path.IsEmpty() ? GetAssetFile(Asset) : ToProjectPath(Path)) : FJointTextSync::GetLinkedFile(Manager);
+				if (!CheckReportPath(File)) return;
 
-				const bool bReadOnly = bLink && HasSwitch(TEXT("readonly"));
+				FJointScriptResult Result = bLink ? UJointScriptingLibrary::Link(Manager, File, Options) : UJointScriptingLibrary::Unlink(Manager);
 
-				Entry.Result = bLink
-					? UJointScriptingLibrary::LinkJointManagerToTextFile(Manager, Entry.File, !bReadOnly)
-					: UJointScriptingLibrary::UnlinkJointManager(Manager);
-
-				if (bReadOnly && Entry.Result.bSucceeded)
+				if (Result.bSucceeded && Manager->GetPackage()->IsDirty())
 				{
-					FJointScriptResult ReadOnlyResult = UJointScriptingLibrary::SetLinkedTextFileReadOnly(Manager, true);
-					ReadOnlyResult.Messages.Insert(Entry.Result.Messages, 0);
-					Entry.Result = ReadOnlyResult;
-				}
-
-				if (Entry.Result.bSucceeded && Manager->GetPackage()->IsDirty())
-				{
-					const FJointScriptResult SaveResult = UJointScriptingLibrary::SaveJointManager(Manager, false);
+					FJointScriptResult SaveResult = UJointScriptingLibrary::Save(Manager);
 
 					if (!SaveResult.bSucceeded)
 					{
-						FJointScriptResult Result = SaveResult;
-						Result.Messages.Insert(Entry.Result.Messages, 0);
-						Entry.Result = Result;
+						SaveResult.Messages.Insert(Result.Messages, 0);
+						Result = SaveResult;
 					}
 					else if (bLink)
 					{
@@ -738,8 +610,7 @@ namespace JointScriptCommandletHelpers
 					}
 				}
 
-				Entry.ExitCode = GetExitCode(Entry.Result, false);
-				Entry.Status = !Entry.Result.bSucceeded ? TEXT("failed") : bLink ? TEXT("linked") : TEXT("unlinked");
+				AddEntry(Asset, File, Result, bLink ? TEXT("linked") : TEXT("unlinked"));
 			}
 		}
 
@@ -758,7 +629,7 @@ namespace JointScriptCommandletHelpers
 				Results.Add(MakeShared<FJsonValueObject>(Entry.ToJson()));
 
 				const FString Target = !Entry.Asset.IsEmpty() ? Entry.Asset : Entry.File;
-				const int32 OperationCount = CountOperations(Entry);
+				const int32 OperationCount = Entry.Result.CountOperations();
 
 				//Failures are warnings: an error log would make the engine replace the exit code with 1.
 				if (Entry.ExitCode == ExitCodes::Success)
@@ -768,14 +639,16 @@ namespace JointScriptCommandletHelpers
 				}
 				else
 				{
-					const FString Code = Entry.Result.ErrorCode.IsNone() ? FString() : TEXT(" ") + Entry.Result.ErrorCode.ToString();
+					const FString Code = Entry.Result.ErrorCode == EJointScriptErrorCode::None ? FString() : TEXT(" ") + EnumName(Entry.Result.ErrorCode);
 					UE_LOG(LogJointEditor, Warning, TEXT("JointScript %s [%s] %s%s: %s"), *Op, *Target, *Entry.Status, *Code, *Entry.Result.Message);
 				}
 
 				for (const FJointScriptMessage& Message : Entry.Result.Messages)
 				{
 					if (Message.Severity == EJointScriptMessageSeverity::Info) continue;
-					UE_LOG(LogJointEditor, Warning, TEXT("    %s: %s"), SeverityToString(Message.Severity), *Message.Message);
+
+					const FString Position = Message.File.IsEmpty() ? FString() : FString::Printf(TEXT("%s:%d:%d: "), *Message.File, Message.Line, Message.Column);
+					UE_LOG(LogJointEditor, Warning, TEXT("    %s: %s%s"), SeverityToString(Message.Severity), *Position, *Message.Message);
 				}
 			}
 
@@ -824,8 +697,8 @@ UJointScriptCommandlet::UJointScriptCommandlet()
 	//Each failure is logged with its messages already. The summary would repeat them.
 	ShowErrorCount = false;
 
-	HelpDescription = TEXT("Export, apply, validate and check the Joint text documents (JointScripts) without opening the editor.");
-	HelpUsage = TEXT("-run=JointScript -op=<export|apply|validate|status|catalog|link|unlink> [-asset=<package>[,..]|-path=<file or dir>[,..]|-linked|-all] [-dryrun] [-create] [-compile] [-report=<file>]");
+	HelpDescription = TEXT("Run the Joint scripting operations (create, compile, export, apply, status, catalog, link, unlink) without opening the editor.");
+	HelpUsage = TEXT("-run=JointScript -op=<create|compile|export|apply|validate|status|catalog|link|unlink> [-asset=<package>[,..]|-path=<file or dir>[,..]|-linked|-all] [-dryrun] [-create] [-format=<class>] [-force] [-report=<file>]");
 }
 
 int32 UJointScriptCommandlet::Main(const FString& Params)

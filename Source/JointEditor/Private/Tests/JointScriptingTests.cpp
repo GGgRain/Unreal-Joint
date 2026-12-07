@@ -10,9 +10,9 @@
 #include "JointManagerFactory.h"
 #include "Editor/Script/JointScriptingLibrary.h"
 #include "Editor/Text/JointCatalogExporter.h"
+#include "Editor/Text/JointTextSync.h"
 #include "Misc/AutomationTest.h"
 #include "Node/Derived/JN_Foundation.h"
-#include "Script/JointScriptLinker.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -111,44 +111,24 @@ bool FJointScriptingDedicatedEdClassTest::RunTest(const FString& Parameters)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointScriptingParserOptionsTest, "Joint.Editor.Scripting.ParserInstanceKeepsSavedOptions", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
-
-bool FJointScriptingParserOptionsTest::RunTest(const FString& Parameters)
-{
-	UJointScriptingTestParser* Parser = NewObject<UJointScriptingTestParser>(GetTransientPackage());
-	Parser->TestOption = 42;
-
-	FJointScriptLinkerParserData ParserData;
-	ParserData.SaveParserInstance(Parser);
-
-	const UJointScriptingTestParser* Created = Cast<UJointScriptingTestParser>(ParserData.CreateParserInstance());
-
-	if (!TestNotNull(TEXT("Parser instance is created"), Created)) return false;
-
-	TestTrue(TEXT("Created parser is not the CDO"), Created != GetDefault<UJointScriptingTestParser>());
-	TestEqual(TEXT("Saved option is restored"), Created->TestOption, 42);
-
-	return true;
-}
-
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointScriptingCompileTest, "Joint.Editor.Scripting.CompileJointManager", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FJointScriptingCompileTest::RunTest(const FString& Parameters)
 {
-	const FJointScriptResult NullResult = UJointScriptingLibrary::CompileJointManager(nullptr);
+	const FJointScriptResult NullResult = UJointScriptingLibrary::Compile(nullptr);
 	TestFalse(TEXT("Null manager fails"), NullResult.bSucceeded);
-	TestTrue(TEXT("Null manager error code"), NullResult.ErrorCode == JointScriptErrorCodes::InvalidArgument);
+	TestTrue(TEXT("Null manager error code"), NullResult.ErrorCode == EJointScriptErrorCode::InvalidInput);
 
 	UJointManager* ManagerWithoutGraph = NewObject<UJointManager>(GetTransientPackage());
 	TestTrue(TEXT("Manager without graph error code"),
-		UJointScriptingLibrary::CompileJointManager(ManagerWithoutGraph).ErrorCode == JointScriptErrorCodes::MissingGraph);
+		UJointScriptingLibrary::Compile(ManagerWithoutGraph).ErrorCode == EJointScriptErrorCode::InvalidInput);
 
 	UJointManager* Manager = JointScriptingTests::CreateTransientJointManager();
 	UJointEdGraphNode* BaseNode = UJointEditorFunctionLibrary::AddBaseNode(Manager, nullptr, UJN_Foundation::StaticClass(), FVector2D::ZeroVector);
 
 	if (!TestNotNull(TEXT("Foundation node is created"), BaseNode)) return false;
 
-	const FJointScriptResult CleanResult = UJointScriptingLibrary::CompileJointManager(Manager);
+	const FJointScriptResult CleanResult = UJointScriptingLibrary::Compile(Manager);
 	TestTrue(TEXT("Graph without errors compiles"), CleanResult.bSucceeded);
 	TestEqual(TEXT("No error messages"), CleanResult.CountMessages(EJointScriptMessageSeverity::Error), 0);
 
@@ -156,9 +136,9 @@ bool FJointScriptingCompileTest::RunTest(const FString& Parameters)
 
 	if (!TestNotNull(TEXT("Error fragment is created"), ErrorFragment)) return false;
 
-	const FJointScriptResult ErrorResult = UJointScriptingLibrary::CompileJointManager(Manager);
+	const FJointScriptResult ErrorResult = UJointScriptingLibrary::Compile(Manager);
 	TestFalse(TEXT("Graph with an error fails"), ErrorResult.bSucceeded);
-	TestTrue(TEXT("Compile failure error code"), ErrorResult.ErrorCode == JointScriptErrorCodes::CompileFailed);
+	TestTrue(TEXT("Compile failure error code"), ErrorResult.ErrorCode == EJointScriptErrorCode::CompileFailed);
 
 	const FGuid ErrorNodeGuid = ErrorFragment->GetCastedNodeInstance()->GetNodeGuid();
 	TestTrue(TEXT("Error message points the reporting node"), ErrorResult.Messages.ContainsByPredicate([&ErrorNodeGuid](const FJointScriptMessage& Msg)
@@ -174,11 +154,11 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointScriptingSaveTest, "Joint.Editor.Scriptin
 bool FJointScriptingSaveTest::RunTest(const FString& Parameters)
 {
 	TestTrue(TEXT("Null manager error code"),
-		UJointScriptingLibrary::SaveJointManager(nullptr).ErrorCode == JointScriptErrorCodes::InvalidArgument);
+		UJointScriptingLibrary::Save(nullptr).ErrorCode == EJointScriptErrorCode::InvalidInput);
 
 	UJointManager* Manager = JointScriptingTests::CreateTransientJointManager();
 	TestTrue(TEXT("Transient manager is not saved"),
-		UJointScriptingLibrary::SaveJointManager(Manager).ErrorCode == JointScriptErrorCodes::TransientPackage);
+		UJointScriptingLibrary::Save(Manager).ErrorCode == EJointScriptErrorCode::InvalidInput);
 
 	return true;
 }
@@ -246,12 +226,12 @@ bool FJointScriptingExportTextTest::RunTest(const FString& Parameters)
 		SecondNode, UJointEditorFunctionLibrary::GetInputPin(SecondNode));
 
 	FString Text;
-	const FJointScriptResult Result = UJointScriptingLibrary::ExportJointManagerToText(Manager, FJointTextExportOptions(), Text);
+	const FJointScriptResult Result = UJointScriptingLibrary::ExportText(Manager, FJointExportOptions(), Text);
 
 	if (!TestTrue(TEXT("Export succeeds"), Result.bSucceeded)) return false;
 
 	FString TextAgain;
-	UJointScriptingLibrary::ExportJointManagerToText(Manager, FJointTextExportOptions(), TextAgain);
+	UJointScriptingLibrary::ExportText(Manager, FJointExportOptions(), TextAgain);
 	TestEqual(TEXT("Export is deterministic"), TextAgain, Text);
 	TestFalse(TEXT("Canonical text uses LF only"), Text.Contains(TEXT("\r")));
 
@@ -325,16 +305,16 @@ bool FJointScriptingExportTextTest::RunTest(const FString& Parameters)
 	}
 	TestTrue(TEXT("Link between the base nodes is written"), bFoundLink);
 
-	FJointTextExportOptions NoLayout;
+	FJointExportOptions NoLayout;
 	NoLayout.bIncludeLayout = false;
 	FString TextWithoutLayout;
-	UJointScriptingLibrary::ExportJointManagerToText(Manager, NoLayout, TextWithoutLayout);
+	UJointScriptingLibrary::ExportText(Manager, NoLayout, TextWithoutLayout);
 	TestFalse(TEXT("Layout can be excluded"), TextWithoutLayout.Contains(TEXT("\"layout\"")));
 
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointScriptingExportPathTest, "Joint.Editor.Scripting.GetDefaultTextFilePath", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointScriptingExportPathTest, "Joint.Editor.Scripting.DefaultFile", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FJointScriptingExportPathTest::RunTest(const FString& Parameters)
 {
@@ -342,7 +322,7 @@ bool FJointScriptingExportPathTest::RunTest(const FString& Parameters)
 	UJointManager* Manager = NewObject<UJointManager>(Package, TEXT("JM_PathTest"), RF_Transient);
 
 	const FString Expected = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / TEXT("JointScripts/Game/JointScriptingTests/JM_PathTest.joint.json"));
-	TestEqual(TEXT("Default path mirrors the package path"), UJointScriptingLibrary::GetDefaultTextFilePath(Manager), Expected);
+	TestEqual(TEXT("Default path mirrors the package path"), FJointTextSync::GetDefaultFile(Manager->GetPackage()->GetName()), Expected);
 
 	Manager->MarkAsGarbage();
 	Package->MarkAsGarbage();

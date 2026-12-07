@@ -646,6 +646,7 @@ void UJointEdGraphSchema::GetContextMenuActions(UToolMenu* Menu, UGraphNodeConte
 		NodeActionSection.AddMenuEntry(FGraphEditorCommands::Get().ExpandNodes);
 		if (const UJointEdGraphNode* CastedNode = Cast<UJointEdGraphNode>(Context->Node); CastedNode && !CastedNode->IsSubNode()) NodeActionSection.AddMenuEntry(FGraphEditorCommands::Get().BreakNodeLinks);
 		if (Context->Node->bCanRenameNode) NodeActionSection.AddMenuEntry(FGenericCommands::Get().Rename);
+		if (const UJointEdGraphNode* CastedNode = Cast<UJointEdGraphNode>(Context->Node); CastedNode && CastedNode->GetNodeSource().IsSet()) NodeActionSection.AddMenuEntry(FJointEditorCommands::Get().OpenNodeSource);
 	}
 
 	FToolMenuSection& DebugActionSection = Menu->AddSection("DebugActionsMenu",LOCTEXT("DebugActionsMenuHeader", "Debug Actions"));
@@ -663,9 +664,6 @@ void UJointEdGraphSchema::GetContextMenuActions(UToolMenu* Menu, UGraphNodeConte
 		DissolveSolidifyActionsSection.AddMenuEntry(FJointEditorCommands::Get().DissolveExactSubNodeIntoParentNode);
 		DissolveSolidifyActionsSection.AddMenuEntry(FJointEditorCommands::Get().DissolveOnlySubNodesIntoParentNode);
 		DissolveSolidifyActionsSection.AddMenuEntry(FJointEditorCommands::Get().SolidifySubNodesFromParentNode);
-		
-		FToolMenuSection& ScriptActionsSection = Menu->AddSection("ScriptActionsMenu",LOCTEXT("ScriptActionsMenuHeader", "Script Actions"));
-		ScriptActionsSection.AddMenuEntry(FJointEditorCommands::Get().UnlinkScriptFromSelectedNodes);
 		
 		FToolMenuSection& PresetActionsSection = Menu->AddSection("PresetActionsMenu",LOCTEXT("PresetActionsMenuHeader", "Preset Actions"));
 		PresetActionsSection.AddMenuEntry(FJointEditorCommands::Get().CreateNodePresetFromSelectedBaseNode);

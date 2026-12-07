@@ -12,7 +12,6 @@
 #include "JointManagerActions.h"
 #include "JointBuildPresetActions.h"
 #include "JointNodePresetActions.h"
-#include "JointScriptParserActions.h"
 
 #include "JointGraphPinSlateFactory.h"
 #include "JointGraphNodeSlateFactory.h"
@@ -39,6 +38,8 @@
 #include "Sequencer/JointMovieTrackEditor.h"
 #include "UObject/CoreRedirects.h"
 #include "Editor/Text/JointTextSync.h"
+#include "Editor/FileLink/SJointFileLinksTab.h"
+#include "Editor/FileLink/JointFileLinkUI.h"
 
 #define LOCTEXT_NAMESPACE "JointEditorModule"
 
@@ -60,7 +61,8 @@ void FJointEditorModule::StartupModule()
 
 	RegisterModuleCommand();
 
-	JointTextSourceTagHandle = FJointTextSync::RegisterAssetRegistryTags();
+	JointFileLinkTagHandle = FJointTextSync::RegisterAssetRegistryTags();
+	FJointFileLinkUI::RegisterMessageLog();
 
 	FJointEditorStyle::ResetToDefault();
 
@@ -77,8 +79,8 @@ void FJointEditorModule::StartupModule()
 	JointManagementTabHandler = FJointManagementTabHandler::MakeInstance();
 
 	JointManagementTabHandler->AddSubTab(FJointManagementTab_JointEditorUtilityTab::MakeInstance());
-	JointManagementTabHandler->AddSubTab(FJointManagementTab_JointEditorScriptLinkerTab::MakeInstance());
 	JointManagementTabHandler->AddSubTab(FJointManagementTab_NodeClassManagementTab::MakeInstance());
+	JointManagementTabHandler->AddSubTab(FJointManagementTab_FileLinks::MakeInstance());
 
 	JointNodeStyleFactory = MakeShareable(new FJointGraphNodeSlateFactory);
 	JointGraphPinFactory = MakeShareable(new FJointGraphPinSlateFactory);
@@ -113,7 +115,8 @@ void FJointEditorModule::StartupModule()
 
 void FJointEditorModule::ShutdownModule()
 {
-	FJointTextSync::UnregisterAssetRegistryTags(JointTextSourceTagHandle);
+	FJointTextSync::UnregisterAssetRegistryTags(JointFileLinkTagHandle);
+	FJointFileLinkUI::UnregisterMessageLog();
 
 	FlushClassCaches();
 
@@ -153,7 +156,6 @@ void FJointEditorModule::RegisterAssetTools()
 	RegisterAssetTypeAction(AssetTools, MakeShareable(new FJointManagerActions(AssetCategory)));
 	RegisterAssetTypeAction(AssetTools, MakeShareable(new FJointFragmentActions(AssetCategory)));
 	RegisterAssetTypeAction(AssetTools, MakeShareable(new FJointBuildPresetActions(AssetCategory)));
-	RegisterAssetTypeAction(AssetTools, MakeShareable(new FJointScriptParserActions(AssetCategory)));
 	RegisterAssetTypeAction(AssetTools, MakeShareable(new FJointNodePresetActions(AssetCategory)));
 }
 
@@ -375,25 +377,6 @@ void FJointEditorModule::RegisterClassLayout()
 	                                                FOnGetPropertyTypeCustomizationInstance::CreateStatic(
 		                                                &FJointNodePointerStructCustomization::MakeInstance));
 	
-	PropertyModule.RegisterCustomPropertyTypeLayout(JointScriptLinkerFileEntryLayoutName,
-	                                                FOnGetPropertyTypeCustomizationInstance::CreateStatic(
-		                                                &FJointScriptLinkerFileEntryCustomization::MakeInstance));
-	
-	
-	PropertyModule.RegisterCustomPropertyTypeLayout(JointScriptLinkerDataElementLayoutName,
-	                                                FOnGetPropertyTypeCustomizationInstance::CreateStatic(
-		                                                &FJointScriptLinkerDataElementCustomization::MakeInstance));
-		                                                
-	
-	PropertyModule.RegisterCustomPropertyTypeLayout(JointScriptLinkerMappingLayoutName,
-	                                                FOnGetPropertyTypeCustomizationInstance::CreateStatic(
-		                                                &FJointScriptLinkerMappingCustomization::MakeInstance));
-	
-	
-	PropertyModule.RegisterCustomPropertyTypeLayout(JointScriptLinkerDataLayoutName,
-	                                                FOnGetPropertyTypeCustomizationInstance::CreateStatic(
-		                                                &FJointScriptLinkerDataCustomization::MakeInstance));
-	
 	PropertyModule.NotifyCustomizationModuleChanged();
 		                                                
 }
@@ -414,10 +397,6 @@ void FJointEditorModule::CacheClassLayoutNames()
 	JointBuildPresetLayoutName = UJointBuildPreset::StaticClass()->GetFName();
 	JointNodePresetLayoutName = UJointNodePreset::StaticClass()->GetFName();
 	JointNodePointerLayoutName = FJointNodePointer::StaticStruct()->GetFName();
-	JointScriptLinkerFileEntryLayoutName = FJointScriptLinkerFileEntry::StaticStruct()->GetFName();
-	JointScriptLinkerDataElementLayoutName = FJointScriptLinkerDataElement::StaticStruct()->GetFName();
-	JointScriptLinkerMappingLayoutName = FJointScriptLinkerMapping::StaticStruct()->GetFName();
-	JointScriptLinkerDataLayoutName = FJointScriptLinkerData::StaticStruct()->GetFName();
 	bClassLayoutNamesCached = true;
 }
 
@@ -449,14 +428,6 @@ void FJointEditorModule::UnregisterClassLayout()
 	PropertyModule->UnregisterCustomClassLayout(JointNodePresetLayoutName);
 
 	PropertyModule->UnregisterCustomPropertyTypeLayout(JointNodePointerLayoutName);
-	
-	PropertyModule->UnregisterCustomPropertyTypeLayout(JointScriptLinkerFileEntryLayoutName);
-	
-	PropertyModule->UnregisterCustomPropertyTypeLayout(JointScriptLinkerDataElementLayoutName);
-	
-	PropertyModule->UnregisterCustomPropertyTypeLayout(JointScriptLinkerMappingLayoutName);
-	
-	PropertyModule->UnregisterCustomPropertyTypeLayout(JointScriptLinkerDataLayoutName);
 }
 
 

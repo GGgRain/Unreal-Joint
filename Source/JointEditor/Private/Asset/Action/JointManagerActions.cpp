@@ -16,8 +16,11 @@
 #include "EditorWidget/SJointGraphPreviewer.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Markdown/SJointMDSlate_Admonitions.h"
-#include "Script/JointScriptSettings.h"
 #include "Thumbnail/JointManagerThumbnailRenderer.h"
+#include "Editor/FileLink/JointFileLinkUI.h"
+#include "Editor/FileLink/SJointFileLinkDialog.h"
+#include "Editor/Script/JointScriptingLibrary.h"
+#include "Editor/Text/JointTextSync.h"
 
 
 FJointManagerActions::FJointManagerActions(EAssetTypeCategories::Type InAssetCategory) :
@@ -46,6 +49,58 @@ void FJointManagerActions::GetActions(const TArray<UObject*>& InObjects, FMenuBu
 			FExecuteAction::CreateSP(this, &FJointManagerActions::CaptureThumbnailFromGraph, GetTypedWeakObjectPtrs<UJointManager>(InObjects))
 		)
 	);
+
+	const TArray<TWeakObjectPtr<UJointManager>> Managers = GetTypedWeakObjectPtrs<UJointManager>(InObjects);
+	const bool bSingle = Managers.Num() == 1;
+	const bool bAnyLinked = Managers.ContainsByPredicate([](const TWeakObjectPtr<UJointManager>& Manager) { return Manager.IsValid() && UJointScriptingLibrary::GetLink(Manager.Get()).IsLinked(); });
+
+	MenuBuilder.BeginSection("JointFileLink", NSLOCTEXT("AssetTypeActions", "JointManager_FileSection", "Joint File Link"));
+
+	if (bSingle)
+	{
+		MenuBuilder.AddMenuEntry(
+			NSLOCTEXT("AssetTypeActions", "JointManager_LinkToFile", "Link to File..."),
+			NSLOCTEXT("AssetTypeActions", "JointManager_LinkToFileTooltip", "Link the Joint manager to a file with the format that reads it. The editor then keeps them in sync."),
+			FSlateIcon(FJointEditorStyle::GetUEEditorSlateStyleSetName(), "Icons.Link"),
+			FUIAction(FExecuteAction::CreateLambda([Managers]() { if (Managers[0].IsValid()) SJointFileLinkDialog::Open(SJointFileLinkDialog::EMode::Link, Managers[0].Get()); })));
+
+		MenuBuilder.AddMenuEntry(
+			NSLOCTEXT("AssetTypeActions", "JointManager_ExportToFile", "Export to File..."),
+			NSLOCTEXT("AssetTypeActions", "JointManager_ExportToFileTooltip", "Write the Joint manager to a file with a format (ex, a new .jdsl file), without linking it."),
+			FSlateIcon(FJointEditorStyle::GetUEEditorSlateStyleSetName(), "Icons.Save"),
+			FUIAction(FExecuteAction::CreateLambda([Managers]() { if (Managers[0].IsValid()) SJointFileLinkDialog::Open(SJointFileLinkDialog::EMode::Export, Managers[0].Get()); })));
+	}
+
+	if (bAnyLinked)
+	{
+		const auto ForEachLinked = [Managers](TFunction<void(UJointManager*)> Action)
+		{
+			for (const TWeakObjectPtr<UJointManager>& Manager : Managers)
+			{
+				if (Manager.IsValid() && UJointScriptingLibrary::GetLink(Manager.Get()).IsLinked()) Action(Manager.Get());
+			}
+		};
+
+		MenuBuilder.AddMenuEntry(
+			NSLOCTEXT("AssetTypeActions", "JointManager_ApplyLinkedFile", "Apply Linked File..."),
+			NSLOCTEXT("AssetTypeActions", "JointManager_ApplyLinkedFileTooltip", "Apply the linked file after a dry run that shows what changes. Not saved."),
+			FSlateIcon(FJointEditorStyle::GetUEEditorSlateStyleSetName(), "Icons.Import"),
+			FUIAction(FExecuteAction::CreateLambda([ForEachLinked]() { ForEachLinked([](UJointManager* Manager) { FJointFileLinkUI::ApplyWithPreview(Manager); }); })));
+
+		MenuBuilder.AddMenuEntry(
+			NSLOCTEXT("AssetTypeActions", "JointManager_OpenLinkedFile", "Open Linked File"),
+			NSLOCTEXT("AssetTypeActions", "JointManager_OpenLinkedFileTooltip", "Open the linked file."),
+			FSlateIcon(FJointEditorStyle::GetUEEditorSlateStyleSetName(), "Icons.Edit"),
+			FUIAction(FExecuteAction::CreateLambda([ForEachLinked]() { ForEachLinked([](UJointManager* Manager) { FJointFileLinkUI::OpenLinkedFile(Manager); }); })));
+
+		MenuBuilder.AddMenuEntry(
+			NSLOCTEXT("AssetTypeActions", "JointManager_Unlink", "Unlink File"),
+			NSLOCTEXT("AssetTypeActions", "JointManager_UnlinkTooltip", "Remove the link and save the Joint manager. The file is kept."),
+			FSlateIcon(FJointEditorStyle::GetUEEditorSlateStyleSetName(), "Icons.Unlink"),
+			FUIAction(FExecuteAction::CreateLambda([ForEachLinked]() { ForEachLinked([](UJointManager* Manager) { FJointFileLinkUI::Unlink(Manager); }); })));
+	}
+
+	MenuBuilder.EndSection();
 }
 
 
@@ -301,43 +356,11 @@ void FJointManagerActions::OpenAssetEditor(const TArray<UObject*>& InObjects, TS
 
 TSharedPtr<class SWidget> FJointManagerActions::GetThumbnailOverlay(const FAssetData& AssetData) const
 {
-	UObject* Asset = AssetData.GetAsset();
-	
-	if (Asset == nullptr || !Asset->IsA<UJointManager>()) return SNullWidget::NullWidget;
-	
-	UJointManager* JointManager = Cast<UJointManager>(Asset);
-	
-	if (JointManager->JointGraph == nullptr) return SNullWidget::NullWidget;
-	
-	//Check if this asset has a linked external script.
-	
-	struct FScriptLinkDescription
-	{
-		FJointScriptLinkerFileEntry FileEntry;
-		FJointScriptLinkerParserData ParserData;
-		TMap<FString, FJointScriptLinkerNodeSet> NodeMappings;
-	};
-	
-	TArray<FScriptLinkDescription> LinkedScripts;
-	
-	for (FJointScriptLinkerDataElement& ScriptLink : UJointScriptSettings::Get()->ScriptLinkData.ScriptLinks)
-	{
-		for (FJointScriptLinkerMapping& Mapping : ScriptLink.Mappings)
-		{
-			if (Mapping.JointManager == JointManager)
-			{
-				FScriptLinkDescription LinkDescription;
-				LinkDescription.FileEntry = ScriptLink.FileEntry;
-				LinkDescription.ParserData = ScriptLink.ParserData;
-				LinkDescription.NodeMappings = Mapping.NodeMappings;
-				
-				LinkedScripts.Add(LinkDescription);
-			}
-		}
-	}
-	
-	TSharedPtr<SVerticalBox> VerticalBox = nullptr;
-	
+	//Only the asset registry tags: the thumbnails of a folder must not load its assets.
+	const FJointFileLink Link = FJointTextSync::GetLink(AssetData);
+
+	TSharedPtr<SVerticalBox> VerticalBox;
+
 	TSharedPtr<SOverlay> Overlay = SNew(SOverlay)
 		+ SOverlay::Slot()
 		.HAlign(HAlign_Right)
@@ -346,8 +369,8 @@ TSharedPtr<class SWidget> FJointManagerActions::GetThumbnailOverlay(const FAsset
 		[
 			SAssignNew(VerticalBox, SVerticalBox)
 		];
-	
-	for (FScriptLinkDescription& LinkedScript : LinkedScripts)
+
+	if (Link.IsLinked())
 	{
 		VerticalBox->AddSlot()
 		.HAlign(HAlign_Right)
@@ -355,20 +378,14 @@ TSharedPtr<class SWidget> FJointManagerActions::GetThumbnailOverlay(const FAsset
 		.Padding(FJointEditorStyle::Margin_Tiny)
 		[
 			SNew(SImage)
-			.Image(FJointEditorStyle::Get().GetBrush("ClassThumbnail.JointScriptLinker"))
-			.DesiredSizeOverride(FVector2D(32, 32))
-			.ToolTipText(
-				FText::FromString(
-						FString::Printf(TEXT("This Joint Manager has nodes that are possibly linked with an external file:\nLinked file Path: %s\nParsed with: %s\nExisting mapping entries: %d"), 
-						*LinkedScript.FileEntry.FilePath,
-						LinkedScript.ParserData.ScriptParser.IsValid() ? *LinkedScript.ParserData.ScriptParser->GetName() : TEXT("None"), 
-						LinkedScript.NodeMappings.Num()
-					)
-				)
-			)
+			.Image(FJointEditorStyle::GetUEEditorSlateStyleSet().GetBrush("Icons.Link"))
+			.DesiredSizeOverride(FVector2D(24, 24))
+			.ToolTipText(FText::Format(
+				NSLOCTEXT("AssetTypeActions", "JointManager_LinkedFileTooltip", "Linked to [{0}] ({1}).\nThe editor keeps the Joint manager and the file in sync."),
+				FText::FromString(Link.File), FText::FromString(Link.Format.GetAssetName())))
 		];
 	}
-	
+
 	VerticalBox->AddSlot()
 	.HAlign(HAlign_Right)
 	.VAlign(VAlign_Bottom)
@@ -378,6 +395,6 @@ TSharedPtr<class SWidget> FJointManagerActions::GetThumbnailOverlay(const FAsset
 			.Image(FJointEditorStyle::Get().GetBrush("ClassThumbnail.JointManager"))
 			.DesiredSizeOverride(FVector2D(32, 32))
 	];
-	
+
 	return Overlay;
 }
