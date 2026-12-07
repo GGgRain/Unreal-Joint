@@ -23,7 +23,7 @@ enum class EJointTextSyncAction : uint8
 	Applied,	// The document was applied to its manager.
 	ApplyFailed,	// The document could not be applied. The manager is unchanged.
 	Exported,	// The saved manager was exported to its document.
-	Conflict	// The document has changes that are not in the saved manager, so it was not overwritten.
+	Conflict	// The saved manager and its document differ, and the document was not overwritten.
 };
 
 /**
@@ -33,6 +33,7 @@ enum class EJointTextSyncAction : uint8
  *   When the manager has unsaved changes, its current state is first written to Saved/JointText/Backup.
  * - A linked manager that is saved is exported to its document - unless the document changed since the last sync and holds something else,
  *   which would be lost. That case is reported instead.
+ * - A document linked read only is applied, but never written: saving a manager that differs from it reports the difference.
  * - Writes and applies are recorded (FJointTextSync), so the change events of our own writes are ignored.
  *
  * Event driven: directory watcher, package saved and asset registry events. Nothing runs while the editor is idle.
@@ -88,6 +89,11 @@ private:
 	void OnAssetRenamed(const FAssetData& AssetData, const FString& OldObjectPath);
 
 	FString WriteBackup(UJointManager* Manager) const;
+
+	/**
+	 * A saved manager whose document is read only: the document is never written. Warn when the manager differs from it.
+	 */
+	EJointTextSyncAction CheckSavedReadOnlyManager(UJointManager* Manager, const FString& Document);
 
 private:
 

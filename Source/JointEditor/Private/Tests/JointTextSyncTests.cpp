@@ -299,6 +299,76 @@ bool FJointTextSyncHandlersTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointTextSyncReadOnlyTest, "Joint.Editor.Scripting.Sync.ReadOnlyDocument", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FJointTextSyncReadOnlyTest::RunTest(const FString& Parameters)
+{
+	using namespace JointTextSyncTests;
+
+	UJointTextSyncSubsystem* Subsystem = GEditor ? GEditor->GetEditorSubsystem<UJointTextSyncSubsystem>() : nullptr;
+	if (!TestNotNull(TEXT("Sync subsystem"), Subsystem)) return false;
+
+	const TArray<FString> BackupsBefore = GetBackups();
+	UJointManager* Manager = CreateManager(TEXT("JM_SyncReadOnlyTest"));
+	const FString Document = FJointTextSync::NormalizePath(GetDocumentDirectory() / TEXT("JM_SyncReadOnlyTest.joint.json"));
+	const FString OtherDocument = FJointTextSync::NormalizePath(GetDocumentDirectory() / TEXT("JM_SyncReadOnlyOther.joint.json"));
+	const FString ExportFile = FPaths::ProjectSavedDir() / TEXT("JointText/Exports/Game_JointScriptingTests_JM_SyncReadOnlyTest.joint.json");
+
+	ON_SCOPE_EXIT
+	{
+		UJointScriptingLibrary::UnlinkJointManager(Manager);
+		IFileManager::Get().Delete(*Document, false, true, true);
+		IFileManager::Get().Delete(*ExportFile, false, true, true);
+		DestroyManager(Manager);
+		CleanUp(BackupsBefore);
+	};
+
+	TestFalse(TEXT("An unlinked manager can't be read only"), UJointScriptingLibrary::SetLinkedTextFileReadOnly(Manager, true).bSucceeded);
+
+	if (!TestTrue(TEXT("Link succeeds"), UJointScriptingLibrary::LinkJointManagerToTextFile(Manager, Document, true).bSucceeded)) return false;
+	TestFalse(TEXT("A new link is writable"), UJointScriptingLibrary::IsLinkedTextFileReadOnly(Manager));
+
+	Manager->GetPackage()->SetDirtyFlag(false);
+	TestTrue(TEXT("Set read only"), UJointScriptingLibrary::SetLinkedTextFileReadOnly(Manager, true).bSucceeded);
+	TestTrue(TEXT("Read only"), UJointScriptingLibrary::IsLinkedTextFileReadOnly(Manager));
+	TestTrue(TEXT("Changing the mode marks the manager dirty"), Manager->GetPackage()->IsDirty());
+	TestTrue(TEXT("Linking the same document again succeeds"), UJointScriptingLibrary::LinkJointManagerToTextFile(Manager, Document, true).bSucceeded);
+	TestTrue(TEXT("Linking the same document again keeps the mode"), UJointScriptingLibrary::IsLinkedTextFileReadOnly(Manager));
+
+	//A changed document is applied and stays as it was written, also on the save.
+	const int32 NodeCount = CountGraphNodes(Manager);
+	const FString Generated = AddNode(ReadFile(Document), TEXT("generated"), true);
+	WriteFile(Document, Generated);
+	TestTrue(TEXT("A changed document is applied"), Subsystem->HandleDocumentChanged(Document) == EJointTextSyncAction::Applied);
+	TestEqual(TEXT("Applied node"), CountGraphNodes(Manager), NodeCount + 1);
+
+	Manager->GetPackage()->SetDirtyFlag(false);
+	TestTrue(TEXT("Saving a matching manager writes nothing"), Subsystem->ExportSavedManager(Manager) == EJointTextSyncAction::Unchanged);
+	TestEqual(TEXT("The document is kept"), ReadFile(Document), Generated);
+
+	//Editor edits are reported instead of written.
+	UJointEditorFunctionLibrary::AddBaseNode(Manager, nullptr, UJN_Foundation::StaticClass(), FVector2D(0, 600));
+	Manager->GetPackage()->SetDirtyFlag(false);
+	AddExpectedError(TEXT("differs from its read only document"), EAutomationExpectedErrorFlags::Contains, 0);
+	TestTrue(TEXT("Editor edits are reported"), Subsystem->ExportSavedManager(Manager) == EJointTextSyncAction::Conflict);
+	TestEqual(TEXT("Editor edits don't reach the document"), ReadFile(Document), Generated);
+	TestTrue(TEXT("The manager is exported for reference"), IFileManager::Get().FileExists(*ExportFile));
+
+	const FJointScriptResult ExportResult = UJointScriptingLibrary::ExportJointManagerToFile(Manager, FString(), FJointTextExportOptions());
+	TestTrue(TEXT("An explicit export is refused"), !ExportResult.bSucceeded && ExportResult.ErrorCode == JointScriptErrorCodes::Unsupported);
+	TestEqual(TEXT("A refused export keeps the document"), ReadFile(Document), Generated);
+
+	//A missing document is not written either.
+	IFileManager::Get().Delete(*Document, false, true, true);
+	TestTrue(TEXT("A missing document is reported"), Subsystem->ExportSavedManager(Manager) == EJointTextSyncAction::Conflict);
+	TestFalse(TEXT("A missing document is not written"), IFileManager::Get().FileExists(*Document));
+
+	TestTrue(TEXT("Relink to another document"), UJointScriptingLibrary::LinkJointManagerToTextFile(Manager, OtherDocument, false).bSucceeded);
+	TestFalse(TEXT("A link to another document is writable"), UJointScriptingLibrary::IsLinkedTextFileReadOnly(Manager));
+
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointTextSyncOwnershipTransferTest, "Joint.Editor.Scripting.Sync.OwnershipTransfer", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FJointTextSyncOwnershipTransferTest::RunTest(const FString& Parameters)

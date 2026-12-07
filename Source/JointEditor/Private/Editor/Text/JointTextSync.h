@@ -38,6 +38,17 @@ public:
 	 */
 	static bool SetLink(UJointManager* Manager, const FString& FilePath, FString& OutError);
 
+	/**
+	 * Whether the file is the linked document of the manager and the link is read only, so the file must not be written.
+	 */
+	static bool IsReadOnlyDocument(const UJointManager* Manager, const FString& FilePath);
+
+	/**
+	 * Make the link of the manager read only or writable. Marks the manager dirty; it is not saved.
+	 * @return false with OutError when the manager is not linked.
+	 */
+	static bool SetLinkReadOnly(UJointManager* Manager, bool bReadOnly, FString& OutError);
+
 	/** Register and unregister the JointTextSource asset registry tag provider. */
 	static FDelegateHandle RegisterAssetRegistryTags();
 	static void UnregisterAssetRegistryTags(FDelegateHandle Handle);

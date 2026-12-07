@@ -385,6 +385,14 @@ namespace JointScriptCommandletHelpers
 				Entry.File = !OutPath.IsEmpty() ? ToProjectPath(OutPath) : !LinkedFile.IsEmpty() ? LinkedFile : GetDefaultDocumentFile(Asset);
 				if (!CheckJsonOutput(Entry.File) || !CheckReportPath(Entry.File)) return;
 
+				//The document is the source of its asset: there is nothing to export.
+				if (OutPath.IsEmpty() && FJointTextSync::IsReadOnlyDocument(Manager, Entry.File))
+				{
+					Entry.Status = TEXT("skipped");
+					Entry.Result = FJointScriptResult::Success(TEXT("The asset is linked to a read only document; it is not exported."));
+					continue;
+				}
+
 				FString Before;
 				const bool bExisted = FFileHelper::LoadFileToString(Before, *Entry.File);
 
@@ -637,7 +645,8 @@ namespace JointScriptCommandletHelpers
 			FJointTextSync::RecordSyncedIfLinked(Manager, Entry.File, Text);
 
 			//Text first: write the document back in the canonical form, with the guids and text keys the apply has decided.
-			if (!HasSwitch(TEXT("noexport")))
+			//A read only document stays as it was written.
+			if (!HasSwitch(TEXT("noexport")) && !FJointTextSync::IsReadOnlyDocument(Manager, Entry.File))
 			{
 				const FJointScriptResult ExportResult = UJointScriptingLibrary::ExportJointManagerToFile(Manager, Entry.File, FJointTextExportOptions());
 
@@ -700,9 +709,18 @@ namespace JointScriptCommandletHelpers
 				Entry.File = bLink ? (!Path.IsEmpty() ? ToProjectPath(Path) : GetDefaultDocumentFile(Asset)) : FJointTextSync::GetLinkedFile(Manager);
 				if (!CheckReportPath(Entry.File)) return;
 
+				const bool bReadOnly = bLink && HasSwitch(TEXT("readonly"));
+
 				Entry.Result = bLink
-					? UJointScriptingLibrary::LinkJointManagerToTextFile(Manager, Entry.File, true)
+					? UJointScriptingLibrary::LinkJointManagerToTextFile(Manager, Entry.File, !bReadOnly)
 					: UJointScriptingLibrary::UnlinkJointManager(Manager);
+
+				if (bReadOnly && Entry.Result.bSucceeded)
+				{
+					FJointScriptResult ReadOnlyResult = UJointScriptingLibrary::SetLinkedTextFileReadOnly(Manager, true);
+					ReadOnlyResult.Messages.Insert(Entry.Result.Messages, 0);
+					Entry.Result = ReadOnlyResult;
+				}
 
 				if (Entry.Result.bSucceeded && Manager->GetPackage()->IsDirty())
 				{

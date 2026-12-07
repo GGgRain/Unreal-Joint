@@ -393,6 +393,8 @@ EJointTextSyncAction UJointTextSyncSubsystem::ExportSavedManager(UJointManager* 
 		return EJointTextSyncAction::Conflict;
 	}
 
+	if (FJointTextSync::IsReadOnlyDocument(Manager, Document)) return CheckSavedReadOnlyManager(Manager, Document);
+
 	FString Text;
 
 	if (FFileHelper::LoadFileToString(Text, *Document) && FJointTextSync::HashText(Text) != FJointTextSync::GetRecordedHash(ManagerPath, Document)
@@ -427,6 +429,45 @@ EJointTextSyncAction UJointTextSyncSubsystem::ExportSavedManager(UJointManager* 
 	}
 
 	return EJointTextSyncAction::Exported;
+}
+
+EJointTextSyncAction UJointTextSyncSubsystem::CheckSavedReadOnlyManager(UJointManager* Manager, const FString& Document)
+{
+	using namespace JointTextSyncSubsystemHelpers;
+
+	FString Text;
+
+	if (FFileHelper::LoadFileToString(Text, *Document))
+	{
+		FJointTextApplyOptions DryRun;
+		DryRun.bDryRun = true;
+
+		FString Plan;
+		const FJointScriptResult Check = UJointScriptingLibrary::ApplyTextToJointManager(Manager, Text, DryRun, Plan);
+
+		if (Check.bSucceeded && CountOperations(Plan) == 0)
+		{
+			FJointTextSync::RecordSyncedIfLinked(Manager, Document, Text);
+			return EJointTextSyncAction::Unchanged;
+		}
+	}
+
+	//Keep the state of the manager where its edits can be ported from.
+	FString Name = Manager->GetPackage()->GetName();
+	Name.RemoveFromStart(TEXT("/"));
+	Name.ReplaceCharInline(TEXT('/'), TEXT('_'));
+
+	const FString ExportFile = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("JointText/Exports") / Name + DocumentExtension);
+	const FJointScriptResult ExportResult = UJointScriptingLibrary::ExportJointManagerToFile(Manager, ExportFile, FJointTextExportOptions());
+
+	FString Message = FString::Printf(TEXT("[%s] differs from its read only document [%s]. The next change of the document overwrites the asset, so port the edits to the source of the document."),
+		*Manager->GetName(), *FPaths::GetCleanFilename(Document));
+	if (ExportResult.bSucceeded) Message += FString::Printf(TEXT(" The asset was exported to [%s] for reference."), *ExportFile);
+
+	UE_LOG(LogJointEditor, Warning, TEXT("Joint text sync: %s"), *Message);
+	Notify(LOCTEXT("ReadOnlyConflictTitle", "Joint asset differs from its read only document"), Message, EJointMDAdmonitionType::Warning);
+
+	return EJointTextSyncAction::Conflict;
 }
 
 void UJointTextSyncSubsystem::OnAssetRemoved(const FAssetData& AssetData)

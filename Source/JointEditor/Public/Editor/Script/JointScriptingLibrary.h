@@ -151,6 +151,21 @@ public:
 	static FJointScriptResult LinkJointManagerToTextFile(UJointManager* TargetJointManager, const FString& FilePath, bool bExportIfMissing = true);
 
 	/**
+	 * Make the linked document of the provided Joint manager read only: changes of the document are still applied to the manager, but it is never written.
+	 * Saving a manager that differs from it warns instead. Use it for documents that are generated from another source (ex, compiled from a scripting language).
+	 * A new link is writable. Linking the same document again keeps the mode. Save the manager to keep the change.
+	 * @return Fails when the manager is not linked.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Text")
+	static FJointScriptResult SetLinkedTextFileReadOnly(UJointManager* TargetJointManager, bool bReadOnly);
+
+	/**
+	 * Whether the provided Joint manager is linked to a read only document.
+	 */
+	UFUNCTION(BlueprintPure, Category = "Joint Scripting|Text")
+	static bool IsLinkedTextFileReadOnly(const UJointManager* TargetJointManager);
+
+	/**
 	 * Remove the link of the provided Joint manager. The document is kept. Save the manager to keep the change.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Text")

@@ -285,6 +285,36 @@ bool FJointTextSync::SetLink(UJointManager* Manager, const FString& FilePath, FS
 
 	RootGraph->Modify();
 	RootGraph->TextSource = TextSource;
+	//The mode belongs to the link. A new link is writable.
+	RootGraph->bTextSourceReadOnly = false;
+	Manager->MarkPackageDirty();
+
+	return true;
+}
+
+bool FJointTextSync::IsReadOnlyDocument(const UJointManager* Manager, const FString& FilePath)
+{
+	const UJointEdGraph* RootGraph = Manager ? Manager->GetJointGraphAs<UJointEdGraph>() : nullptr;
+	if (!RootGraph || !RootGraph->bTextSourceReadOnly) return false;
+
+	const FString LinkedFile = GetLinkedFile(Manager);
+	return !LinkedFile.IsEmpty() && FPaths::IsSamePath(LinkedFile, FilePath);
+}
+
+bool FJointTextSync::SetLinkReadOnly(UJointManager* Manager, const bool bReadOnly, FString& OutError)
+{
+	UJointEdGraph* RootGraph = Manager ? Manager->GetJointGraphAs<UJointEdGraph>() : nullptr;
+
+	if (!RootGraph || RootGraph->TextSource.IsEmpty())
+	{
+		OutError = TEXT("The Joint manager is not linked to a document.");
+		return false;
+	}
+
+	if (RootGraph->bTextSourceReadOnly == bReadOnly) return true;
+
+	RootGraph->Modify();
+	RootGraph->bTextSourceReadOnly = bReadOnly;
 	Manager->MarkPackageDirty();
 
 	return true;

@@ -275,6 +275,12 @@ FJointScriptResult UJointScriptingLibrary::ExportJointManagerToFile(UJointManage
 			FString::Printf(TEXT("[%s] can't be written: Joint text documents must have the .json extension."), *FinalPath));
 	}
 
+	if (FJointTextSync::IsReadOnlyDocument(TargetJointManager, FinalPath))
+	{
+		return FJointScriptResult::Failure(JointScriptErrorCodes::Unsupported,
+			FString::Printf(TEXT("[%s] is linked read only, so it is never written from its asset."), *FinalPath));
+	}
+
 	FString Text;
 	FJointScriptResult Result = ExportJointManagerToText(TargetJointManager, Options, Text);
 
@@ -487,7 +493,9 @@ FJointScriptResult UJointScriptingLibrary::LinkJointManagerToTextFile(UJointMana
 	else
 	{
 		Result.Messages.Emplace(EJointScriptMessageSeverity::Warning,
-			TEXT("The document differs from the manager. Apply it to the manager, or export the manager over it."));
+			IsLinkedTextFileReadOnly(TargetJointManager)
+				? TEXT("The read only document differs from the manager. Apply it to the manager.")
+				: TEXT("The document differs from the manager. Apply it to the manager, or export the manager over it."));
 		Result.Messages.Append(CheckResult.Messages);
 	}
 
@@ -510,6 +518,27 @@ FJointScriptResult UJointScriptingLibrary::UnlinkJointManager(UJointManager* Tar
 	JointScriptingLibraryHelpers::NotifyLinkChanged(TargetJointManager);
 
 	return FJointScriptResult::Success(FString::Printf(TEXT("Unlinked [%s]."), *TargetJointManager->GetPathName()));
+}
+
+FJointScriptResult UJointScriptingLibrary::SetLinkedTextFileReadOnly(UJointManager* TargetJointManager, const bool bReadOnly)
+{
+	if (!TargetJointManager)
+	{
+		return FJointScriptResult::Failure(JointScriptErrorCodes::InvalidArgument, TEXT("Target Joint manager is null."));
+	}
+
+	FString Error;
+	if (!FJointTextSync::SetLinkReadOnly(TargetJointManager, bReadOnly, Error))
+	{
+		return FJointScriptResult::Failure(JointScriptErrorCodes::InvalidArgument, Error);
+	}
+
+	return FJointScriptResult::Success(FString::Printf(TEXT("The document of [%s] is %s."), *TargetJointManager->GetPathName(), bReadOnly ? TEXT("read only") : TEXT("writable")));
+}
+
+bool UJointScriptingLibrary::IsLinkedTextFileReadOnly(const UJointManager* TargetJointManager)
+{
+	return FJointTextSync::IsReadOnlyDocument(TargetJointManager, FJointTextSync::GetLinkedFile(TargetJointManager));
 }
 
 FString UJointScriptingLibrary::GetLinkedTextFilePath(const UJointManager* TargetJointManager)

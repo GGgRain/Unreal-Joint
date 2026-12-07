@@ -26,6 +26,7 @@
  *  -dryrun        apply: plan only.
  *  -create        apply: create the managers that don't exist yet.
  *  -noexport      apply: don't rewrite the documents after saving.
+ *  -readonly      link: the document is applied but never written from the asset (ex, it is generated). The document is not exported when it is missing.
  *  -nolayout      export: don't write the node positions and sizes.
  *  -out=<path>    export: .json output file (one asset only). catalog: output directory.
  *  -root=<dir>    Directory of the documents instead of <Project>/JointScripts (default document paths, -all, catalog).

@@ -145,6 +145,10 @@ UnrealEditor-Cmd.exe MyProject.uproject -run=JointScript -op=validate -compile -
 UnrealEditor-Cmd.exe MyProject.uproject -run=JointScript -op=apply -asset=/Game/Narrative/JM_Greeting
 ```
 
-Use `-op=status` to check for drift and `-op=catalog` to write the class catalog and JSON schema under `JointScripts/_schema`. Use `-op=link -asset=<package>` to opt in to watching the document in the editor and exporting it on save, or `-op=unlink -asset=<package>` to remove the link. Close the editor for that project before running commandlet operations that save assets.
+Use `-op=status` to check for drift and `-op=catalog` to write the class catalog and JSON schema under `JointScripts/_schema`. Use `-op=link -asset=<package>` to opt in to watching the document in the editor and exporting it on save, or `-op=unlink -asset=<package>` to remove the link.
+
+Add `-readonly` to `-op=link` (or call `SetLinkedTextFileReadOnly`) when the document is generated from another source, for example by a scripting language that compiles to joint-text. A read only document is applied to its asset but never written: saving an asset that differs from it warns, and leaves a copy under `Saved/JointText/Exports` to port the edits from. Such a language needs nothing else from Joint: it writes `.joint.json` files, and the link does the rest. Unlink to make the document writable again.
+
+ Close the editor for that project before running commandlet operations that save assets.
 
 `-report=<file.json>` writes a JSON report. Export output and any document rewritten by apply also use the `.json` extension. The report’s `exitCode` is 0 for success, 1 for invalid documents or drift, 2 for apply or save failure, and 3 for argument or environment errors.

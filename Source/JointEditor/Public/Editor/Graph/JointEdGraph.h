@@ -46,6 +46,13 @@ public:
 	UPROPERTY()
 	FString TextSource;
 
+	/**
+	 * Whether the linked document is read only: it is applied to the manager, but never written from it. Only set on the root graph.
+	 * For documents that are generated from another source (ex, compiled from a scripting language).
+	 */
+	UPROPERTY()
+	bool bTextSourceReadOnly = false;
+
 public:
 	
 	/**
