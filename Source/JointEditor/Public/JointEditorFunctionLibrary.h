@@ -198,16 +198,18 @@ public:
 	static void SetNodePosition(UJointEdGraphNode* TargetEdNode, const FVector2D& NewPosition);
 
 	/**
-	 * Automatically align all the nodes in the Joint graph of the provided Joint manager, starting from the entry node (the root node), and aligning the nodes in a top-down manner.
-	 * @param TargetJointManager 
-	 * @param LevelSpacingX 
-	 * @param NodeSpacingY 
+	 * Arrange every node of every graph of the Joint manager in columns by their links and sizes (FJointGraphArranger::ArrangeNodes):
+	 * each node right of the nodes that link to it, the entry node in its place. One undo step per graph.
+	 * The sizes come from an open graph editor; without one they are estimated, and corrected when a graph editor shows the graph.
+	 * @param TargetJointManager The Joint manager.
+	 * @param LevelSpacingX The gap between two columns.
+	 * @param NodeSpacingY The gap between two nodes of a column.
 	 */
 	UFUNCTION(BlueprintCallable, Category="Joint Editor Utilities")
 	static void AutomaticallyAlignNodesFromEntry(
 		UJointManager* TargetJointManager,
-		float LevelSpacingX = 600.f,
-		float NodeSpacingY = 600.f
+		float LevelSpacingX = 120.f,
+		float NodeSpacingY = 60.f
 	);
 	
 public:

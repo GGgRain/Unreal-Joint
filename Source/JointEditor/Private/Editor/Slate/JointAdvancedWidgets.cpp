@@ -101,7 +101,9 @@ void SJointOutlineBorder::Construct(const FArguments& InArgs)
 		];
 	}
 
-	PlayUnHoverAnimation();
+	//The borders start with the normal colors above. An animation to the normal state is needed only for a transform
+	//(it makes Volt animation objects for every border: too much for a graph of many nodes).
+	if (!NormalTransform.IsIdentity()) PlayUnHoverAnimation();
 }
 
 void SJointOutlineBorder::StopAllAnimation()

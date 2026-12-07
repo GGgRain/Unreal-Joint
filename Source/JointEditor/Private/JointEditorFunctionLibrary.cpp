@@ -2,6 +2,7 @@
 
 
 #include "JointEditorFunctionLibrary.h"
+#include "Editor/Layout/JointGraphArranger.h"
 
 #include "JointEdGraphNode_Foundation.h"
 #include "JointEdGraphNode_Fragment.h"
@@ -596,76 +597,12 @@ void UJointEditorFunctionLibrary::AutomaticallyAlignNodesFromEntry(
 {
 	if (!TargetJointManager) return;
 
-	UJointEdGraphNode* StartNode = FindEntryNode(TargetJointManager);
-	if (!StartNode) return;
+	FJointLayoutSettings Settings = FJointGraphArranger::GetDefaultSettings();
+	Settings.Spacing = FVector2D(FMath::Max(LevelSpacingX, 0.f), FMath::Max(NodeSpacingY, 0.f));
 
-	FScopedTransaction Transaction(FText::FromString("Align Nodes Centered"));
-	TargetJointManager->Modify();
-
-	TMap<int32, TArray<UJointEdGraphNode*>> LevelMap;
-	TMap<UJointEdGraphNode*, int32> NodeToLevel;
-	TArray<UJointEdGraphNode*> Queue;
-
-	Queue.Add(StartNode);
-	NodeToLevel.Add(StartNode, 0);
-
-	int32 MaxLevel = 0;
-	int32 Head = 0;
-	while (Head < Queue.Num())
+	for (UJointEdGraph* Graph : UJointEdGraph::GetAllGraphsFrom(TargetJointManager))
 	{
-		UJointEdGraphNode* Current = Queue[Head++];
-		int32 Level = NodeToLevel[Current];
-		MaxLevel = FMath::Max(MaxLevel, Level);
-		LevelMap.FindOrAdd(Level).AddUnique(Current);
-
-		for (UJointEdGraphNode* Child : GetConnectedNodesOnOutputPins(Current, true))
-		{
-			if (!NodeToLevel.Contains(Child))
-			{
-				NodeToLevel.Add(Child, Level + 1);
-				Queue.Add(Child);
-			}
-		}
-	}
-
-	for (int32 Level = 0; Level <= MaxLevel; ++Level)
-	{
-		TArray<UJointEdGraphNode*>& NodesInLevel = LevelMap[Level];
-
-		float TargetCenterY = 0.f;
-		
-		if (Level == 0)
-		{
-			TargetCenterY = StartNode->NodePosY;
-		}
-		else
-		{
-			float ParentSumY = 0.f;
-			int32 ParentCount = 0;
-			for (auto N : NodesInLevel)
-			{
-				TArray<UJointEdGraphNode*> Parents = GetConnectedNodesOnInputPins(N, true);
-				for (auto P : Parents)
-				{
-					ParentSumY += P->NodePosY;
-					ParentCount++;
-				}
-			}
-			TargetCenterY = (ParentCount > 0) ? (ParentSumY / ParentCount) : 0.f;
-		}
-		
-		float LevelTotalHeight = (NodesInLevel.Num() - 1) * NodeSpacingY;
-		float StartY = TargetCenterY - (LevelTotalHeight / 2.f);
-
-		for (int32 i = 0; i < NodesInLevel.Num(); ++i)
-		{
-			UJointEdGraphNode* Node = NodesInLevel[i];
-			if (!Node) continue;
-
-			Node->Modify();
-			Node->NodePosX = Level * LevelSpacingX;
-			Node->NodePosY = StartY + (i * NodeSpacingY);
-		}
+		FJointGraphArranger::ArrangeNodes(Graph, TArray<UEdGraphNode*>(), Settings);
 	}
 }
 

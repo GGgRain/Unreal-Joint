@@ -1,6 +1,7 @@
 ﻿//Copyright 2022~2024 DevGrain. All Rights Reserved.
 
 #include "GraphNode/SJointGraphNodeBase.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "JointEdGraphNode.h"
 #include "JointEdGraphNode_Fragment.h"
 
@@ -120,6 +121,7 @@ void FDragJointGraphNode::NotifyDropAction()
 
 void SJointGraphNodeBase::Construct(const FArguments& InArgs, UEdGraphNode* InNode)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeBase_Construct);
 	this->GraphNode = InNode;
 	this->SetCursor(EMouseCursor::Crosshairs);
 	this->AssignSlateToGraphNode();
@@ -177,6 +179,7 @@ TSharedRef<SWidget> SJointGraphNodeBase::PopulateSimpleDisplayForProperties()
 
 TSharedRef<SWidget> SJointGraphNodeBase::PopulateSimpleDisplaySection()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeBase_PopulateSimpleDisplaySection);
 	if (UJointEdGraphNode* InGraphNode = GetCastedGraphNode())
 	{
 		if (UJointNodeBase* InNodeInstance = InGraphNode->GetCastedNodeInstance())
@@ -232,6 +235,7 @@ void SJointGraphNodeBase::OnVisibilityChangeModeForSimpleDisplayPropertyExit()
 
 void SJointGraphNodeBase::ModifySlateFromGraphNode()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeBase_ModifySlateFromGraphNode);
 	if (!this->GraphNode) return;
 
 	if (UJointEdGraphNode* CastedGraphNode = Cast<UJointEdGraphNode>(this->GraphNode))
@@ -277,6 +281,7 @@ void SJointGraphNodeBase::OnDebugDataChanged(const FJointNodeDebugData* Data)
 
 void SJointGraphNodeBase::AssignSlateToGraphNode()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeBase_AssignSlateToGraphNode);
 	if (!this->GraphNode) return;
 
 	if (UJointEdGraphNode* CastedGraphNode = Cast<UJointEdGraphNode>(this->GraphNode))
@@ -289,6 +294,7 @@ BEGIN_SLATE_FUNCTION_BUILD_OPTIMIZATION
 
 void SJointGraphNodeBase::UpdateNodeTagBox() const
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeBase_UpdateNodeTagBox);
 	if (!NodeTagBox.IsValid() || !NodeTagContentBox.IsValid()) return;
 
 	NodeTagContentBox->ClearChildren();
@@ -404,6 +410,7 @@ BEGIN_SLATE_FUNCTION_BUILD_OPTIMIZATION
 
 void SJointGraphNodeBase::PopulateNodeSlates()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeBase_PopulateNodeSlates);
 	/**
 	 * SDS2: 
 	 * New layout for the whole slate:
@@ -628,6 +635,7 @@ void SJointGraphNodeBase::PopulateNodeSlates()
 
 TSharedRef<SBorder> SJointGraphNodeBase::CreateNodeBody(const bool bSphere)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeBase_CreateNodeBody);
 	const FSlateBrush* InBorderImage = FJointEditorStyle::Get().GetBrush(
 		bSphere ? "JointUI.Border.NodeShadowSphere" : "JointUI.Border.NodeShadow");
 
@@ -669,6 +677,7 @@ TSharedRef<SBorder> SJointGraphNodeBase::CreateNodeBody(const bool bSphere)
 
 TSharedRef<SJointOutlineBorder> SJointGraphNodeBase::CreateNodeBackground(const bool bSphere)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeBase_CreateNodeBackground);
 	FLinearColor NormalColor;
 	FLinearColor HoverColor;
 	FLinearColor OutlineNormalColor;
@@ -713,6 +722,7 @@ END_SLATE_FUNCTION_BUILD_OPTIMIZATION
 TSharedPtr<SGraphNode> SJointGraphNodeBase::CreateSubNodeWidget(const TSharedPtr<SGraphPanel>& OwnerGraphPanel,
                                                                 UJointEdGraphNode_Fragment* EdFragment)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeBase_CreateSubNodeWidget);
 	TSharedPtr<SGraphNode> NewNode = FNodeFactory::CreateNodeWidget(EdFragment);
 
 	if (OwnerGraphPanel.IsValid())
@@ -728,6 +738,7 @@ TSharedPtr<SGraphNode> SJointGraphNodeBase::CreateSubNodeWidget(const TSharedPtr
 
 void SJointGraphNodeBase::ClearSlates()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeBase_ClearSlates);
 	//Reset slots
 	this->RemoveSlot(ENodeZone::Left);
 	this->RemoveSlot(ENodeZone::Center);
@@ -740,6 +751,7 @@ void SJointGraphNodeBase::ClearSlates()
 
 	NodeBody.Reset();
 	NameBox.Reset();
+	NameBoxToolTip.Reset();
 
 	JointDetailsView.Reset();
 	BuildPresetOverlay.Reset();
@@ -783,8 +795,25 @@ FVector2D SJointGraphNodeBase::GetNodeMaximumSize() const
 	return JointGraphNodeResizableDefs::MaxNodeSize;
 }
 
+FVector2D SJointGraphNodeBase::ComputeContentSize()
+{
+	UJointEdGraphNode* Node = GetCastedGraphNode();
+	if (!Node || !Node->GetUseFixedNodeSize()) return FVector2D(GetDesiredSize());
+
+	//Measure as a node without a fixed size: its fragments don't wrap to the fixed size, and the widget wants its content's size.
+	Node->bIsNodeResizable = false;
+	SlatePrepass(1.f);
+	const FVector2D Size(GetDesiredSize());
+
+	Node->bIsNodeResizable = true;
+	SlatePrepass(1.f);
+
+	return Size;
+}
+
 void SJointGraphNodeBase::UpdateGraphNode()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeBase_UpdateGraphNode);
 	//Clear old slates.
 	ClearSlates();
 
@@ -832,6 +861,7 @@ void SJointGraphNodeBase::UpdateOwnerOfPinWidgets()
 
 void SJointGraphNodeBase::SetOwner(const TSharedRef<SGraphPanel>& OwnerPanel)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeBase_SetOwner);
 	OwnerGraphPanelPtr.Reset();
 
 	SGraphNode::SetOwner(OwnerPanel);
@@ -862,6 +892,7 @@ BEGIN_SLATE_FUNCTION_BUILD_OPTIMIZATION
 
 void SJointGraphNodeBase::PopulateSubNodeSlates()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeBase_PopulateSubNodeSlates);
 	ClearChildrenOnSubNodePanel();
 
 	UJointEdGraphNode* CastedGraphNode = GetCastedGraphNode();
@@ -1475,6 +1506,7 @@ FNavigationReply SJointGraphNodeBase::OnNavigation(const FGeometry& MyGeometry,
 
 void SJointGraphNodeBase::UpdateErrorInfo()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeBase_UpdateErrorInfo);
 	//We don't use graph node's original properties for the error reporting. Reset it thus.
 	ErrorColor = FLinearColor(0, 0, 0);
 	ErrorMsg.Empty();
@@ -1500,6 +1532,7 @@ void SJointGraphNodeBase::UpdateErrorInfo()
 
 void SJointGraphNodeBase::UpdateBreakpoint()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeBase_UpdateBreakpoint);
 	if (UJointEdGraphNode* InGraphNode = GetCastedGraphNode())
 	{
 		if (const FJointNodeDebugData* DebugData = UJointDebugger::GetDebugDataForInstance(InGraphNode); DebugData != nullptr)
@@ -1521,6 +1554,7 @@ void SJointGraphNodeBase::UpdateBreakpoint()
 
 void SJointGraphNodeBase::UpdateBuildTargetPreset()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeBase_UpdateBuildTargetPreset);
 	if (UJointEdGraphNode* InGraphNode = GetCastedGraphNode())
 	{
 		if (UJointNodeBase* NodeInstance = InGraphNode->GetCastedNodeInstance())
@@ -1544,6 +1578,7 @@ void SJointGraphNodeBase::UpdateBuildTargetPreset()
 
 void SJointGraphNodeBase::UpdateNameBox()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeBase_UpdateNameBox);
 	// populate the dissolve indicator if needed.
 	if (NameBox)
 	{
@@ -2048,6 +2083,7 @@ void SJointGraphNodeBase::PlayInsertPointHighlightAnimation()
 
 void SJointGraphNodeBase::InitializeVoltVariables()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeBase_InitializeVoltVariables);
 	if (!NodeBackground) return;
 
 	FLinearColor NormalColor;
@@ -2057,29 +2093,9 @@ void SJointGraphNodeBase::InitializeVoltVariables()
 
 	GetNodeColorScheme(false, NormalColor, HoverColor, OutlineNormalColor, OutlineHoverColor);
 
-	if (NodeBackground->InnerBorder)
-	{
-		const UVoltAnimation* ContentAnim = VOLT_MAKE_ANIMATION()(
-			VOLT_MAKE_MODULE(UVolt_ASM_InterpBackgroundColor)
-			.InterpolationMode(EVoltInterpMode::AlphaBased)
-			.AlphaBasedDuration(KINDA_SMALL_NUMBER)
-			.TargetColor(NormalColor)
-		);
-
-		VOLT_PLAY_ANIM(NodeBackground->InnerBorder, ContentAnim);
-	}
-
-	if (NodeBackground->OuterBorder)
-	{
-		const UVoltAnimation* ContentAnim = VOLT_MAKE_ANIMATION()(
-			VOLT_MAKE_MODULE(UVolt_ASM_InterpBackgroundColor)
-			.InterpolationMode(EVoltInterpMode::AlphaBased)
-			.AlphaBasedDuration(KINDA_SMALL_NUMBER)
-			.TargetColor(OutlineNormalColor)
-		);
-
-		VOLT_PLAY_ANIM(NodeBackground->OuterBorder, ContentAnim);
-	}
+	//Set the colors at once: an animation of no duration made Volt animation objects for every node.
+	if (NodeBackground->InnerBorder) NodeBackground->InnerBorder->SetBorderBackgroundColor(NormalColor);
+	if (NodeBackground->OuterBorder) NodeBackground->OuterBorder->SetBorderBackgroundColor(OutlineNormalColor);
 }
 
 bool SJointGraphNodeBase::CheckHasExternalLink() const
@@ -2130,6 +2146,7 @@ TSharedRef<SWidget> SJointGraphNodeBase::CreateCenterContentBox()
 
 void SJointGraphNodeBase::PopulatePinWidgets()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeBase_PopulatePinWidgets);
 	if (LeftNodeBox.IsValid() && RightNodeBox.IsValid())
 	{
 		InputPins.Empty();
@@ -2145,6 +2162,7 @@ void SJointGraphNodeBase::PopulatePinWidgets()
 
 void SJointGraphNodeBase::CreateSubNodePinWidgets()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeBase_CreateSubNodePinWidgets);
 	UJointEdGraphNode* Node = GetCastedGraphNode();
 
 	if (!Node) return;
@@ -2267,6 +2285,7 @@ void SJointGraphNodeBase::CreateSubNodePinWidgets()
 
 void SJointGraphNodeBase::CreatePinWidgets()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeBase_CreatePinWidgets);
 	UJointEdGraphNode* CastedGraphNode = GetCastedGraphNode();
 
 	if (!CastedGraphNode) return;
@@ -2303,6 +2322,7 @@ void SJointGraphNodeBase::CreatePinWidgets()
 
 void SJointGraphNodeBase::AddPin(const TSharedRef<SGraphPin>& PinToAdd)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeBase_AddPin);
 	PinToAdd->SetOwner(SharedThis(this));
 
 	const UEdGraphPin* PinObj = PinToAdd->GetPinObj();
@@ -2350,6 +2370,7 @@ BEGIN_SLATE_FUNCTION_BUILD_OPTIMIZATION
 
 TSharedRef<SWidget> SJointGraphNodeBase::CreateCenterWholeBox()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeBase_CreateCenterWholeBox);
 	EVisibility InVisibility = GetCastedGraphNode()
 		                           ? GetCastedGraphNode()->CanHaveSubNode()
 			                             ? EVisibility::SelfHitTestInvisible
@@ -2411,8 +2432,49 @@ TSharedRef<SWidget> SJointGraphNodeBase::CreateCenterWholeBox()
 	return CenterWholeBox.ToSharedRef();
 }
 
+TSharedPtr<IToolTip> SJointGraphNodeBase::GetNameBoxToolTip() const
+{
+	UJointEdGraphNode* Node = GetCastedGraphNode();
+	if (!Node) return nullptr;
+
+	if (!NameBoxToolTip.IsValid())
+	{
+		SAssignNew(NameBoxToolTip, SToolTip)
+			[
+				SNew(SVerticalBox)
+				.Visibility( Node->GetShouldHideNameBox()
+								? EVisibility::Collapsed
+								: EVisibility::SelfHitTestInvisible)
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.VAlign(VAlign_Center)
+				.Padding(FJointEditorStyle::Margin_Normal)
+				[
+					SNew(STextBlock)
+					.Visibility(EVisibility::SelfHitTestInvisible)
+					.Text(CheckRenameNodeInstance()
+						      ? LOCTEXT("NodeRenameBox", "Press F2 to rename this node.")
+						      : LOCTEXT("NodeRenameBox_Revert", "Can not rename this node."))
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.VAlign(VAlign_Center)
+				[
+					SNew(SJointNodeDescription)
+					.Visibility(EVisibility::SelfHitTestInvisible)
+					.ClassToDescribe(GetCastedGraphNode() && GetCastedGraphNode()->GetCastedNodeInstance()
+						                 ? GetCastedGraphNode()->GetCastedNodeInstance()->GetClass()
+						                 : nullptr)
+				]
+			];
+	}
+
+	return NameBoxToolTip;
+}
+
 TSharedRef<SWidget> SJointGraphNodeBase::CreateNameBox()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeBase_CreateNameBox);
 	if (!this ) return SNullWidget::NullWidget;
 
 	UJointEdGraphNode* Node = GetCastedGraphNode();
@@ -2434,34 +2496,6 @@ TSharedRef<SWidget> SJointGraphNodeBase::CreateNameBox()
 		                                  ? EVisibility::Visible
 		                                  : EVisibility::Collapsed;
 	
-	const TSharedPtr<SToolTip> ToolTip = SNew(SToolTip)
-		[
-			SNew(SVerticalBox)
-			.Visibility( Node->GetShouldHideNameBox()
-							? EVisibility::Collapsed
-							: EVisibility::SelfHitTestInvisible)
-			+ SVerticalBox::Slot()
-			.AutoHeight()
-			.VAlign(VAlign_Center)
-			.Padding(FJointEditorStyle::Margin_Normal)
-			[
-				SNew(STextBlock)
-				.Visibility(EVisibility::SelfHitTestInvisible)
-				.Text(CheckRenameNodeInstance()
-					      ? LOCTEXT("NodeRenameBox", "Press F2 to rename this node.")
-					      : LOCTEXT("NodeRenameBox_Revert", "Can not rename this node."))
-			]
-			+ SVerticalBox::Slot()
-			.AutoHeight()
-			.VAlign(VAlign_Center)
-			[
-				SNew(SJointNodeDescription)
-				.Visibility(EVisibility::SelfHitTestInvisible)
-				.ClassToDescribe(GetCastedGraphNode() && GetCastedGraphNode()->GetCastedNodeInstance()
-					                 ? GetCastedGraphNode()->GetCastedNodeInstance()->GetClass()
-					                 : nullptr)
-			]
-		];
 
 
 	if (const FSlateBrush* IconBrush = GetIconicNodeSlateBrush(); IconBrush != nullptr && !IconBrush->ImageSize.
@@ -2508,7 +2542,7 @@ TSharedRef<SWidget> SJointGraphNodeBase::CreateNameBox()
 			.Visibility(NodeTitleVisibility)
 			.Style(FJointEditorStyle::Get(), "JointUI.InlineEditableTextBlock.NodeTitleInlineEditableText")
 			.Text(GetGraphNodeName())
-			.ToolTip(ToolTip)
+			.ToolTip(TAttribute<TSharedPtr<IToolTip>>::CreateSP(this, &SJointGraphNodeBase::GetNameBoxToolTip))
 			.OnVerifyTextChanged(this, &SJointGraphNodeBase::VerifyRenameNameOnTextChanged)
 			.OnTextCommitted(this, &SJointGraphNodeBase::OnNameTextCommited)
 			.IsSelected(this, &SJointGraphNodeBase::IsSelectedExclusively)
@@ -2545,7 +2579,7 @@ TSharedRef<SWidget> SJointGraphNodeBase::CreateNameBox()
 			.Visibility(NodeTitleVisibility)
 			.Style(FJointEditorStyle::Get(), "JointUI.InlineEditableTextBlock.NodeTitleInlineEditableText")
 			.Text(GetGraphNodeName())
-			.ToolTip(ToolTip)
+			.ToolTip(TAttribute<TSharedPtr<IToolTip>>::CreateSP(this, &SJointGraphNodeBase::GetNameBoxToolTip))
 			.OnVerifyTextChanged(this, &SJointGraphNodeBase::VerifyRenameNameOnTextChanged)
 			.OnTextCommitted(this, &SJointGraphNodeBase::OnRenameTextCommited)
 			.IsSelected(this, &SJointGraphNodeBase::IsSelectedExclusively)
@@ -2558,6 +2592,7 @@ TSharedRef<SWidget> SJointGraphNodeBase::CreateNameBox()
 
 TSharedRef<SWidget> SJointGraphNodeBase::CreateDissolvedSubNodeIndication()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeBase_CreateDissolvedSubNodeIndication);
 	SAssignNew(DissolveIndicator, SHorizontalBox)
 	.Visibility(EVisibility::Visible)
 	.ToolTipText(
@@ -2593,6 +2628,7 @@ TSharedRef<SWidget> SJointGraphNodeBase::CreateDissolvedSubNodeIndication()
 
 TSharedRef<SWidget> SJointGraphNodeBase::CreateImportedNodeIndication()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeBase_CreateImportedNodeIndication);
 	SAssignNew(ImportedIndicator, SHorizontalBox)
 	.Visibility(EVisibility::Visible)
 	.ToolTipText_Lambda([this]()
@@ -2629,6 +2665,7 @@ TSharedRef<SWidget> SJointGraphNodeBase::CreateSubNodePanelSection()
 
 TSharedRef<SWidget> SJointGraphNodeBase::CreateNodeTagBox()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeBase_CreateNodeTagBox);
 	return SAssignNew(NodeTagBox, SBorder)
 		.Visibility(EVisibility::Collapsed)
 		.ToolTipText(LOCTEXT("TagBoxToolTip", "The tags this node has."))
@@ -2642,6 +2679,7 @@ TSharedRef<SWidget> SJointGraphNodeBase::CreateNodeTagBox()
 
 void SJointGraphNodeBase::PopulateSubNodePanel()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeBase_PopulateSubNodePanel);
 	const TAttribute<float> WrapRowSize_Attr = TAttribute<float>::CreateLambda(
 		[this]
 		{

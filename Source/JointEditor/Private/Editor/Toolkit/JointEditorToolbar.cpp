@@ -319,6 +319,14 @@ void FJointEditorToolbar::FillJointToolbar_AfterAsset(FToolBarBuilder& ToolbarBu
 			, VisibilityTaskIcon
 		);
 
+		ToolbarBuilder.AddToolBarButton(
+			Commands.ArrangeNodes
+			, NAME_None
+			, LOCTEXT("ArrangeNodes_Label", "Arrange")
+			, TAttribute<FText>()
+			, FSlateIcon(FJointEditorStyle::GetUEEditorSlateStyleSetName(), "GraphEditor.StraightenConnections")
+		);
+
 		const FText SearchReplaceLabel = LOCTEXT("SearchReplace_Label", "Search & Replace");
 		const FText SearchReplaceTooltip = LOCTEXT("SearchReplace_ToolTip", "Open the Search & Replace tab.");
 		const FSlateIcon SearchReplaceTaskIcon = FSlateIcon(FJointEditorStyle::GetUEEditorSlateStyleSetName(),

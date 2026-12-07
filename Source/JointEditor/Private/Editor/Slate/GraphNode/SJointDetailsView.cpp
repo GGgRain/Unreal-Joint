@@ -1,4 +1,5 @@
 #include "Editor/Slate/GraphNode/SJointDetailsView.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 
 #include "JointEdGraphNodesCustomization.h"
 #include "JointEditorSettings.h"
@@ -44,6 +45,7 @@ SJointDetailsView::~SJointDetailsView()
 
 void SJointDetailsView::Construct(const FArguments& InArgs)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointDetailsView_Construct);
 	this->Object = InArgs._Object;
 	this->PropertyData = InArgs._PropertyData;
 	this->EdNode = InArgs._EditorNodeObject;

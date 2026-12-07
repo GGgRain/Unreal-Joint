@@ -212,6 +212,12 @@ public:
 	 */
 	virtual void InitializeSlate();
 
+	/**
+	 * The size of the node's content as if the node had no fixed size: the size that fits it (FJointGraphArranger fits the fixed size
+	 * nodes to it). Measures the widget again, twice; the node keeps its size.
+	 */
+	FVector2D ComputeContentSize();
+
 public:
 	/**
 	 * Populate the basic slates that consists the graph node slate. This includes overlay widgets.
@@ -226,6 +232,9 @@ public:
 public:
 
 	virtual TSharedRef<SWidget> CreateNameBox();
+
+	/** The tooltip of the name box: made when it is first shown, not for every node the panel makes (it describes the node class with markdown). */
+	TSharedPtr<IToolTip> GetNameBoxToolTip() const;
 
 	virtual TSharedRef<SWidget> CreateDissolvedSubNodeIndication();
 	
@@ -407,6 +416,8 @@ public:
 	TSharedPtr<SBorder> NodeBody = nullptr;
 	
 	TSharedPtr<SHorizontalBox> NameBox = nullptr;
+
+	mutable TSharedPtr<SToolTip> NameBoxToolTip = nullptr;
 	
 	TSharedPtr<SHorizontalBox> DissolveIndicator = nullptr;
 	

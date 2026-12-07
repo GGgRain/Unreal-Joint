@@ -64,6 +64,9 @@ public:
 	/** Open the file of the selected node's source (UJointEdGraphNode::GetNodeSource) at its position. */
 	TSharedPtr<FUICommandInfo> OpenNodeSource;
 
+	/** Arrange the selected nodes, or every node of the graph, by their links and sizes (FJointGraphArranger). */
+	TSharedPtr<FUICommandInfo> ArrangeNodes;
+
 public:
 
 	TSharedPtr<FUICommandInfo> ShowIndividualVisibilityButtonForSimpleDisplayProperty;

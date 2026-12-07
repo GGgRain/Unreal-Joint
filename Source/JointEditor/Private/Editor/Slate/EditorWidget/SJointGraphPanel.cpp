@@ -2,6 +2,7 @@
 
 
 #include "EditorWidget/SJointGraphPanel.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Rendering/DrawElements.h"
 #include "EdGraph/EdGraph.h"
 #include "Layout/WidgetPath.h"
@@ -335,6 +336,7 @@ void SJointGraphPanel::PaintBackground(const FSlateBrush* BackgroundImage, const
                                        const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements,
                                        int32& DrawLayerId) const
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphPanel_PaintBackground);
 	const bool bAntialias = true;
 
 	const int32 RulePeriod = static_cast<int32>(FJointEditorStyle::GetUEEditorSlateStyleSet().GetFloat(
@@ -453,6 +455,7 @@ int32 SJointGraphPanel::OnPaint(const FPaintArgs& Args, const FGeometry& Allotte
                                 const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements,
                                 int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphPanel_OnPaint);
 	CachedAllottedGeometryScaledSize = AllottedGeometry.GetLocalSize() * AllottedGeometry.Scale;
 
 	//Style used for objects that are the same between revisions

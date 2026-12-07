@@ -1,6 +1,7 @@
 //Copyright 2022~2024 DevGrain. All Rights Reserved.
 
 #include "Editor/Script/JointScriptingLibrary.h"
+#include "Editor/Layout/JointGraphArranger.h"
 
 #include "Editor.h"
 #include "FileHelpers.h"
@@ -841,6 +842,23 @@ FJointScriptResult UJointScriptingLibrary::Unlink(UJointManager* Manager)
 	JointScriptingLibraryHelpers::NotifyLinkChanged(Manager);
 
 	FJointScriptResult Result = FJointScriptResult::Success(FString::Printf(TEXT("Unlinked [%s]."), *Manager->GetPathName()));
+	Result.Manager = Manager;
+	return Result;
+}
+
+FJointScriptResult UJointScriptingLibrary::ArrangeNodes(UJointManager* Manager)
+{
+	if (!Manager) return JointScriptingLibraryHelpers::NullManager();
+
+	int32 NodeCount = 0;
+	int32 GraphCount = 0;
+	for (UJointEdGraph* Graph : UJointEdGraph::GetAllGraphsFrom(Manager))
+	{
+		NodeCount += FJointGraphArranger::ArrangeNodes(Graph);
+		++GraphCount;
+	}
+
+	FJointScriptResult Result = FJointScriptResult::Success(FString::Printf(TEXT("Arranged %d node(s) in %d graph(s) of [%s]."), NodeCount, GraphCount, *Manager->GetPathName()));
 	Result.Manager = Manager;
 	return Result;
 }

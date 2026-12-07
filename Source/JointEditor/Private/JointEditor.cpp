@@ -34,7 +34,7 @@
 
 #include "WorkspaceMenuStructure.h"
 #include "WorkspaceMenuStructureModule.h"
-#include "Asset/Thumbnail/JointManagerThumbnailRenderer.h"
+#include "Asset/Thumbnail/JointManagerThumbnail.h"
 #include "Sequencer/JointMovieTrackEditor.h"
 #include "UObject/CoreRedirects.h"
 #include "Editor/Text/JointTextSync.h"
@@ -68,6 +68,7 @@ void FJointEditorModule::StartupModule()
 	FJointEditorStyle::ResetToDefault();
 
 	RegisterAssetTools();
+	FJointManagerThumbnail::Register();
 	RegisterMenuExtensions();
 	RegisterSequencerTrack();
 	CacheClassLayoutNames();
@@ -123,6 +124,7 @@ void FJointEditorModule::ShutdownModule()
 	FlushClassCaches();
 
 	UnregisterAssetTools();
+	FJointManagerThumbnail::Unregister();
 	UnregisterMenuExtensions();
 	UnregisterSequencerTrack();
 	UnregisterClassLayout();

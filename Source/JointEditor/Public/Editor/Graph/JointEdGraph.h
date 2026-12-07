@@ -54,6 +54,21 @@ public:
 	UPROPERTY()
 	TMap<FGuid, FJointNodeSource> NodeSources;
 
+	/**
+	 * The editor node Guids of the fixed size nodes of this graph that were fitted to an estimate of their content (FJointGraphArranger):
+	 * no graph editor showed them (ex, an apply from the JointScript commandlet). A graph editor that shows this graph fits them to their
+	 * real content, and empties the set.
+	 */
+	UPROPERTY()
+	TSet<FGuid> NodesWithEstimatedSize;
+
+	/**
+	 * The editor node Guids of the nodes of this graph that were placed with an estimated size (FJointGraphArranger). A graph editor
+	 * that shows this graph places them again with their real size, and empties the set.
+	 */
+	UPROPERTY()
+	TSet<FGuid> NodesWithEstimatedLayout;
+
 public:
 	
 	/**

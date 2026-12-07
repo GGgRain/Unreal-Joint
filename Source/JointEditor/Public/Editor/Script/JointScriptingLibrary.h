@@ -129,6 +129,13 @@ public:
 	static FJointScriptResult Unlink(UJointManager* Manager);
 
 	/**
+	 * Arrange the nodes of every graph of the Joint manager in columns by their links and sizes (FJointGraphArranger::ArrangeNodes).
+	 * Without an open graph editor the sizes are estimated, and corrected when a graph editor shows the graph. Not saved.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Layout")
+	static FJointScriptResult ArrangeNodes(UJointManager* Manager);
+
+	/**
 	 * The link of the Joint manager: the file (relative to the project), its format and the format's version. Empty when it is not linked.
 	 */
 	UFUNCTION(BlueprintPure, Category = "Joint Scripting|Link")

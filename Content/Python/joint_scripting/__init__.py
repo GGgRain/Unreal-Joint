@@ -304,6 +304,19 @@ def unlink(asset, save=True):
         _check(_lib.save(manager))
 
 
+def arrange(asset, save=False):
+    """Arrange the nodes of every graph of a Joint manager by their links and sizes; the entry node keeps its place.
+
+    Without an open graph editor the node sizes are estimated, and corrected when a graph editor shows the graph.
+    Returns the message ("Arranged N node(s) in M graph(s) of ...").
+    """
+    manager = load(asset)
+    result = _check(_lib.arrange_nodes(manager))
+    if save:
+        _check(_lib.save(manager))
+    return result.message
+
+
 def get_link(asset):
     """The link of a Joint manager: {"file", "format", "format_version", "format_options", "read_only"}, or None when it isn't linked."""
     link_info = _lib.get_link(load(asset))

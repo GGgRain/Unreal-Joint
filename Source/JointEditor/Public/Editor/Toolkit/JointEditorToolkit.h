@@ -435,6 +435,9 @@ public:
 	void OnOpenNodeSource();
 	bool CanOpenNodeSource();
 
+	void OnArrangeNodes();
+	bool CanArrangeNodes();
+
 	void OnCreateNodePresetFromSelectedBaseNode();
 	bool CanCreateNodePresetFromSelectedBaseNode() const;
 	

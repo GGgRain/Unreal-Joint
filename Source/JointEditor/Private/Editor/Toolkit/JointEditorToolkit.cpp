@@ -1,6 +1,7 @@
 ﻿//Copyright 2022~2024 DevGrain. All Rights Reserved.
 
 #include "Toolkit/JointEditorToolkit.h"
+#include "Editor/Layout/JointGraphArranger.h"
 #include "Toolkits/IToolkitHost.h"
 #include "Editor.h"
 #include "EditorStyleSet.h"
@@ -82,7 +83,6 @@
 
 #include "Node/JointFragment.h"
 #include "Node/Derived/JN_Foundation.h"
-#include "Thumbnail/JointManagerThumbnailRenderer.h"
 
 #include "Widgets/Images/SImage.h"
 #include "WorkflowOrientedApp/WorkflowTabManager.h"
@@ -148,8 +148,6 @@ void FJointEditorToolkit::InitJointEditor(const EToolkitMode::Type Mode,
 {
 	JointManager = InJointManager;
 	
-	//FJointManagerThumbnailRendererResourcePool::Get().ClearGraphPreviewerFor(JointManager.Get());
-	//FJointManagerThumbnailRendererResourcePool::Get().LockFor(JointManager.Get());
 
 	//StandaloneMode = MakeShareable(new FJointEditorApplicationMode(SharedThis(this)));
 	//StandaloneMode->Initialize();
@@ -278,7 +276,6 @@ void FJointEditorToolkit::CleanUp()
 		Graph->OnClosed();
 	};
 
-	//FJointManagerThumbnailRendererResourcePool::Get().UnlockFor(JointManager.Get());
 
 	JointManager.Reset();
 
@@ -296,7 +293,6 @@ void FJointEditorToolkit::OnClose()
 {
 	//Clean Up;
 	
-	FJointManagerThumbnailRendererResourceManager::Get().FindOrAddResourcePoolElementFor(GetJointManager())->RequestUpdateGraphPreviewer();
 
 	SaveEditedObjectState();
 
@@ -579,6 +575,9 @@ TSharedRef<SGraphEditor> FJointEditorToolkit::CreateGraphEditorWidget(TSharedRef
 		.IsEditable(this->IsInEditingMode()) // this is where we decide if the graph is editable or not - this can be used to make read only graphs...
 		.GraphToEdit(EdGraph)
 		.GraphEvents(InEvents);
+
+	//Nodes placed without a graph editor (ex, by the JointScript commandlet) are placed again with their real size once it shows them.
+	FJointGraphArranger::WatchGraphEditor(EdGraph, GraphEditorPtr);
 
 	if (GraphEditorPtr->GetGraphPanel())
 	{
@@ -1002,6 +1001,11 @@ void FJointEditorToolkit::BindGraphEditorCommands()
 	ToolkitCommands->MapAction(Commands.OpenNodeSource,
 	                           FExecuteAction::CreateSP(this, &FJointEditorToolkit::OnOpenNodeSource),
 	                           FCanExecuteAction::CreateSP(this, &FJointEditorToolkit::CanOpenNodeSource)
+	);
+
+	ToolkitCommands->MapAction(Commands.ArrangeNodes,
+	                           FExecuteAction::CreateSP(this, &FJointEditorToolkit::OnArrangeNodes),
+	                           FCanExecuteAction::CreateSP(this, &FJointEditorToolkit::CanArrangeNodes)
 	);
 	
 	ToolkitCommands->MapAction(Commands.CreateNodePresetFromSelectedBaseNode,
@@ -3688,6 +3692,29 @@ void FJointEditorToolkit::OnOpenNodeSource()
 		FJointFileLinkUI::OpenFile(bHasLocation ? Source.Location.File : Source.File, bHasLocation ? Source.Location.Line : 0, Source.Location.Column);
 		return;
 	}
+}
+
+void FJointEditorToolkit::OnArrangeNodes()
+{
+	const TSharedPtr<SJointGraphEditor> GraphEditor = GetFocusedGraphEditor();
+	UEdGraph* Graph = GraphEditor.IsValid() ? GraphEditor->GetCurrentGraph() : nullptr;
+	if (!Graph) return;
+
+	//Two or more selected nodes: only them. Else the whole graph.
+	TArray<UEdGraphNode*> Selected;
+	for (UObject* Obj : GetSelectedNodes())
+	{
+		UEdGraphNode* Node = Cast<UEdGraphNode>(Obj);
+		if (UJointEdGraphNode* JointNode = Cast<UJointEdGraphNode>(Node)) Node = JointNode->GetParentmostNode();
+		if (Node) Selected.AddUnique(Node);
+	}
+
+	FJointGraphArranger::ArrangeNodes(Graph, Selected.Num() >= 2 ? Selected : TArray<UEdGraphNode*>());
+}
+
+bool FJointEditorToolkit::CanArrangeNodes()
+{
+	return IsInEditingMode() && GetFocusedGraphEditor().IsValid() && GetFocusedGraphEditor()->GetCurrentGraph() != nullptr;
 }
 
 bool FJointEditorToolkit::CanOpenNodeSource()

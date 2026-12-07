@@ -17,6 +17,7 @@
 #include "JointManager.h"
 #include "ScopedTransaction.h"
 #include "Dom/JsonValue.h"
+#include "Editor/Layout/JointGraphArranger.h"
 #include "Editor/Script/JointScriptingLibrary.h"
 #include "Editor/Text/JointPropertyCodec.h"
 #include "Editor/Text/JointTextWriter.h"
@@ -30,9 +31,8 @@
 
 namespace JointTextApplierHelpers
 {
-	/** Distance between the nodes placed automatically (nodes written without a layout). */
+	/** Distance of a comment box written without a layout from the nodes (the nodes are placed by FJointGraphArranger). */
 	constexpr int32 AutoLayoutSpacingX = 500;
-	constexpr int32 AutoLayoutSpacingY = 300;
 
 	bool JsonValueEquals(const TSharedPtr<FJsonValue>& A, const TSharedPtr<FJsonValue>& B);
 
@@ -162,6 +162,9 @@ namespace JointTextApplierHelpers
 		/** Editor node of every text id after the creation. */
 		TMap<FString, UEdGraphNode*> NodesById;
 		TArray<FString> NodesToPlace;
+
+		/** Nodes created without a size: fitted to their content before the nodes are placed. */
+		TArray<FString> NodesToFit;
 
 		FApplier(UJointManager* InManager, const FJointTextDocument& InDocument, const FJointTextApplyOptions& InOptions)
 			: Manager(InManager)
@@ -649,6 +652,7 @@ namespace JointTextApplierHelpers
 
 		FVector2D GetInitialPosition(const FJointTextNode& Node)
 		{
+			if (!Node.Layout.IsSet() || !Node.Layout->Size.IsSet()) NodesToFit.Add(Node.Id);
 			if (Node.Layout.IsSet()) return FVector2D(Node.Layout->X, Node.Layout->Y);
 
 			NodesToPlace.Add(Node.Id);
@@ -1111,61 +1115,48 @@ namespace JointTextApplierHelpers
 		}
 
 		/**
-		 * Place the nodes written without a layout: right of the node that links to them, or right of everything in the graph.
+		 * Fit the nodes written without a size to their content (FJointGraphArranger::FitNodeSizes), then
+		 * place the nodes written without a layout by their links and sizes (FJointGraphArranger::PlaceNewNodes): right of a node that
+		 * links to them, where they overlap nothing; the other nodes keep their positions. A graph that is new (only its entry is
+		 * left) is arranged as a whole. Without a graph editor the sizes are estimated, and the editor corrects them when it shows the graph.
+		 * Comment boxes written without a layout go right of everything.
 		 */
 		void PlaceNodesWithoutLayout()
 		{
-			TMap<FString, int32> PlacedPerAnchor;
-			TSet<FString> Pending(NodesToPlace);
+			//Sizes first: the placement follows them. A fixed size node made without a size would stay at the minimum size.
+			TMap<UEdGraph*, TArray<UEdGraphNode*>> NodesToFitByGraph;
+			for (const FString& Id : NodesToFit)
+			{
+				UEdGraphNode* EdNode = NodesById.FindRef(Id);
+				if (EdNode && EdNode->GetGraph()) NodesToFitByGraph.FindOrAdd(EdNode->GetGraph()).Add(EdNode);
+			}
+			for (const TPair<UEdGraph*, TArray<UEdGraphNode*>>& Pair : NodesToFitByGraph) FJointGraphArranger::FitNodeSizes(Pair.Key, Pair.Value, false);
 
-			TMap<const UEdGraphNode*, FString> IdByNode;
-			for (const TPair<FString, UEdGraphNode*>& Pair : NodesById) IdByNode.Add(Pair.Value, Pair.Key);
+			TMap<UEdGraph*, TArray<UEdGraphNode*>> NodesByGraph;
+			TArray<UEdGraphNode_Comment*> Comments;
 
 			for (const FString& Id : NodesToPlace)
 			{
 				UEdGraphNode* EdNode = NodesById.FindRef(Id);
-				if (!EdNode) continue;
+				if (!EdNode || !EdNode->GetGraph()) continue;
 
-				FString AnchorId;
+				if (UEdGraphNode_Comment* Comment = Cast<UEdGraphNode_Comment>(EdNode)) Comments.Add(Comment);
+				else NodesByGraph.FindOrAdd(EdNode->GetGraph()).Add(EdNode);
+			}
 
-				for (const FJointTextGraph& Graph : Document.Graphs)
+			for (const TPair<UEdGraph*, TArray<UEdGraphNode*>>& Pair : NodesByGraph) FJointGraphArranger::PlaceNewNodes(Pair.Key, Pair.Value);
+
+			for (UEdGraphNode_Comment* Comment : Comments)
+			{
+				int32 MaxX = 0;
+				for (const UEdGraphNode* Other : Comment->GetGraph()->Nodes)
 				{
-					for (const FJointTextLink& Link : Graph.Links)
-					{
-						if (Link.To != Id || !NodesById.Contains(Link.From)) continue;
-						AnchorId = Link.From;
-						break;
-					}
+					if (Other && Other != Comment) MaxX = FMath::Max(MaxX, Other->NodePosX + FMath::Max(Other->NodeWidth, 0));
 				}
 
-				UEdGraphNode* Anchor = NodesById.FindRef(AnchorId);
-				if (UJointEdGraphNode* JointAnchor = Cast<UJointEdGraphNode>(Anchor)) Anchor = JointAnchor->GetParentmostNode();
-
-				EdNode->Modify();
-
-				if (Anchor && Anchor != EdNode && !Pending.Contains(IdByNode.FindRef(Anchor)))
-				{
-					int32& Count = PlacedPerAnchor.FindOrAdd(IdByNode.FindRef(Anchor));
-					EdNode->NodePosX = Anchor->NodePosX + FMath::Max(Anchor->NodeWidth, 0) + AutoLayoutSpacingX;
-					EdNode->NodePosY = Anchor->NodePosY + Count * AutoLayoutSpacingY;
-					++Count;
-				}
-				else
-				{
-					int32 MaxX = 0;
-					for (const UEdGraphNode* Other : EdNode->GetGraph()->Nodes)
-					{
-						if (Other && Other != EdNode && !Pending.Contains(IdByNode.FindRef(Other))) MaxX = FMath::Max(MaxX, Other->NodePosX + FMath::Max(Other->NodeWidth, 0));
-					}
-
-					int32& Count = PlacedPerAnchor.FindOrAdd(FString());
-					EdNode->NodePosX = MaxX + AutoLayoutSpacingX;
-					EdNode->NodePosY = Count * AutoLayoutSpacingY;
-					++Count;
-				}
-
-				//Placed nodes become anchors for the nodes linked after them.
-				Pending.Remove(Id);
+				Comment->Modify();
+				Comment->NodePosX = MaxX + AutoLayoutSpacingX;
+				Comment->NodePosY = 0;
 			}
 		}
 

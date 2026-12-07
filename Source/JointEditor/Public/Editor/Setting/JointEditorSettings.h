@@ -159,6 +159,23 @@ public:
 	FVector2D CompositeNodeTooltipSize = JointEditorDefaultSettings::CompositeNodeTooltipSize;
 
 public:
+
+	/**
+	 * Draw the thumbnail of a Joint manager as the graph editor shows its graph (its node widgets), when the package is saved.
+	 * Off, for a graph of more nodes than Thumbnail Capture Max Nodes, or where nothing draws widgets (ex, a commandlet), the
+	 * thumbnail is a diagram of the graph (boxes and links) instead.
+	 */
+	UPROPERTY(EditAnywhere, config, Category = "Thumbnail", meta = (DisplayName = "Capture Graph for Thumbnail"))
+	bool bCaptureGraphForThumbnail = true;
+
+	/**
+	 * Graphs with more nodes than this (not counting fragments) get the diagram: a capture makes a widget for every node and
+	 * fragment, about 1 ms for a node with two fragments. 0: no limit.
+	 */
+	UPROPERTY(EditAnywhere, config, Category = "Thumbnail", meta = (DisplayName = "Thumbnail Capture Max Nodes", ClampMin = "0"))
+	int32 ThumbnailCaptureMaxNodes = 300;
+
+public:
 	/** Enables or disables the display of a background grid in the material and blueprint editors. */
 	UPROPERTY(EditAnywhere, config, Category = "Joint Graph Editor", meta = (DisplayName = "Use Grid in Graph"))
 	bool bUseGrid = JointEditorDefaultSettings::bUseGrid;

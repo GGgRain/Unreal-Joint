@@ -12,11 +12,8 @@
 #include "JointEdUtils.h"
 #include "ObjectTools.h"
 
-#include "Async/Async.h"
-#include "EditorWidget/SJointGraphPreviewer.h"
-#include "Engine/TextureRenderTarget2D.h"
 #include "Markdown/SJointMDSlate_Admonitions.h"
-#include "Thumbnail/JointManagerThumbnailRenderer.h"
+#include "Asset/Thumbnail/JointManagerThumbnail.h"
 #include "Editor/Text/JointTextSync.h"
 
 
@@ -37,15 +34,20 @@ void FJointManagerActions::GetActions(const TArray<UObject*>& InObjects, FMenuBu
 
 	//auto Assets = GetTypedWeakObjectPtrs<UJointManager>(InObjects);
 	
-	// add capture thumbnail from graph action
+	const TArray<TWeakObjectPtr<UJointManager>> Managers = GetTypedWeakObjectPtrs<UJointManager>(InObjects);
+
+	//The thumbnail is drawn when the package is saved (FJointManagerThumbnail): this draws it now, for one saved before.
 	MenuBuilder.AddMenuEntry(
-		NSLOCTEXT("AssetTypeActions", "JointManager_CaptureThumbnailFromGraph", "Capture Thumbnail from Graph"),
-		NSLOCTEXT("AssetTypeActions", "JointManager_CaptureThumbnailFromGraphTooltip", "Captures the thumbnail of this asset from its graph."),
-		FSlateIcon(FJointEditorStyle::Get().GetStyleSetName(), "ClassThumbnail.JointManager"),
-		FUIAction(
-			FExecuteAction::CreateSP(this, &FJointManagerActions::CaptureThumbnailFromGraph, GetTypedWeakObjectPtrs<UJointManager>(InObjects))
-		)
-	);
+		NSLOCTEXT("AssetTypeActions", "JointManager_RefreshThumbnail", "Refresh Thumbnail"),
+		NSLOCTEXT("AssetTypeActions", "JointManager_RefreshThumbnailTooltip", "Draw the thumbnail of the graph again now, and mark the asset dirty to save it. Saving the asset after a change does this too."),
+		FSlateIcon(FJointEditorStyle::GetUEEditorSlateStyleSetName(), "Icons.Refresh"),
+		FUIAction(FExecuteAction::CreateLambda([Managers]()
+		{
+			for (const TWeakObjectPtr<UJointManager>& Manager : Managers)
+			{
+				if (Manager.IsValid()) FJointManagerThumbnail::Refresh(Manager.Get());
+			}
+		})));
 
 	//The "Joint File Link" section is a tool menu section of ContentBrowser.AssetContextMenu.JointManager (JointFileLinkActions.cpp):
 	//this legacy menu is built inside the section of the asset actions, where no section can begin.
@@ -81,205 +83,6 @@ bool FJointManagerActions::HasActions(const TArray<UObject*>& InObjects) const
 	return true;
 }
 
-
-// Static implementation: manually render the graph widget into a transient render target and cache thumbnail.
-void FJointManagerActions::CaptureThumbnailFromGraph(
-	TArray<TWeakObjectPtr<UJointManager>> Array)
-{
-	const int32 ThumbnailSizeX = 512;
-	const int32 ThumbnailSizeY = 512;
-	const float SleepPerPass = 0.03f;
-
-	TSharedRef<FThreadSafeCounter> CompletedCount = MakeShared<FThreadSafeCounter>();
-
-	const int32 TotalCount = Array.Num();
-
-	for (TWeakObjectPtr<UJointManager> JointManagerPtr : Array)
-	{
-		if (!JointManagerPtr.IsValid()) 
-		{
-			CompletedCount->Increment();
-			continue;
-		}
-
-		UJointManager* JointManager = JointManagerPtr.Get();
-		if (!JointManager || !JointManager->GetJointGraph())
-		{
-			CompletedCount->Increment();
-			continue;
-		}
-
-		TSharedPtr<FJointManagerThumbnailRendererResourcePoolElement> Elem = FJointManagerThumbnailRendererResourceManager::Get().FindOrAddResourcePoolElementFor(JointManager);
-
-		if (!Elem)
-		{
-			CompletedCount->Increment();
-			continue;
-		}
-
-		Elem->RequestUpdateGraphPreviewer();
-
-		StartRenderChain(
-			JointManager,
-			Elem,
-			ThumbnailSizeX,
-			ThumbnailSizeY,
-			SleepPerPass,
-			CompletedCount,
-			TotalCount,
-			Array
-		);
-	}
-}
-
-void FJointManagerActions::StartRenderChain(
-	UJointManager* JointManager,
-	TSharedPtr<FJointManagerThumbnailRendererResourcePoolElement> Elem,
-	int32 SizeX,
-	int32 SizeY,
-	float SleepPerPass,
-	TSharedRef<FThreadSafeCounter> CompletedCount,
-	int32 TotalCount,
-	TArray<TWeakObjectPtr<UJointManager>> AllAssets)
-{
-	Async(EAsyncExecution::ThreadPool, [this, JointManager, Elem, SizeX, SizeY, SleepPerPass, CompletedCount, TotalCount, AllAssets]()
-	{
-		FPlatformProcess::Sleep(SleepPerPass);
-
-		AsyncTask(ENamedThreads::GameThread, [this, JointManager, Elem, SizeX, SizeY, SleepPerPass, CompletedCount, TotalCount, AllAssets]()
-		{
-			Elem->CreateRenderTargetIfNeeded();
-
-			if (!Elem->GetGraphPreviewer().IsValid())
-			{
-				Elem->SetGraphPreviewer(SNew(SJointGraphPreviewer, JointManager->GetJointGraph()));
-				Elem->GetGraphPreviewer()->SetVisibility(EVisibility::SelfHitTestInvisible);
-			}
-
-			FJointManagerThumbnailRendererResourceManager::GetWidgetRenderer()->DrawWidget(
-					Elem->GetRenderTarget(),
-					Elem->GetGraphPreviewer().ToSharedRef(),
-					FVector2D(SizeX, SizeY),
-					30
-				);
-
-			Elem->TickGraphPreviewerUpdate();
-
-			if (Elem->ShouldUpdateGraphPreviewer())
-			{
-				// if we have further chains to go through, do recursion.
-				StartRenderChain(
-					JointManager,
-					Elem,
-					SizeX,
-					SizeY,
-					SleepPerPass,
-					CompletedCount,
-					TotalCount,
-					AllAssets
-				);
-			}
-			else
-			{
-				FinalizeCapture(
-					JointManager,
-					Elem,
-					SizeX,
-					SizeY,
-					CompletedCount,
-					TotalCount,
-					AllAssets
-				);
-			}
-		});
-	});
-}
-
-void FJointManagerActions::FinalizeCapture(
-	UJointManager* JointManager,
-	TSharedPtr<FJointManagerThumbnailRendererResourcePoolElement> Elem,
-	int32 SizeX,
-	int32 SizeY,
-	TSharedRef<FThreadSafeCounter> CompletedCount,
-	int32 TotalCount,
-	TArray<TWeakObjectPtr<UJointManager>> AllAssets)
-{
-	AsyncTask(ENamedThreads::GameThread, [this, JointManager, Elem, SizeX, SizeY, CompletedCount, TotalCount, AllAssets]()
-	{
-		TArray<FColor> Pixels;
-
-		if (Elem->GetRenderTarget() && Elem->GetRenderTarget()->GameThread_GetRenderTargetResource())
-		{
-			Elem->GetRenderTarget()->GameThread_GetRenderTargetResource()->ReadPixels(Pixels);
-		}
-
-		if (Pixels.Num() > 0)
-		{
-			FObjectThumbnail CachedThumbnail;
-			CachedThumbnail.SetImageSize(SizeX, SizeY);
-
-			const int32 ByteCount = Pixels.Num() * sizeof(FColor);
-			CachedThumbnail.AccessImageData().SetNumUninitialized(ByteCount);
-
-			FMemory::Memcpy(
-				CachedThumbnail.AccessImageData().GetData(),
-				Pixels.GetData(),
-				ByteCount
-			);
-
-			UPackage* Package = JointManager->GetOutermost();
-
-			FObjectThumbnail* NewThumbnail = ThumbnailTools::CacheThumbnail(
-				JointManager->GetFullName(), 
-				&CachedThumbnail,
-				Package
-			);
-			
-			// Let the content browser know that we've changed the thumbnail
-			NewThumbnail->MarkAsDirty();
-									
-			// Signal that the asset was changed if it is loaded so thumbnail pools will update
-			Package->PostEditChange();
-			JointManager->PostEditChange();
-
-			//Set that thumbnail as a valid custom thumbnail so it'll be saved out
-			NewThumbnail->SetCreatedAfterCustomThumbsEnabled();
-
-			Package->MarkPackageDirty();
-		}
-
-		// Increment the completed count and check if all captures are done. If so, prompt to save all assets that were captured.
-		int32 Done = CompletedCount->Increment();
-
-		if (Done == TotalCount)
-		{
-			TArray<UPackage*> PackagesToSave;
-			TArray<UObject*> AssetsToSync;
-
-			for (auto Ptr : AllAssets)
-			{
-				if (Ptr.IsValid())
-				{
-					PackagesToSave.AddUnique(Ptr->GetOutermost());
-					AssetsToSync.AddUnique(Ptr.Get());
-				}
-			}
-
-			FEditorFileUtils::PromptForCheckoutAndSave(
-				PackagesToSave,
-				false,
-				false
-			);
-			
-			FJointEdUtils::FireNotification(	
-				NSLOCTEXT("JointManagerActions", "ThumbnailCaptureComplete", "Thumbnail capture complete!"),
-                 				FText::Format(NSLOCTEXT("JointManagerActions", "ThumbnailCaptureCompleteTooltip", "The thumbnail capture process has completed for {0} asset(s).\nPlease save the assets to keep the captured thumbnails."), TotalCount),
-                 				EJointMDAdmonitionType::Mention,
-                 				8
-			);
-		}
-	});
-}
 
 void FJointManagerActions::OpenAssetEditor(const TArray<UObject*>& InObjects, TSharedPtr<IToolkitHost> EditWithinLevelEditor)
 {

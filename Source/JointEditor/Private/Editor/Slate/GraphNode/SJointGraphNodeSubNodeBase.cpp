@@ -2,6 +2,7 @@
 
 
 #include "GraphNode/SJointGraphNodeSubNodeBase.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 
 #include "Editor.h"
 #include "JointAdvancedWidgets.h"
@@ -34,6 +35,7 @@
 
 void SJointGraphNodeSubNodeBase::Construct(const FArguments& InArgs, UEdGraphNode* InNode)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeSubNodeBase_Construct);
 	this->GraphNode = InNode;
 	this->SetCursor(EMouseCursor::Crosshairs);
 	this->AssignSlateToGraphNode();
@@ -54,6 +56,7 @@ int32 SJointGraphNodeSubNodeBase::OnPaint(const FPaintArgs& Args, const FGeometr
                                           int32 LayerId,
                                           const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeSubNodeBase_OnPaint);
 	if (!IsDissolvedSubNode())
 	{
 		const class UObject* Brush1ResourceObj = NodeBodyBorderImage
@@ -129,6 +132,7 @@ int32 SJointGraphNodeSubNodeBase::OnPaint(const FPaintArgs& Args, const FGeometr
 
 TSharedRef<SWidget> SJointGraphNodeSubNodeBase::CreateNodeContentArea()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeSubNodeBase_CreateNodeContentArea);
 	//It's still here but never be populated.
 	//SAssignNew(LeftNodeBox, SVerticalBox);
 	//SAssignNew(RightNodeBox, SVerticalBox);
@@ -168,6 +172,7 @@ TSharedRef<SWidget> SJointGraphNodeSubNodeBase::CreateSubNodePanelSection()
 
 void SJointGraphNodeSubNodeBase::PopulateNodeSlates()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeSubNodeBase_PopulateNodeSlates);
 	//ClearSlates();
 
 	TSharedPtr<STextBlock> DescriptionText;
@@ -602,6 +607,7 @@ FVector2D SJointGraphNodeSubNodeBase::GetNodeMaximumSize() const
 
 void SJointGraphNodeSubNodeBase::PopulateSubNodePanel()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeSubNodeBase_PopulateSubNodePanel);
 	if (UJointEdGraphNode* CastedGraphNode = GetCastedGraphNode())
 	{
 		LastSeenSubNodeOrientation = CastedGraphNode->GetSubNodeBoxOrientation();

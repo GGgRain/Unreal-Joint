@@ -1,0 +1,351 @@
+//Copyright 2022~2024 DevGrain. All Rights Reserved.
+
+#include "JointEdGraph.h"
+#include "JointEdGraphNode.h"
+#include "JointManager.h"
+#include "JointManagerFactory.h"
+#include "Editor/Layout/JointGraphArranger.h"
+#include "Editor/Layout/JointGraphLayout.h"
+#include "Editor/Script/JointScriptingLibrary.h"
+#include "Misc/AutomationTest.h"
+#include "Node/Derived/JN_Foundation.h"
+#include "Tests/JointScriptingTestTypes.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+namespace JointGraphLayoutTests
+{
+	bool AnyOverlap(const TArray<FJointLayoutItem>& Items, const FVector2D& Gap = FVector2D::ZeroVector)
+	{
+		for (int32 A = 0; A < Items.Num(); ++A)
+		{
+			for (int32 B = A + 1; B < Items.Num(); ++B)
+			{
+				if (FJointGraphLayout::Overlaps(Items[A], Items[B], Gap)) return true;
+			}
+		}
+		return false;
+	}
+
+	UJointManager* CreateManager(const FString& Name)
+	{
+		UPackage* Package = CreatePackage(*(TEXT("/Game/JointScriptingTests/") + Name));
+		UJointManager* Manager = NewObject<UJointManager>(Package, *Name, RF_Public | RF_Standalone | RF_Transactional);
+		UJointManagerFactory::CreateDefaultRootGraphForJointManager(Manager);
+		return Manager;
+	}
+
+	void DestroyManager(UJointManager* Manager)
+	{
+		if (!Manager) return;
+		UPackage* Package = Manager->GetPackage();
+		Manager->ClearFlags(RF_Public | RF_Standalone);
+		Manager->MarkAsGarbage();
+		Package->SetDirtyFlag(false);
+		Package->MarkAsGarbage();
+	}
+
+	FString Node(const FString& Id, const int32 Fragments = 0)
+	{
+		FString List;
+		for (int32 Index = 0; Index < Fragments; ++Index)
+		{
+			List += FString::Printf(TEXT("%s{ \"id\": \"%s.f%d\", \"class\": \"%s\" }"), Index > 0 ? TEXT(", ") : TEXT(""), *Id, Index, *UJointScriptingTestFragment::StaticClass()->GetPathName());
+		}
+
+		return FString::Printf(TEXT("{ \"id\": \"%s\", \"class\": \"%s\"%s }"), *Id, *UJN_Foundation::StaticClass()->GetPathName(),
+			List.IsEmpty() ? TEXT("") : *FString::Printf(TEXT(", \"fragments\": [ %s ]"), *List));
+	}
+
+	FString Link(const FString& From, const FString& FromPin, const FString& To)
+	{
+		return FString::Printf(TEXT("{ \"from\": \"%s\", \"fromPin\": \"%s\", \"to\": \"%s\", \"toPin\": \"In\" }"), *From, *FromPin, *To);
+	}
+
+	FString Document(const FString& Asset, const TArray<FString>& Nodes, const TArray<FString>& Links)
+	{
+		return FString::Printf(TEXT("{ \"format\": \"joint-text\", \"version\": 1, \"asset\": \"%s\", \"graphs\": [{ \"id\": \"root\", \"nodes\": [\n")
+			TEXT("{ \"id\": \"manager\", \"kind\": \"manager\" }, %s ], \"links\": [ %s ] }] }"), *Asset, *FString::Join(Nodes, TEXT(", ")), *FString::Join(Links, TEXT(", ")));
+	}
+
+	/** Apply the document; a failure is reported with its messages. */
+	bool Apply(FAutomationTestBase& Test, UJointManager* Manager, const FString& Text)
+	{
+		FJointApplyOptions Options;
+		Options.bWriteBack = false;
+
+		const FJointScriptResult Result = UJointScriptingLibrary::ApplyText(Manager, Text, Options);
+		if (Result.bSucceeded) return true;
+
+		FString Messages = Result.Message;
+		for (const FJointScriptMessage& Message : Result.Messages) Messages += TEXT(" | ") + Message.Message;
+		Test.AddError(TEXT("Apply failed: ") + Messages);
+		return false;
+	}
+
+	/** The top nodes of the root graph as layout items, with the sizes the arranger uses, by text id. */
+	TMap<FString, FJointLayoutItem> GetBoxes(UJointManager* Manager)
+	{
+		TMap<FString, FJointLayoutItem> Boxes;
+		UJointEdGraph* Graph = Manager->GetJointGraphAs<UJointEdGraph>();
+
+		for (UEdGraphNode* EdNode : Graph->Nodes)
+		{
+			const FString* Id = EdNode ? Graph->NodeTextIds.Find(EdNode->NodeGuid) : nullptr;
+			if (!Id) continue;
+			Boxes.Add(*Id, FJointLayoutItem(FVector2D(EdNode->NodePosX, EdNode->NodePosY), FJointGraphArranger::GetNodeSize(EdNode)));
+		}
+
+		if (const UEdGraphNode* Entry = Graph->FindEntryNode(); Entry && !Boxes.Contains(TEXT("manager")))
+		{
+			Boxes.Add(TEXT("manager"), FJointLayoutItem(FVector2D(Entry->NodePosX, Entry->NodePosY), FJointGraphArranger::GetNodeSize(Entry)));
+		}
+
+		return Boxes;
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointGraphLayoutColumnsTest, "Joint.Editor.Scripting.Layout.Columns", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+/** Each box is right of the boxes that link to it, a column is as wide as its widest box, nothing overlaps, and the anchor stays. */
+bool FJointGraphLayoutColumnsTest::RunTest(const FString& Parameters)
+{
+	using namespace JointGraphLayoutTests;
+
+	TArray<FJointLayoutItem> Items = {
+		FJointLayoutItem(FVector2D(1000, 500), FVector2D(200, 100)), //0 entry
+		FJointLayoutItem(FVector2D(0, 0), FVector2D(400, 100)),      //1 wide
+		FJointLayoutItem(FVector2D(0, 0), FVector2D(200, 600)),      //2 tall
+		FJointLayoutItem(FVector2D(0, 0), FVector2D(200, 100)),      //3
+		FJointLayoutItem(FVector2D(0, 0), FVector2D(200, 100)),      //4 after 2 and 3
+	};
+	const TArray<FJointLayoutEdge> Edges = {{0, 1}, {1, 2}, {1, 3}, {2, 4}, {3, 4}};
+	const FJointLayoutSettings Settings;
+
+	FJointGraphLayout::Arrange(Items, Edges, Settings, 0);
+
+	TestEqual(TEXT("The anchor keeps its position"), Items[0].Position, FVector2D(1000, 500));
+	TestFalse(TEXT("Nothing overlaps, with the spacing"), AnyOverlap(Items, Settings.Spacing - FVector2D(1, 1)));
+
+	for (const FJointLayoutEdge& Edge : Edges)
+	{
+		TestTrue(*FString::Printf(TEXT("%d is right of %d"), Edge.To, Edge.From), Items[Edge.To].Position.X >= Items[Edge.From].Right() + Settings.Spacing.X - 0.5f);
+	}
+
+	TestEqual(TEXT("2 and 3 share a column"), Items[2].Position.X, Items[3].Position.X);
+	TestTrue(TEXT("The column after the wide box starts after its width"), Items[2].Position.X >= Items[1].Position.X + 400 + Settings.Spacing.X - 0.5f);
+	TestTrue(TEXT("The box after the tall one is in the next column"), Items[4].Position.X >= Items[2].Right() + Settings.Spacing.X - 0.5f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointGraphLayoutLoopsTest, "Joint.Editor.Scripting.Layout.LoopsAndParts", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+/** A loop doesn't push the boxes further right, and a part that no link connects goes below the first one. */
+bool FJointGraphLayoutLoopsTest::RunTest(const FString& Parameters)
+{
+	using namespace JointGraphLayoutTests;
+
+	TArray<FJointLayoutItem> Items;
+	for (int32 Index = 0; Index < 5; ++Index) Items.Emplace(FVector2D::ZeroVector, FVector2D(200, 100));
+
+	//0 -> 1 -> 2 -> 1 (loop), and 3 -> 4 apart.
+	const TArray<FJointLayoutEdge> Edges = {{0, 1}, {1, 2}, {2, 1}, {3, 4}};
+	FJointGraphLayout::Arrange(Items, Edges, FJointLayoutSettings(), 0);
+
+	TestTrue(TEXT("1 is right of 0"), Items[1].Position.X > Items[0].Position.X);
+	TestTrue(TEXT("2 is right of 1: the link back to 1 doesn't move 1"), Items[2].Position.X > Items[1].Position.X);
+	TestFalse(TEXT("Nothing overlaps"), AnyOverlap(Items));
+
+	const float FirstBottom = FMath::Max3(Items[0].Bottom(), Items[1].Bottom(), Items[2].Bottom());
+	TestTrue(TEXT("The other part is below"), Items[3].Position.Y >= FirstBottom && Items[4].Position.Y >= FirstBottom);
+	TestTrue(TEXT("And laid out the same way"), Items[4].Position.X > Items[3].Position.X);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointGraphLayoutPlaceMovableTest, "Joint.Editor.Scripting.Layout.PlaceMovable", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+/** New boxes go right of the box that links to them, below whatever is there; the other boxes stay. */
+bool FJointGraphLayoutPlaceMovableTest::RunTest(const FString& Parameters)
+{
+	using namespace JointGraphLayoutTests;
+
+	const FJointLayoutSettings Settings;
+	TArray<FJointLayoutItem> Items = {
+		FJointLayoutItem(FVector2D(0, 0), FVector2D(200, 100), false),    //0 kept
+		FJointLayoutItem(FVector2D(320, 0), FVector2D(200, 300), false),  //1 kept, where 2 would go
+		FJointLayoutItem(FVector2D::ZeroVector, FVector2D(200, 100)),     //2 new, linked from 0
+		FJointLayoutItem(FVector2D::ZeroVector, FVector2D(200, 100)),     //3 new, linked from 0
+		FJointLayoutItem(FVector2D::ZeroVector, FVector2D(200, 100)),     //4 new, no link
+	};
+	FJointGraphLayout::PlaceMovable(Items, {{0, 2}, {0, 3}}, Settings);
+
+	TestEqual(TEXT("Kept boxes stay"), Items[0].Position, FVector2D(0, 0));
+	TestEqual(TEXT("Kept boxes stay (1)"), Items[1].Position, FVector2D(320, 0));
+	TestEqual(TEXT("2 is right of 0"), Items[2].Position.X, 200 + Settings.Spacing.X);
+	TestTrue(TEXT("2 went below 1"), Items[2].Position.Y >= Items[1].Bottom() + Settings.Spacing.Y);
+	TestTrue(TEXT("3 went below 2"), Items[3].Position.Y >= Items[2].Bottom() + Settings.Spacing.Y);
+	TestTrue(TEXT("4 is right of everything"), Items[4].Position.X >= Items[1].Right() + Settings.Spacing.X);
+	TestFalse(TEXT("Nothing overlaps, with the spacing"), AnyOverlap(Items, Settings.Spacing - FVector2D(1, 1)));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointGraphLayoutApplyTest, "Joint.Editor.Scripting.Layout.ApplyPlacesBySize", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+/**
+ * Nodes applied without a layout: a new graph is arranged as a whole by the links and sizes; nodes added later go next to the nodes
+ * that link to them and the others stay. Without a graph editor the sizes are estimates, and the nodes are recorded for the editor.
+ */
+bool FJointGraphLayoutApplyTest::RunTest(const FString& Parameters)
+{
+	using namespace JointGraphLayoutTests;
+
+	const FString Name = TEXT("JM_LayoutApplyTest");
+	const FString Asset = TEXT("/Game/JointScriptingTests/") + Name;
+	UJointManager* Manager = CreateManager(Name);
+	UJointEdGraph* Graph = Manager->GetJointGraphAs<UJointEdGraph>();
+
+	TArray<FString> Nodes = {Node(TEXT("a")), Node(TEXT("tall"), 6), Node(TEXT("b")), Node(TEXT("c"))};
+	//An Out pin takes one link: a flow manager -> a -> tall -> c, and b on its own.
+	TArray<FString> Links = {Link(TEXT("manager"), TEXT("Start"), TEXT("a")), Link(TEXT("a"), TEXT("Out"), TEXT("tall")), Link(TEXT("tall"), TEXT("Out"), TEXT("c"))};
+
+	if (!Apply(*this, Manager, Document(Asset, Nodes, Links)))
+	{
+		DestroyManager(Manager);
+		return false;
+	}
+
+	TMap<FString, FJointLayoutItem> Boxes = GetBoxes(Manager);
+	for (const TCHAR* Id : {TEXT("manager"), TEXT("a"), TEXT("tall"), TEXT("b"), TEXT("c")})
+	{
+		if (!Boxes.Contains(Id))
+		{
+			AddError(FString::Printf(TEXT("No node [%s] after the apply."), Id));
+			DestroyManager(Manager);
+			return false;
+		}
+	}
+	TArray<FJointLayoutItem> Items;
+	Boxes.GenerateValueArray(Items);
+
+	TestFalse(TEXT("No two nodes overlap"), AnyOverlap(Items));
+	const auto Area = [](const FJointLayoutItem& Item) { return Item.Size.X * Item.Size.Y; };
+	TestTrue(TEXT("The node with fragments is estimated larger"), Area(Boxes[TEXT("tall")]) > Area(Boxes[TEXT("b")]) * 1.5);
+	TestTrue(TEXT("a is right of the manager"), Boxes[TEXT("a")].Position.X >= Boxes[TEXT("manager")].Right());
+	TestTrue(TEXT("tall is right of a"), Boxes[TEXT("tall")].Position.X >= Boxes[TEXT("a")].Right());
+	TestTrue(TEXT("c is right of tall, after its whole width"), Boxes[TEXT("c")].Position.X >= Boxes[TEXT("tall")].Right());
+	TestEqual(TEXT("The placed nodes are recorded as estimated"), Graph->NodesWithEstimatedLayout.Num(), 4);
+
+	//Fixed size nodes made without a size are fitted to (an estimate of) their content, not left at the minimum size.
+	for (UEdGraphNode* EdNode : Graph->Nodes)
+	{
+		const FString* Id = EdNode ? Graph->NodeTextIds.Find(EdNode->NodeGuid) : nullptr;
+		const UJointEdGraphNode* JointNode = Cast<UJointEdGraphNode>(EdNode);
+		if (!Id || *Id == TEXT("manager") || !JointNode || !JointNode->GetUseFixedNodeSize()) continue;
+
+		//Within the node's size limits.
+		const FVector2D Expected = FVector2D::Max(FJointGraphArranger::EstimateNodeSize(JointNode), JointNode->GetNodeMinimumSize());
+		TestEqual(*FString::Printf(TEXT("%s is fitted to its content"), **Id), JointNode->GetSize(), Expected);
+		TestTrue(*FString::Printf(TEXT("%s is recorded with an estimated size"), **Id), Graph->NodesWithEstimatedSize.Contains(JointNode->NodeGuid));
+	}
+
+	//A node added later: the others stay where they are.
+	const TMap<FString, FJointLayoutItem> Before = Boxes;
+	Nodes.Add(Node(TEXT("d")));
+	Links.Add(Link(TEXT("c"), TEXT("Out"), TEXT("d")));
+	if (!Apply(*this, Manager, Document(Asset, Nodes, Links)) || !GetBoxes(Manager).Contains(TEXT("d")))
+	{
+		AddError(TEXT("The second apply made no node [d]."));
+		DestroyManager(Manager);
+		return false;
+	}
+
+	Boxes = GetBoxes(Manager);
+	for (const TPair<FString, FJointLayoutItem>& Pair : Before)
+	{
+		TestEqual(*FString::Printf(TEXT("%s stays"), *Pair.Key), Boxes[Pair.Key].Position, Pair.Value.Position);
+	}
+	TestTrue(TEXT("d is right of c"), Boxes[TEXT("d")].Position.X >= Boxes[TEXT("c")].Right());
+
+	Items.Reset();
+	Boxes.GenerateValueArray(Items);
+	TestFalse(TEXT("d overlaps nothing"), AnyOverlap(Items));
+
+	//Arrange Nodes moves them all, and the manager stays.
+	const FVector2D ManagerPosition = Boxes[TEXT("manager")].Position;
+	TestTrue(TEXT("Arrange"), UJointScriptingLibrary::ArrangeNodes(Manager).bSucceeded);
+	Boxes = GetBoxes(Manager);
+	TestEqual(TEXT("The manager stays"), Boxes[TEXT("manager")].Position, ManagerPosition);
+	Items.Reset();
+	Boxes.GenerateValueArray(Items);
+	TestFalse(TEXT("Arranged nodes overlap nothing"), AnyOverlap(Items));
+
+	DestroyManager(Manager);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointGraphLayoutEstimateTest, "Joint.Editor.Scripting.Layout.EstimatedSize", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+/** Without a widget, a node's size is estimated from its fragments; Arrange enlarges a node smaller than its content and keeps a larger one. */
+bool FJointGraphLayoutEstimateTest::RunTest(const FString& Parameters)
+{
+	using namespace JointGraphLayoutTests;
+
+	const FString Name = TEXT("JM_LayoutEstimateTest");
+	UJointManager* Manager = CreateManager(Name);
+	UJointEdGraph* Graph = Manager->GetJointGraphAs<UJointEdGraph>();
+
+	if (!Apply(*this, Manager, Document(TEXT("/Game/JointScriptingTests/") + Name, {Node(TEXT("plain")), Node(TEXT("two"), 2), Node(TEXT("five"), 5)}, {})))
+	{
+		DestroyManager(Manager);
+		return false;
+	}
+
+	TMap<FString, UEdGraphNode*> ById;
+	for (UEdGraphNode* EdNode : Graph->Nodes)
+	{
+		if (const FString* Id = EdNode ? Graph->NodeTextIds.Find(EdNode->NodeGuid) : nullptr) ById.Add(*Id, EdNode);
+	}
+
+	if (!ById.Contains(TEXT("plain")) || !ById.Contains(TEXT("two")) || !ById.Contains(TEXT("five")))
+	{
+		AddError(TEXT("The apply didn't make the nodes."));
+		DestroyManager(Manager);
+		return false;
+	}
+
+	const FVector2D Plain = FJointGraphArranger::EstimateNodeSize(ById[TEXT("plain")]);
+	const FVector2D Two = FJointGraphArranger::EstimateNodeSize(ById[TEXT("two")]);
+	const FVector2D Five = FJointGraphArranger::EstimateNodeSize(ById[TEXT("five")]);
+	//Taller or wider by the orientation of the fragment box.
+	TestTrue(TEXT("Fragments make a node larger"), Plain.X * Plain.Y < Two.X * Two.Y && Two.X * Two.Y < Five.X * Five.Y);
+
+	bool bEstimated = false;
+	FJointGraphArranger::GetNodeSize(ById[TEXT("plain")], &bEstimated);
+	TestTrue(TEXT("No graph editor: estimated"), bEstimated);
+
+	//Arrange makes a node at least as large as its content, and keeps a larger size the user chose.
+	UJointEdGraphNode* Small = Cast<UJointEdGraphNode>(ById[TEXT("five")]);
+	UJointEdGraphNode* Large = Cast<UJointEdGraphNode>(ById[TEXT("two")]);
+	if (Small && Large && Small->GetUseFixedNodeSize() && Large->GetUseFixedNodeSize())
+	{
+		Small->ResizeNode(FVector2D(100, 100));
+		Large->ResizeNode(FVector2D(900, 900));
+		Graph->NodesWithEstimatedSize.Reset();
+
+		FJointGraphArranger::ArrangeNodes(Graph);
+
+		TestTrue(TEXT("A node smaller than its content is enlarged"), Small->GetSize().X >= Five.X - 0.5 && Small->GetSize().Y >= Five.Y - 0.5);
+		TestEqual(TEXT("A node larger than its content keeps its size"), Large->GetSize(), FVector2D(900, 900));
+		TestTrue(TEXT("The enlarged node is recorded with an estimated size"), Graph->NodesWithEstimatedSize.Contains(Small->NodeGuid));
+		TestFalse(TEXT("The kept one isn't"), Graph->NodesWithEstimatedSize.Contains(Large->NodeGuid));
+	}
+	else
+	{
+		AddError(TEXT("The foundation nodes were expected to have a fixed size."));
+	}
+
+	DestroyManager(Manager);
+	return true;
+}
+
+#endif
