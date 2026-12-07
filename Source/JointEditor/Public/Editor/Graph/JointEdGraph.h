@@ -30,6 +30,23 @@ public:
 	TObjectPtr<UJointManager> JointManager;
 
 public:
+
+	/**
+	 * Ids of the nodes of this graph in the Joint text document they were applied from, keyed by the editor node Guid.
+	 * Keeps the ids an author chose (ex, "greet") across the exports. Nodes without an entry get a generated id.
+	 */
+	UPROPERTY()
+	TMap<FGuid, FString> NodeTextIds;
+
+	/**
+	 * Joint text document this Joint manager is linked to, relative to the project directory. Only set on the root graph.
+	 * A linked manager is kept in sync with its document: the editor applies the document when it changes, and exports the manager to it when the manager is saved.
+	 * Exposed as the asset registry tag "JointTextSource".
+	 */
+	UPROPERTY()
+	FString TextSource;
+
+public:
 	
 	/**
 	 * Debug data for the graph nodes.

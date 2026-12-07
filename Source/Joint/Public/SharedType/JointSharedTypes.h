@@ -204,6 +204,12 @@ public:
 	static TArray<TSharedPtr<FTokenizedMessage>> GetCompilerMessage(FJointNodePointer& Structure, UJointNodeBase* Node, const FString& OptionalStructurePropertyName);
 
 	void PostSerialize(const FArchive& Ar); 
+
+	/**
+	 * Whether loading resets a pointer of Package that points to NodePath.
+	 * Only the pointers in a package with a Joint manager are reset, and only when they point into another package.
+	 */
+	static bool IsExternalReferenceToReset(const UPackage* Package, const FSoftObjectPath& NodePath);
 #endif
 	
 };

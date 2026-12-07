@@ -1,0 +1,115 @@
+//Copyright 2022~2024 DevGrain. All Rights Reserved.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Dom/JsonObject.h"
+
+/**
+ * In-memory model of a Joint text document.
+ * The reader, writer and applier share this model.
+ * Property values are kept as JSON values because they are produced by FJointPropertyCodec, which is the only place that knows how a property is encoded.
+ */
+namespace JointTextFormat
+{
+	constexpr const TCHAR* FormatName = TEXT("joint-text");
+	constexpr int32 Version = 1;
+
+	constexpr const TCHAR* RootGraphId = TEXT("root");
+
+	/**
+	 * Serialize a JSON object into the canonical text: stable key order (insertion order), LF line endings and a trailing new line.
+	 * The same object always produces the same text, so the exported files diff and merge cleanly.
+	 */
+	FString SerializeCanonical(const TSharedRef<FJsonObject>& Object);
+}
+
+/** What a node entry on the graph represents. */
+namespace JointTextNodeKind
+{
+	constexpr const TCHAR* Node = TEXT("node");			// Node with a runtime node instance (base node or fragment).
+	constexpr const TCHAR* Manager = TEXT("manager");		// Entry node of the root graph. Its fragments are the manager fragments.
+	constexpr const TCHAR* Connector = TEXT("connector");
+	constexpr const TCHAR* Reroute = TEXT("reroute");
+	constexpr const TCHAR* Composite = TEXT("composite");	// Node that owns a sub graph.
+	constexpr const TCHAR* Tunnel = TEXT("tunnel");		// Input / output node of a sub graph.
+	constexpr const TCHAR* Comment = TEXT("comment");
+	constexpr const TCHAR* Unknown = TEXT("unknown");		// Editor node type the text format doesn't know. Kept for reporting.
+}
+
+struct FJointTextLayout
+{
+	double X = 0;
+	double Y = 0;
+
+	/** Size of resizable nodes and comments. Unset when the node is sized by its content. */
+	TOptional<FVector2D> Size;
+};
+
+struct FJointTextNode
+{
+	FString Id;
+
+	FString Kind = JointTextNodeKind::Node;
+
+	/** Guid of the node instance. Only for the 'node' kind. */
+	FGuid Guid;
+
+	/** Path of the node instance class ('node' kind) or the editor node class ('unknown' kind). */
+	FString Class;
+
+	/** Path of the editor node class. Only set when it differs from the editor class Joint picks for the node class by default. */
+	FString EdClass;
+
+	/** Node instance properties that differ from the class defaults. */
+	TSharedPtr<FJsonObject> Props;
+
+	/** Editor node properties that differ from the editor node class defaults. */
+	TSharedPtr<FJsonObject> Ed;
+
+	/** Comment text of the editor node (the text shown on the comment node or the comment bubble). */
+	FString Comment;
+
+	/** Id of the sub graph. Only for the 'composite' kind. */
+	FString Graph;
+
+	TArray<FJointTextNode> Fragments;
+
+	/** Graph position of the top level nodes. Unset for fragments, or when the layout is excluded from the export. */
+	TOptional<FJointTextLayout> Layout;
+};
+
+struct FJointTextLink
+{
+	FString From;
+	FString FromPin;
+	FString To;
+	FString ToPin;
+};
+
+struct FJointTextGraph
+{
+	FString Id;
+
+	TArray<FJointTextNode> Nodes;
+
+	TArray<FJointTextLink> Links;
+};
+
+struct FJointTextDocument
+{
+	FString Asset;
+
+	/** Joint manager properties that differ from the class defaults. */
+	TSharedPtr<FJsonObject> Props;
+
+	/** Root graph first, then the sub graphs. */
+	TArray<FJointTextGraph> Graphs;
+
+public:
+
+	TSharedRef<FJsonObject> ToJson() const;
+
+	/** Serialize the document into the canonical text. See JointTextFormat::SerializeCanonical. */
+	FString ToJsonString() const;
+};

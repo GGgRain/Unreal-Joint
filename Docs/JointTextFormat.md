@@ -1,0 +1,150 @@
+# Joint text format (`joint-text` v1)
+
+A Joint text document describes one Joint manager asset and its graphs, nodes, fragments, properties and links. You can read and write this JSON format through the JointEditor module or the JointScript commandlet.
+
+The JSON schema of the structure is `JointScripts/_schema/joint-text.schema.json`. The node classes, their properties and their pins are listed in `JointScripts/_schema/joint-catalog.json`. Both files are written by `JointScript -Op catalog`.
+
+## Files
+
+- A document is UTF-8 without BOM, and is named `<asset name>.joint.json`.
+- The default location is `<Project>/JointScripts/<package path>.joint.json`. For example, `/Game/Narrative/JM_Greeting` is in `JointScripts/Game/Narrative/JM_Greeting.joint.json`. A linked asset uses the document it is linked to.
+- The editor writes the canonical form: tab indentation, LF line ends, a final newline, and a fixed field order. A document in another layout is still valid, and the editor rewrites it in the canonical form on the next export.
+
+## Document
+
+```json
+{
+	"format": "joint-text",
+	"version": 1,
+	"asset": "/Game/Narrative/JM_Greeting",
+	"props": { },
+	"graphs": [ { "id": "root", "nodes": [ ], "links": [ ] } ]
+}
+```
+
+| Field | Required | Meaning |
+|---|---|---|
+| `format` | yes | Always `"joint-text"`. |
+| `version` | yes | Always `1`. |
+| `asset` | yes | Package path of the Joint manager. Applying a document to another asset is refused, unless the apply allows it. |
+| `props` | no | Properties of the Joint manager that differ from the class defaults. |
+| `graphs` | yes | The root graph (`"id": "root"`) first, then the sub graphs of the composite nodes. |
+
+An unknown field anywhere in the structure is an error, so a typo can't be silently ignored.
+
+## Graph
+
+| Field | Required | Meaning |
+|---|---|---|
+| `id` | yes | `root`, or the sub graph name that a composite node refers to. |
+| `nodes` | yes | The top level nodes of the graph. |
+| `links` | no | The connections between pins (see [Links](#links)). |
+
+## Node
+
+| Field | Meaning |
+|---|---|
+| `id` | Required. Unique in the whole document, fragments included. Authors choose readable ids (`greet`, `greet.line`). The ids are stored in the asset, so later exports keep them. A node without a stored id gets `<Class>_<guid8>`. |
+| `kind` | `node` (the default), `manager`, `connector`, `reroute`, `composite`, `tunnel`, `comment` or `unknown`. |
+| `class` | Node instance class path, ex) `/Script/Joint.JN_Foundation` or `/Game/Nodes/DF_Foo.DF_Foo_C`. Required for `node`. |
+| `guid` | Node instance guid. When missing, it is derived from the asset and the id (MD5 of `"<asset>\|<id>"`), so the same document always makes the same guid. |
+| `edClass` | Editor node class. Written only when it differs from the class's default editor node. Changing it on an existing node is not applied (warning). |
+| `graph` | Sub graph id of a `composite` node. |
+| `comment` | The node comment, or the text of a `comment` node. |
+| `props` | Node instance properties that differ from the class defaults (see [Values](#values)). |
+| `ed` | Editor node properties that differ from the editor class defaults, ex) `"SlateDetailLevel"`, or `"Direction"` of a connector. Like `layout`, a missing `ed` keeps the node's current values; `"ed": {}` resets them to the defaults. |
+| `layout` | `{ "x", "y", "w", "h" }` graph position and size, for top level nodes only. `w` and `h` come together, and only when the node has a size. When a node has no layout, the apply places it automatically right of the node that links to it. |
+| `fragments` | The attached fragments, in execution order. Only `node` and `manager` can have fragments. Fragments can have fragments. |
+
+Node kinds:
+
+| Kind | Meaning |
+|---|---|
+| `manager` | The entry node of the root graph. Exactly one, with `"id": "manager"`. Its fragments are the manager fragments. It has no `class` or `props`; the manager's properties are in the document's `props`. |
+| `node` | A Joint node or fragment, with a `class`. A top level node must be a base node class, and an entry of `fragments` must be a fragment class (the catalog's `kind`). |
+| `reroute`, `connector` | Editor-only routing nodes. A connector has one pin that depends on `ed.Direction`. |
+| `comment` | A comment box. |
+| `composite`, `tunnel` | A sub graph and its entry and exit nodes. They can be changed, but not created or removed by text yet. |
+| `unknown` | An editor node the format doesn't know. It is kept as it is. |
+
+## Links
+
+```json
+{ "from": "greet.branch", "fromPin": "Pass", "to": "lucky", "toPin": "In" }
+```
+
+- `from` is the node that owns the output pin, and `to` is the node that owns the input pin. Both are in the same graph.
+- When the pin is provided by a fragment, the link names the fragment's id. The editor shows the pin on the top level node, but it still belongs to the fragment.
+- When a node has several pins with the same name and direction, `#index` is appended in their order, ex) `Option#0`, `Option#1`.
+- Default pins: a foundation node has `In` and `Out`, and the manager has `Start`. The catalog lists the pins each class has when it is placed (`classes[].pins`, `nodeKinds`). Nodes can add pins from their properties. A foundation node hides `Out` when a fragment provides outputs.
+- Links are applied after the nodes, and a link to a missing pin fails the whole apply (it is reverted).
+
+## Values
+
+A property that is missing from `props` keeps, or goes back to, its class default. To reset a value, remove it. A property written with its class default value is the same as a missing one: it doesn't count as a change.
+
+| Property type | JSON |
+|---|---|
+| bool | `true` / `false` |
+| integer types | Whole decimal number without a decimal point or exponent. Quote 64-bit integers outside the safe JSON integer range. |
+| float, double | number. Non-finite values are the strings `"inf"`, `"-inf"`, `"nan"`. |
+| FString, FName | string |
+| FText | see [Text](#text) |
+| enum | the value name string, ex) `"Second"` (the catalog's `enums` list them) |
+| FGameplayTag | tag string. FGameplayTagContainer: array of tag strings. Tags must be registered. |
+| FGuid | guid string |
+| node in the same manager (object, soft object, `FJointNodePointer.Node`) | `{ "$node": "<id>" }` |
+| asset or class reference (object, soft object, class, soft class, FSoftObjectPath) | path string, or `null` |
+| instanced object (`Instanced` property) | `{ "$class": "<class path>", ...its properties that differ from its defaults }`, or `null`. The catalog's `objects` list the classes. |
+| struct | object of its fields. Missing fields keep their values (the default value inside arrays). `FJointNodePointer` is `{ "Node": { "$node": "<id>" } }`. |
+| TArray, TSet | array. A static array (`fixedSize` in the catalog) has exactly that many elements. |
+| TMap | object for string-like keys, else an array of `{ "key": ..., "value": ... }` |
+| anything else | `{ "$export": "<Unreal export text>" }`, which also works for every type above |
+
+Only properties with an edit specifier (`EditAnywhere`, `EditDefaultsOnly`, `EditInstanceOnly`) appear in documents, except `EditConst`, `Transient` and `Deprecated` ones. A `VisibleAnywhere` property is never written. That suits connection-derived properties, which links describe.
+
+A node pointer (`FJointNodePointer`) can accept only some exact classes. The catalog lists them in `allowedClasses` and `disallowedClasses`.
+
+## Text
+
+| Form | Meaning |
+|---|---|
+| `"Hello"` | Authoring short form of `{"$text": "Hello"}`. |
+| `{ "$text": "Hello", "ns": "Dialogue", "key": "1A2B..." }` | Localizable text. `ns` is the namespace without the package namespace, which the editor adds back. |
+| `{ "$text": "Hello", "invariant": true }` | Culture invariant text. It has no key. |
+| `{ "$table": "/Game/Tables/ST_Lines.ST_Lines", "key": "Greet" }` | String table entry. |
+
+Keys follow the editor's rules, so localization stays stable:
+
+1. The `key` in the document wins.
+2. Without one, a text whose source changed keeps the key it had.
+3. A new text without a key gets a key derived from the asset, the node id and the property path.
+
+The editor's namespace and collision rules then apply as they do for edits in the editor. A key that collides inside the package fails the apply instead of being replaced with a random key. After the first save, the exported document carries the keys explicitly.
+
+## Applying
+
+- Nodes are matched by `guid`, then by `id`, then by the derived guid. A matched node is updated in place, so references to it from other assets keep working. A node whose `class` changed is replaced.
+- Nodes that are not in the document are removed. Leaving out the manager node is an error: it can't be removed.
+- The apply first checks the whole document: fields, classes, properties, value types, attach rules and node references. When anything is wrong, nothing is changed and every error is reported.
+- Like the editor, attach rules are checked for the fragments that are attached or moved (new fragments, a new parent, a replaced class), not again for the attachments the asset already has. Rules are judged on the document's structure, so a rule that looks up the parent hierarchy sees the parents the fragment will have.
+- A standalone apply groups the changes and compilation in one undo step. If an enclosing transaction is open, its owner rolls it back on failure.
+- The manager is compiled after the apply. A compile error fails the apply (nothing is saved), and compile warnings are reported.
+- A dry run reports the planned operations (`create`, `remove`, `replace`, `move`, `reorder`, `rename`, `update`, `link`, `unlink`) without changing anything.
+- Applying a document that already matches the asset plans no operation.
+
+## Editor API and commandlet
+
+C++ tools that depend on the JointEditor module can include `Editor/Script/JointScriptingLibrary.h`. Use `ExportJointManagerToText` to serialize a manager and `ApplyTextToJointManager` to apply a document. Set `FJointTextApplyOptions::bDryRun` to inspect the plan. Call `SaveJointManager` when ready to persist a successful apply.
+
+The JointScript commandlet runs against a project from a terminal. For example, export one manager, validate its edited document with compilation, and save the result.
+
+```text
+UnrealEditor-Cmd.exe MyProject.uproject -run=JointScript -op=export -asset=/Game/Narrative/JM_Greeting
+UnrealEditor-Cmd.exe MyProject.uproject -run=JointScript -op=validate -compile -asset=/Game/Narrative/JM_Greeting
+UnrealEditor-Cmd.exe MyProject.uproject -run=JointScript -op=apply -asset=/Game/Narrative/JM_Greeting
+```
+
+Use `-op=status` to check for drift and `-op=catalog` to write the class catalog and JSON schema under `JointScripts/_schema`. Use `-op=link -asset=<package>` to opt in to watching the document in the editor and exporting it on save, or `-op=unlink -asset=<package>` to remove the link. Close the editor for that project before running commandlet operations that save assets.
+
+`-report=<file.json>` writes a JSON report. Export output and any document rewritten by apply also use the `.json` extension. The report’s `exitCode` is 0 for success, 1 for invalid documents or drift, 2 for apply or save failure, and 3 for argument or environment errors.

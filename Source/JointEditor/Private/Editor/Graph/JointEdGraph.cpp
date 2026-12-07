@@ -23,6 +23,7 @@
 #include "Node/JointNodeBase.h"
 
 #include "Modules/ModuleManager.h"
+#include "Misc/EngineVersionComparison.h"
 #include "Widgets/Notifications/SNotificationList.h"
 
 
@@ -830,9 +831,11 @@ void UJointEdGraph::RemoveOrphanedNodes()
 	// Obtain a list of all nodes actually in the asset and discard unused nodes
 	TArray<UObject*> AllInners;
 
-	constexpr bool bIncludeNestedObjects = false;
-
-	GetObjectsWithOuter(GetOuter(), AllInners, bIncludeNestedObjects);
+#if UE_VERSION_OLDER_THAN(5, 8, 0)
+	GetObjectsWithOuter(GetOuter(), AllInners, false);
+#else
+	GetObjectsWithOuter(GetOuter(), AllInners, EGetObjectsFlags::None);
+#endif
 
 	uint16 count = 0;
 
@@ -848,7 +851,12 @@ void UJointEdGraph::RemoveOrphanedNodes()
 
 			TestObject->SetFlags(RF_Transient);
 			TestObject->Rename(NULL, GetTransientPackage(),
-			                   REN_DontCreateRedirectors | REN_NonTransactional | REN_ForceNoResetLoaders);
+			                   REN_DontCreateRedirectors | REN_NonTransactional |
+#if UE_VERSION_OLDER_THAN(5, 8, 0)
+			                   REN_ForceNoResetLoaders);
+#else
+			                   REN_AllowPackageLinkerMismatch);
+#endif
 
 			++count;
 		}
