@@ -145,6 +145,14 @@ public:
 	UPROPERTY(VisibleAnywhere, Category="Developer Mode")
 	TSet<FName> SimpleDisplayHiddenProperties;
 
+	/**
+	 * The layout of the simple display widget (SJointPropertyRows): the property paths of the rows expanded, and "Collapsed:<category>"
+	 * for the categories collapsed. Kept with the node, so the layout comes back when the node widget is made again (a graph change,
+	 * opening the asset again). Like SimpleDisplayHiddenProperties, a change doesn't mark the asset dirty: it is saved with the asset.
+	 */
+	UPROPERTY()
+	TSet<FString> SimpleDisplayExpansionStates;
+
 public:
 	TWeakPtr<FJointEditorToolkit> OptionalToolkit;
 

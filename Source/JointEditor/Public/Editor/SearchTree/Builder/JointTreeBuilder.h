@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "IJointTreeBuilder.h"
+#include <atomic>
 #include "Chaos/AABB.h"
 #include "Chaos/AABB.h"
 #include "Chaos/AABB.h"
@@ -92,10 +93,19 @@ public:
 	 * Use OnJointTreeBuildCancelled to attach action after the build is cancelled.
 	 */
 	void AbandonBuild();
+
+	/** Wait for the background part of a build to end (any thread). It never waits for the game thread. */
 	void WaitForBuildToFinish();
 
 private:
-	
+
+	/**
+	 * Start the requested build (game thread). The background part keeps the builder alive and sends its end to the game thread
+	 * (FinishAsyncBuild); nothing on the game thread waits for it.
+	 */
+	void StartQueuedBuild();
+	void FinishAsyncBuild(const FJointTreeBuilderOutput& Output);
+
 	void CleanUpCollectedReferences();
 	
 	void CollectReferencesToBuild(const TArray<TWeakObjectPtr<UJointManager>>& InJointManagers);
@@ -108,9 +118,14 @@ public:
 
 protected:
 
-	bool bShouldAbandonBuild = false;
+	/** Read by the background build. */
+	std::atomic<bool> bShouldAbandonBuild{false};
 
+	/** A build is running: from its start until its end on the game thread (game thread only). */
 	bool bIsBuilding = false;
+
+	/** The background part of a build is running (set and cleared off the game thread too). */
+	std::atomic<bool> bIsBuildRunningInBackground{false};
 
 public:
 

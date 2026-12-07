@@ -40,6 +40,7 @@
 #include "GraphNode/SJointGraphNodeCompileResult.h"
 #include "GraphNode/SJointGraphNodeSubNodeBase.h"
 #include "GraphNode/SJointDetailsView.h"
+#include "GraphNode/SJointPropertyRows.h"
 
 
 #include "JointAdvancedWidgets.h"
@@ -153,6 +154,14 @@ TSharedRef<SWidget> SJointGraphNodeBase::PopulateSimpleDisplayForProperties()
 		{
 			if (!InGraphNode->GetEdNodeSetting().PropertyDataForSimpleDisplayOnGraphNode.IsEmpty())
 			{
+				if (UJointEditorSettings::Get()->bUsePropertyRowsForSimpleDisplay)
+				{
+					return SNew(SJointPropertyRows)
+						.OwnerGraphNode(SharedThis(this))
+						.Object(InNodeInstance)
+						.PropertyData(InGraphNode->GetEdNodeSetting().PropertyDataForSimpleDisplayOnGraphNode);
+				}
+
 				//Don't populate again - really bad for the performance.
 
 				if (!JointDetailsView)
@@ -225,12 +234,10 @@ void SJointGraphNodeBase::OnVisibilityChangeModeForSimpleDisplayPropertyEnter()
 void SJointGraphNodeBase::OnVisibilityChangeModeForSimpleDisplayPropertyExit()
 {
 	// release the size override to allow auto-sizing again.
-	if (JointDetailsViewBox)
-	{
-		//JointDetailsViewBox->SetWidthOverride(FOptionalSize());
-		JointDetailsViewBox->SetHeightOverride(FOptionalSize());
-		JointDetailsView->SetCanTick(true);
-	}
+	//Each may be missing: the section of property rows (SJointPropertyRows) has no details view, and a node widget made again
+	//keeps the box but not the details view pointer.
+	if (JointDetailsViewBox) JointDetailsViewBox->SetHeightOverride(FOptionalSize());
+	if (JointDetailsView) JointDetailsView->SetCanTick(true);
 }
 
 void SJointGraphNodeBase::ModifySlateFromGraphNode()

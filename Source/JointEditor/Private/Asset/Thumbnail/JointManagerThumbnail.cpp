@@ -75,8 +75,9 @@ bool FJointManagerThumbnail::ShouldCapture(const UJointManager* Manager)
 	if (!Settings || !Settings->bCaptureGraphForThumbnail) return false;
 	if (Settings->ThumbnailCaptureMaxNodes > 0 && Graph->Nodes.Num() > Settings->ThumbnailCaptureMaxNodes) return false;
 
-	//Widgets are drawn only where Slate renders (not a commandlet, not -NullRHI).
-	return FApp::CanEverRender() && !IsRunningCommandlet() && FSlateApplication::IsInitialized() && FSlateApplication::Get().GetRenderer() != nullptr;
+	//Widgets are drawn only where Slate renders (not a commandlet, not -NullRHI), and not while the engine closes (a save at exit
+	//draws the diagram: no graph widgets made and no wait for the render thread then).
+	return !IsEngineExitRequested() && FApp::CanEverRender() && !IsRunningCommandlet() && FSlateApplication::IsInitialized() && FSlateApplication::Get().GetRenderer() != nullptr;
 }
 
 bool FJointManagerThumbnail::DrawCapture(const UJointManager* Manager, FCanvas* Canvas, const int32 X, const int32 Y, const uint32 Width, const uint32 Height)

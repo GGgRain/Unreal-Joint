@@ -123,6 +123,16 @@ public:
 	UPROPERTY(EditAnywhere, config, Category = "Experimental",meta = (DisplayName = "Use LOD Rendering For Simple Property Display (BETA)"))
 	bool bUseLODRenderingForSimplePropertyDisplay = JointEditorDefaultSettings::bUseLODRenderingForSimplePropertyDisplay;
 
+	/**
+	 * Show the Simple Property Display section with property rows (SJointPropertyRows: a property row generator, the rows of the
+	 * listed properties only) instead of a details view: lighter, with no per-row tick, made when a node is first shown. Copy and
+	 * paste (Shift + right / left click), a context menu, reset to default, categories, the visibility change mode, and the layout
+	 * (expanded rows, collapsed categories) kept with each node. Off: a details view on each node, as before.
+	 * Takes effect for the node widgets made after the change (open the graph again).
+	 */
+	UPROPERTY(EditAnywhere, config, Category = "Experimental", meta = (DisplayName = "Use Property Rows For Simple Display (Experimental)"))
+	bool bUsePropertyRowsForSimpleDisplay = true;
+
 	/** 
 	 * LOD retainer Period for the SimplePropertyDisplay.
 	 * Higher value means higher frequency of the update.

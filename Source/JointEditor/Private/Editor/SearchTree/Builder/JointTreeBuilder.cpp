@@ -142,13 +142,9 @@ FJointTreeBuilder::FJointTreeBuilder()
 
 FJointTreeBuilder::~FJointTreeBuilder()
 {
-	if (bIsBuilding)
-	{
-		SetShouldAbandonBuild(true);
-			
-		// block until the current build is finished.
-		WaitForBuildToFinish();
-	}
+	// Nothing to wait for: a build in progress keeps the builder alive until its end on the game thread. (Waiting here on the game
+	// thread for that end hung the editor: the end is a game thread task.)
+	SetShouldAbandonBuild(true);
 }
 
 void FJointTreeBuilder::Initialize(const TSharedRef<class SJointTree>& InTree,
@@ -157,7 +153,7 @@ void FJointTreeBuilder::Initialize(const TSharedRef<class SJointTree>& InTree,
 	TreePtr = InTree;
 	OnFilterJointPropertyTreeItem = InOnFilterJointPropertyTreeItem;
 
-	bUseMultithreading = UJointEditorSettings::Get()->bUseLODRenderingForSimplePropertyDisplay;
+	bUseMultithreading = UJointEditorSettings::Get()->bUseAsynchronousBuildingOnSearchAndReplaceTree;
 
 #if UE_VERSION_OLDER_THAN(5,3,0)
 	// This delegate is deprecated in 5.3f - Direct access to this delegate is not thread safe while it can be used concurrently
@@ -354,73 +350,81 @@ void FJointTreeBuilder::RunBuildSync()
 
 void FJointTreeBuilder::RunBuildAsync()
 {
-	// do not start a new build if a new build is already requested. 
+	check(IsInGameThread());
+
+	// A build is already requested: it uses the latest managers to show (QueuedBuildTargetJointManagers) when it starts.
 	if (GetIsNewBuildRequested()) return;
 
 	SetIsNewBuildRequested(true);
-	
-	// Start to build the tree in the background thread.
-	AsyncTask(ENamedThreads::AnyBackgroundThreadNormalTask, [this]()
+
+	// A build in progress ends early, and its end starts the requested one (FinishAsyncBuild).
+	if (bIsBuilding)
 	{
+		SetShouldAbandonBuild(true);
+		return;
+	}
 
-		// if we are already building, we set the flag to abandon the current build.
-		if (bIsBuilding)
+	StartQueuedBuild();
+}
+
+void FJointTreeBuilder::StartQueuedBuild()
+{
+	SetIsNewBuildRequested(false);
+	SetShouldAbandonBuild(false);
+	bIsBuilding = true;
+
+	OnJointTreeBuildStarted();
+
+	//Discard previous items
+	CleanUpCollectedReferences();
+
+	//Collect references to build
+	CollectReferencesToBuild(QueuedBuildTargetJointManagers);
+
+	// The tasks keep the builder alive: a builder released while it builds (its tree closed) is deleted at the end of the build, on
+	// the game thread.
+	bIsBuildRunningInBackground = true;
+
+	TSharedRef<FJointTreeBuilder> Self = AsShared();
+	AsyncTask(ENamedThreads::AnyBackgroundThreadNormalTask, [Self]()
+	{
+		FJointTreeBuilderOutput Output = FJointTreeBuilderOutput();
+
+		Self->Build(Output);
+
+		Self->bIsBuildRunningInBackground = false;
+
+		AsyncTask(ENamedThreads::GameThread, [Self, Output = MoveTemp(Output)]()
 		{
-			SetShouldAbandonBuild(true);
-			
-			// block until the current build is finished.
-			WaitForBuildToFinish();
-		}
-
-		AsyncTask(ENamedThreads::GameThread, [this]()
-		{
-			// Start to build the tree in the background thread.
-			FScopeTryLock Lock(&BuildMutex);
-			if (!Lock.IsLocked()) return;
-
-			SetShouldAbandonBuild(false);
-			bIsBuilding = true;
-
-			OnJointTreeBuildStarted();
-
-			//Discard previous items
-			CleanUpCollectedReferences();
-
-			//Collect references to build
-			CollectReferencesToBuild(QueuedBuildTargetJointManagers);
-
-			// Start to build the tree in the background thread.
-			AsyncTask(ENamedThreads::AnyBackgroundThreadNormalTask, [this]()
-			{
-				FScopeTryLock NewLock(&BuildMutex);
-
-				if (!NewLock.IsLocked()) return;
-
-				// we are no longer requesting a new build - we are building now.
-				SetIsNewBuildRequested(false);
-					
-				FJointTreeBuilderOutput Output = FJointTreeBuilderOutput();
-
-				Build(Output);
-
-				// we finished building the tree - if we should abandon the build, we do so now.
-				AsyncTask(ENamedThreads::GameThread, [this, Output]()
-				{
-					if (!GetShouldAbandonBuild())
-					{
-						OnJointTreeBuildFinished(Output);
-					}
-					else
-					{
-						OnJointTreeBuildCancelled();
-					}
-
-					SetShouldAbandonBuild(false);
-					bIsBuilding = false;
-				});
-			});
+			Self->FinishAsyncBuild(Output);
 		});
 	});
+}
+
+void FJointTreeBuilder::FinishAsyncBuild(const FJointTreeBuilderOutput& Output)
+{
+	bIsBuilding = false;
+
+	if (!GetShouldAbandonBuild())
+	{
+		OnJointTreeBuildFinished(Output);
+	}
+	else
+	{
+		OnJointTreeBuildCancelled();
+	}
+
+	SetShouldAbandonBuild(false);
+
+	// A build requested while this one ran.
+	if (GetIsNewBuildRequested() && !IsEngineExitRequested())
+	{
+		StartQueuedBuild();
+	}
+	else
+	{
+		SetIsNewBuildRequested(false);
+	}
 }
 
 void FJointTreeBuilder::AbandonBuild()
@@ -434,11 +438,12 @@ void FJointTreeBuilder::AbandonBuild()
 
 void FJointTreeBuilder::WaitForBuildToFinish()
 {
-	while (bIsBuilding)
+	// The background part ends without the game thread (the abandon flag makes it end early).
+	while (bIsBuildRunningInBackground)
 	{
 		//Add a small delay to avoid harshing the thread on busy waiting.
 
-		FPlatformProcess::Sleep(0.02f);
+		FPlatformProcess::Sleep(0.002f);
 	}
 }
 
@@ -473,11 +478,10 @@ void FJointTreeBuilder::OnCleanUpBlocking()
 
 	SetShouldAbandonBuild(true);
 
-	FScopeTryLock Lock(&BuildMutex);
-
+	// The engine is closing: let the background part stop reading the collected objects before they are released.
 	WaitForBuildToFinish();
 
-	CleanUpCollectedReferences();
+	if (!bIsBuilding) CleanUpCollectedReferences();
 }
 
 

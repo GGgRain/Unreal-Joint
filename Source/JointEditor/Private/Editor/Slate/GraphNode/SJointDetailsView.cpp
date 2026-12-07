@@ -126,7 +126,7 @@ EActiveTimerReturnType SJointDetailsView::InitializationTimer(double InCurrentTi
 		{
 			FPlatformProcess::Sleep(0.02f);
 		}
-		while (!ThisPtr->DetailViewWidget.IsValid() || ThisPtr->bAbandonBuild);
+		while (!ThisPtr->DetailViewWidget.IsValid() && !ThisPtr->bAbandonBuild); // (with ||, an abandoned build kept a worker thread in this loop forever)
 		
 		if (ThisPtr->bAbandonBuild) return;
 		

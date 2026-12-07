@@ -10,6 +10,8 @@
 #include "JointFunctionLibrary.h"
 #include "Net/UnrealNetwork.h"
 #include "Node/JointFragment.h"
+#include "Node/Derived/JN_Foundation.h"
+#include "Engine/Texture2D.h"
 #include "JointScriptingTestTypes.generated.h"
 
 /*
@@ -437,4 +439,85 @@ public:
 		Result.bSucceeded = true;
 		return Result;
 	}
+};
+
+UENUM()
+enum class EJointScriptingTestChoice : uint8
+{
+	First,
+	Second,
+	Third
+};
+
+USTRUCT()
+struct FJointScriptingTestEntry
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, Category = "Entry")
+	FString Name = TEXT("Entry");
+
+	UPROPERTY(EditAnywhere, Category = "Entry")
+	int32 Count = 1;
+
+	UPROPERTY(EditAnywhere, Category = "Entry")
+	FLinearColor Color = FLinearColor::White;
+};
+
+/** A node that shows properties of common kinds on its graph node (Simple Property Display), for the simple display tests. */
+UCLASS(Hidden, HideDropdown, NotBlueprintable, Category = "Joint|Tests")
+class UJointScriptingTestSimpleDisplayNode : public UJN_Foundation
+{
+	GENERATED_BODY()
+
+public:
+
+	UJointScriptingTestSimpleDisplayNode()
+	{
+#if WITH_EDITORONLY_DATA
+		for (const TCHAR* Name : {TEXT("Line"), TEXT("Speaker"), TEXT("Count"), TEXT("Weight"), TEXT("bEnabled"), TEXT("Tint"), TEXT("Choice"), TEXT("Numbers"), TEXT("Entry"), TEXT("Texture"), TEXT("bWaitUntilAllPlayersSkip")})
+		{
+			EdNodeSetting.PropertyDataForSimpleDisplayOnGraphNode.Add(FJointGraphNodePropertyData(Name));
+		}
+#endif
+	}
+
+	UPROPERTY(EditAnywhere, Category = "Display")
+	FText Line = INVTEXT("Hello there.");
+
+	UPROPERTY(EditAnywhere, Category = "Display")
+	FString Speaker = TEXT("Speaker");
+
+	UPROPERTY(EditAnywhere, Category = "Display")
+	int32 Count = 3;
+
+	UPROPERTY(EditAnywhere, Category = "Display")
+	float Weight = 0.5f;
+
+	UPROPERTY(EditAnywhere, Category = "Display")
+	bool bEnabled = true;
+
+	UPROPERTY(EditAnywhere, Category = "Display")
+	FLinearColor Tint = FLinearColor(0.2f, 0.4f, 0.8f);
+
+	UPROPERTY(EditAnywhere, Category = "Display")
+	EJointScriptingTestChoice Choice = EJointScriptingTestChoice::Second;
+
+	UPROPERTY(EditAnywhere, Category = "Display")
+	TArray<int32> Numbers = {1, 2, 3};
+
+	UPROPERTY(EditAnywhere, Category = "Display")
+	FJointScriptingTestEntry Entry;
+
+	/** An asset reference: its value widget wants 250 to 350 wide. */
+	UPROPERTY(EditAnywhere, Category = "Settings")
+	TObjectPtr<UTexture2D> Texture;
+
+	/** A long name. */
+	UPROPERTY(EditAnywhere, Category = "Settings")
+	bool bWaitUntilAllPlayersSkip = false;
+
+	/** Not listed: not shown on the graph node. */
+	UPROPERTY(EditAnywhere, Category = "Other")
+	int32 NotShown = 0;
 };
