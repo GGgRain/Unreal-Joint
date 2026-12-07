@@ -56,9 +56,36 @@ namespace JointTextApplierHelpers
 		return true;
 	}
 
+	/**
+	 * Whether a text written without a key is the current localizable text. The apply keeps the key of the current text then, so nothing would change.
+	 */
+	bool IsSameTextWithoutKey(const TSharedPtr<FJsonValue>& Written, const TSharedPtr<FJsonValue>& Current)
+	{
+		const TSharedPtr<FJsonObject>* CurrentText;
+		FString CurrentSource;
+		if (!Current->TryGetObject(CurrentText) || !(*CurrentText)->TryGetStringField(TEXT("$text"), CurrentSource) || !(*CurrentText)->HasField(TEXT("key"))) return false;
+
+		FString Source;
+		const TSharedPtr<FJsonObject>* WrittenText;
+
+		if (Written->Type == EJson::String)
+		{
+			Source = Written->AsString();
+		}
+		else if (!Written->TryGetObject(WrittenText) || !(*WrittenText)->TryGetStringField(TEXT("$text"), Source)
+			|| (*WrittenText)->Values.Num() != 1)
+		{
+			return false;
+		}
+
+		return Source.Equals(CurrentSource, ESearchCase::CaseSensitive);
+	}
+
+	/** A is the written value, B the current one. */
 	bool JsonValueEquals(const TSharedPtr<FJsonValue>& A, const TSharedPtr<FJsonValue>& B)
 	{
 		if (!A.IsValid() || !B.IsValid()) return A.IsValid() == B.IsValid();
+		if (IsSameTextWithoutKey(A, B)) return true;
 
 		double NumberA = 0;
 		double NumberB = 0;
