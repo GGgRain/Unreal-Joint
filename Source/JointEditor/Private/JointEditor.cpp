@@ -83,6 +83,7 @@ void FJointEditorModule::StartupModule()
 	JointManagementTabHandler->AddSubTab(FJointManagementTab_JointEditorUtilityTab::MakeInstance());
 	JointManagementTabHandler->AddSubTab(FJointManagementTab_NodeClassManagementTab::MakeInstance());
 	JointManagementTabHandler->AddSubTab(FJointManagementTab_FileLinks::MakeInstance());
+	JointManagementTabHandler->AddSubTab(FJointManagementTab_FileRoots::MakeInstance());
 
 	JointNodeStyleFactory = MakeShareable(new FJointGraphNodeSlateFactory);
 	JointGraphPinFactory = MakeShareable(new FJointGraphPinSlateFactory);

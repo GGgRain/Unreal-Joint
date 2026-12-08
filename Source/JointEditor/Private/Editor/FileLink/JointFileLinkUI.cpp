@@ -7,6 +7,7 @@
 #include "JointEdUtils.h"
 #include "JointManager.h"
 #include "Dom/JsonObject.h"
+#include "Editor/FileLink/JointFileRoots.h"
 #include "Editor/Script/JointFileFormat.h"
 #include "Editor/Script/JointScriptingLibrary.h"
 #include "HAL/FileManager.h"
@@ -88,7 +89,14 @@ FString FJointFileLinkUI::FormatMessage(const FJointScriptMessage& Message)
 
 void FJointFileLinkUI::OpenFile(const FString& File, const int32 Line, const int32 Column)
 {
-	const FString FullPath = FPaths::ConvertRelativePathToFull(FPaths::IsRelative(File) ? FPaths::ProjectDir() / File : File);
+	//A stored path: relative to the project, {Root}/..., or absolute.
+	const FString FullPath = FJointFileRoots::ToFile(File);
+
+	if (FullPath.IsEmpty())
+	{
+		FJointEdUtils::FireNotification(LOCTEXT("OpenFileTitle", "Open File"), FText::FromString(FJointFileRoots::DescribeUnresolved(File)), EJointMDAdmonitionType::Warning);
+		return;
+	}
 
 	if (!IFileManager::Get().FileExists(*FullPath))
 	{

@@ -56,7 +56,7 @@ void SJointManagement::Construct(const FArguments& InArgs)
 		}
 	}
 	
-	TSharedPtr<FTabManager::FLayout> DebuggerLayout = FTabManager::NewLayout("JointManagementLayout_V1.1.1")
+	TSharedPtr<FTabManager::FLayout> DebuggerLayout = FTabManager::NewLayout("JointManagementLayout_V1.2.0")
 		->AddArea(
 			FTabManager::NewPrimaryArea()
 			->SetOrientation(Orient_Horizontal)

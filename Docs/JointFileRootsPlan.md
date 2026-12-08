@@ -1,6 +1,6 @@
 # Joint file roots: links to files outside the project
 
-Status: plan, not started (2026-12-08). Follows [Joint file links](JointFileLinkPlan.md) (2.14.0).
+Status: phase 1 implemented (2026-12-08): resolving and storing, settings, `-JointRoot` and `JOINT_ROOT_<NAME>`, `RootMissing`, the scripting functions and the report fields. Phase 2 implemented (2026-12-08): the File Roots tab of the Joint Management window, the missing-roots notification, Set Folder with its check of the linked files, the link dialog's "Stored as" line and Add Root, Remove and the Missing Roots section (roots that links use and the project doesn't declare: Redirect to a declared root as an alias, or New Root), the File Links tab's root tags, root state, root filter and File Roots button, and the sync subsystem's refresh on root changes. Phases 3-4 are not started. Follows [Joint file links](JointFileLinkPlan.md) (2.14.0).
 
 Joint 2.14.0 stores a link as a path relative to the project, and refuses files outside the project. That is the right default: the link works in every checkout and has nothing machine-specific in it. But some files belong outside the project:
 
@@ -244,7 +244,7 @@ The directory watcher is not reliable on every network file system. For a root w
 
 - **Commandlet and PowerShell**: `-JointRoot=<Name>=<Folder>` (repeatable) and `JOINT_ROOT_<NAME>` (4.1). `JointScript.ps1` passes `-JointRoot` through. A link under a missing root is an `Environment` error, `JointRootMissing`, whose message names the root, its description and the three ways to set it.
 - **Report** (version 2 stays; fields are added): every file entry gets `storedPath` and `root` next to `file`.
-- **Scripting library**: `GetFileRoots`, `ResolveStoredPath`, `MakeStoredPath`, `SetFileRootFolder` (this machine's preferences). Python (`joint_scripting`) and Blueprint get them through the library, as the other operations.
+- **Scripting library**: `GetFileRoots`, `ResolveStoredPath`, `MakeStoredPath`, `SetFileRootFolder` (this machine's preferences), `RemoveFileRoot` (the declaration and this machine's folder; the links stay), `AddFileRootAlias` (redirect a root name to a declared root). Python (`joint_scripting`) and Blueprint get them through the library, as the other operations.
 - **Paths given to operations**: `Link`, `Apply`, `Export` and the commandlet's `-Path` accept a file (as today) or a stored path (`{Dialogue}/a.joint.json`).
 - `Tools/joint_text.py` works on files and needs no change.
 

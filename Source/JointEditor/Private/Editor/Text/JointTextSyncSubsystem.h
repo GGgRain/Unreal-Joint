@@ -131,6 +131,13 @@ private:
 	FDelegateHandle AssetRemovedHandle;
 	FDelegateHandle AssetRenamedHandle;
 	FDelegateHandle SyncRecordedHandle;
+	FDelegateHandle RootsChangedHandle;
+
+	//The roots that can't be used were told once, after the first refresh of the links.
+	bool bMissingRootsNotified = false;
+
+	//The Joint managers saved this session whose files were not written because their root can't be used: logged once each.
+	TSet<FSoftObjectPath> UnresolvedSavesLogged;
 
 	bool bActive = false;
 };

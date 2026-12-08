@@ -163,4 +163,4 @@ A link records the exact format that reads the file (`-format=<class path>`, or 
 
  Close the editor for that project before running commandlet operations that save assets.
 
-`-report=<file.json>` writes a JSON report. A file that is not linked is written as a joint-text document and must use the `.json` extension. The report’s `exitCode` is 0 for success, 1 for invalid input, drift or a format change, 2 for apply, compile or save failure, and 3 for argument or environment errors.
+`-report=<file.json>` writes a JSON report. A file that is not linked is written as a joint-text document and must use the `.json` extension. The report’s `exitCode` is 0 for success, 1 for invalid input, drift or a format change, 2 for apply, compile or save failure, and 3 for argument or environment errors, and for a file under a file root that has no folder (`RootMissing`).

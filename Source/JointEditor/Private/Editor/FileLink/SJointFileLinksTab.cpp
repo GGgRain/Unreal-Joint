@@ -10,6 +10,7 @@
 #include "SJointFileLinkDialog.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Editor/FileLink/JointFileLinkActions.h"
+#include "Editor/FileLink/JointFileRoots.h"
 #include "Editor/Script/JointScriptingLibrary.h"
 #include "Framework/Docking/TabManager.h"
 #include "Misc/PackageName.h"
@@ -143,6 +144,21 @@ namespace JointFileLinksTabHelpers
 			];
 	}
 
+	/** The name of a root for the filter: Project, {Name}, or Absolute for a path under no root. */
+	FText GetRootFilterName(const FString& Root)
+	{
+		if (Root.IsEmpty()) return LOCTEXT("AllRoots", "All roots");
+		if (Root == TEXT("/")) return LOCTEXT("AbsoluteRoot", "Absolute paths");
+		if (Root.Equals(FJointFileRoots::ProjectRoot, ESearchCase::IgnoreCase)) return LOCTEXT("ProjectRoot", "Project");
+		return FText::FromString(TEXT("{") + Root + TEXT("}"));
+	}
+
+	/** The key of the root of a row for the filter: "/" for an absolute path. */
+	FString GetRootKey(const FJointLinkedManager& Linked)
+	{
+		return Linked.Root.IsEmpty() ? FString(TEXT("/")) : Linked.Root;
+	}
+
 	/** The tooltip of a plugin action: its tooltip, and which plugin added it. */
 	FText GetActionToolTip(const FJointFileLinkAction& Action)
 	{
@@ -185,7 +201,43 @@ public:
 
 		if (ColumnName == JointFileLinksTabColumns::File)
 		{
-			return MakeCell(SNew(STextBlock).Text(FText::FromString(ToProjectRelative(Linked.File))).ToolTipText(FText::FromString(Linked.File)));
+			//The path as the link stores it, with its root as a tag; the tooltip is the file on this machine, or why it can't be found.
+			const FText ToolTip = FText::FromString(Linked.File.IsEmpty() ? FJointFileRoots::DescribeUnresolved(Linked.StoredFile) : Linked.File);
+			const FString Stored = Linked.StoredFile.IsEmpty() ? ToProjectRelative(Linked.File) : Linked.StoredFile;
+
+			FString Root;
+			FString Rest;
+			if (!FJointFileRoots::SplitStoredPath(Stored, Root, Rest))
+			{
+				return MakeCell(SNew(STextBlock).Text(FText::FromString(Stored)).ToolTipText(ToolTip));
+			}
+
+			const bool bResolved = Linked.RootState == EJointFileRootState::Ok;
+			return MakeCell(SNew(SHorizontalBox)
+				.ToolTipText(ToolTip)
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(0, 0, 4, 0)
+				[
+					SNew(SBorder)
+					.BorderImage(FJointEditorStyle::Get().GetBrush("JointUI.Border.Round"))
+					.BorderBackgroundColor(bResolved ? FLinearColor(0.08f, 0.12f, 0.2f) : FLinearColor(0.3f, 0.08f, 0.05f))
+					.Padding(FMargin(6, 1))
+					[
+						SNew(STextBlock)
+						.Text(FText::FromString(Root))
+						.TextStyle(FJointEditorStyle::Get(), "JointUI.TextBlock.Black.h5")
+					]
+				]
+				+ SHorizontalBox::Slot()
+				.FillWidth(1)
+				.VAlign(VAlign_Center)
+				[
+					SNew(STextBlock)
+					.Text(FText::FromString(Rest))
+					.ColorAndOpacity(bResolved ? FSlateColor::UseForeground() : FSlateColor::UseSubduedForeground())
+				]);
 		}
 
 		if (ColumnName == JointFileLinksTabColumns::Format)
@@ -194,6 +246,42 @@ public:
 			return MakeCell(SNew(STextBlock)
 				.Text(FormatClass ? FJointFileLinkUI::GetFormatName(FormatClass) : FText::FromString(Linked.Format.GetAssetName()))
 				.ToolTipText(FText::FromString(Linked.Format.ToString())));
+		}
+
+		if (ColumnName == JointFileLinksTabColumns::State && Linked.RootState != EJointFileRootState::Ok)
+		{
+			//The root can't be used on this machine: the file is never read or written, until the root is fixed here.
+			const FString Root = Linked.Root;
+			return MakeCell(SNew(SHorizontalBox)
+				.ToolTipText(FText::FromString(FJointFileRoots::DescribeUnresolved(Linked.StoredFile)))
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(0, 0, 4, 0)
+				[
+					SNew(SImage)
+					.Image(GetEditorBrush("Icons.WarningWithColor"))
+					.DesiredSizeOverride(FVector2D(14, 14))
+				]
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(0, 0, 4, 0)
+				[
+					SNew(STextBlock)
+					.Text(FJointFileLinkUI::GetRootStateText(Linked.RootState))
+					.ColorAndOpacity(FLinearColor(1.f, 0.75f, 0.2f))
+				]
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				[
+					MakeIconButton(GetEditorBrush("Icons.FolderOpen"),
+						Linked.RootState == EJointFileRootState::Unknown
+							? LOCTEXT("DeclareRootTooltip", "Declare Root...: add the root to the project settings with a folder of this machine.")
+							: LOCTEXT("SetRootFolderTooltip", "Set Folder...: where the root is on this machine (editor preferences)."),
+						FOnClicked::CreateLambda([Root]() { FJointFileLinkUI::FixRoot(Root); return FReply::Handled(); }))
+				]);
 		}
 
 		if (ColumnName == JointFileLinksTabColumns::State)
@@ -274,7 +362,7 @@ private:
 
 		Add(MakeIconButton(GetEditorBrush("Icons.Edit"), LOCTEXT("OpenTooltip", "Open the file."), FOnClicked::CreateLambda([RowPtr]()
 		{
-			FJointFileLinkUI::OpenFile(RowPtr->Linked.File);
+			FJointFileLinkUI::OpenFile(RowPtr->Linked.StoredFile.IsEmpty() ? RowPtr->Linked.File : RowPtr->Linked.StoredFile);
 			return FReply::Handled();
 		})));
 
@@ -288,7 +376,7 @@ private:
 
 		//The actions of plugins for the links of this format, after a separator.
 		FJointFileLinkActionContext FilterContext;
-		FilterContext.Link.File = RowPtr->Linked.File;
+		FilterContext.Link.File = RowPtr->Linked.StoredFile;
 		FilterContext.Link.Format = RowPtr->Linked.Format;
 
 		const TArray<FJointFileLinkAction> PluginActions = FJointFileLinkActions::GetActions(EJointFileLinkActionPlace::LinkedManager, FilterContext);
@@ -332,6 +420,11 @@ void SJointFileLinksTab::Construct(const FArguments& InArgs)
 	AssetUpdatedHandle = AssetRegistry.OnAssetUpdated().AddSP(this, &SJointFileLinksTab::OnAssetChanged);
 	AssetRenamedHandle = AssetRegistry.OnAssetRenamed().AddSP(this, &SJointFileLinksTab::OnAssetRenamed);
 	ActionsChangedHandle = FJointFileLinkActions::OnActionsChanged().AddSP(this, &SJointFileLinksTab::OnActionsChanged);
+	//A root that gets a folder (or loses it) changes where the links point: list them again.
+	RootsChangedHandle = FJointFileRoots::OnRootsChanged().AddSP(this, &SJointFileLinksTab::RequestRefresh);
+
+	RootFilter = MakeShared<FString>();
+	RootFilterOptions.Add(RootFilter);
 
 	ChildSlot
 	[
@@ -367,6 +460,36 @@ void SJointFileLinksTab::Construct(const FArguments& InArgs)
 						.ColorAndOpacity(FSlateColor::UseSubduedForeground())
 						.AutoWrapText(true)
 					]
+				]
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(FJointEditorStyle::Margin_Normal)
+				[
+					//Show the links under one root.
+					SAssignNew(RootFilterCombo, SComboBox<TSharedPtr<FString>>)
+					.OptionsSource(&RootFilterOptions)
+					.InitiallySelectedItem(RootFilter)
+					.ToolTipText(LOCTEXT("RootFilterTooltip", "Show the links under one root."))
+					.OnGenerateWidget_Lambda([](const TSharedPtr<FString>& Item) { return SNew(STextBlock).Text(GetRootFilterName(*Item)); })
+					.OnSelectionChanged_Lambda([this](const TSharedPtr<FString>& Item, ESelectInfo::Type)
+					{
+						if (!Item.IsValid() || Item == RootFilter) return;
+						RootFilter = Item;
+						ApplyRootFilter();
+					})
+					[
+						SNew(STextBlock).Text_Lambda([this]() { return GetRootFilterName(RootFilter.IsValid() ? *RootFilter : FString()); })
+					]
+				]
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(FJointEditorStyle::Margin_Normal)
+				[
+					MakeLabeledButton(GetEditorBrush("Icons.FolderOpen"), LOCTEXT("FileRoots", "File Roots..."),
+						LOCTEXT("FileRootsTooltip", "The folders outside the project that links point into, and where they are on this machine."),
+						FOnClicked::CreateLambda([]() { FJointFileLinkUI::OpenRootsPanel(); return FReply::Handled(); }))
 				]
 				+ SHorizontalBox::Slot()
 				.AutoWidth()
@@ -444,6 +567,7 @@ void SJointFileLinksTab::Construct(const FArguments& InArgs)
 SJointFileLinksTab::~SJointFileLinksTab()
 {
 	FJointFileLinkActions::OnActionsChanged().Remove(ActionsChangedHandle);
+	FJointFileRoots::OnRootsChanged().Remove(RootsChangedHandle);
 
 	if (FAssetRegistryModule* Module = FModuleManager::GetModulePtr<FAssetRegistryModule>("AssetRegistry"))
 	{
@@ -533,18 +657,60 @@ void SJointFileLinksTab::Refresh()
 
 	TArray<TSharedPtr<FJointFileLinkRow>> NewRows = GatherRows();
 
-	//A row keeps its result while its link is the same.
+	//A row keeps its result while its link is the same, and resolves the same.
 	for (TSharedPtr<FJointFileLinkRow>& NewRow : NewRows)
 	{
-		const TSharedPtr<FJointFileLinkRow>* Old = Rows.FindByPredicate([&NewRow](const TSharedPtr<FJointFileLinkRow>& Row)
+		const TSharedPtr<FJointFileLinkRow>* Old = AllRows.FindByPredicate([&NewRow](const TSharedPtr<FJointFileLinkRow>& Row)
 		{
-			return Row->Linked.Asset == NewRow->Linked.Asset && Row->Linked.File == NewRow->Linked.File && Row->Linked.Format == NewRow->Linked.Format;
+			return Row->Linked.Asset == NewRow->Linked.Asset && Row->Linked.File == NewRow->Linked.File && Row->Linked.StoredFile == NewRow->Linked.StoredFile
+				&& Row->Linked.RootState == NewRow->Linked.RootState && Row->Linked.Format == NewRow->Linked.Format;
 		});
 
 		if (Old) NewRow = *Old;
 	}
 
-	Rows = MoveTemp(NewRows);
+	AllRows = MoveTemp(NewRows);
+	ApplyRootFilter();
+}
+
+void SJointFileLinksTab::ApplyRootFilter()
+{
+	using namespace JointFileLinksTabHelpers;
+
+	//The choices: every root, then the roots the links use, in the order of their first link.
+	TArray<FString> UsedRoots;
+	for (const TSharedPtr<FJointFileLinkRow>& Row : AllRows) UsedRoots.AddUnique(GetRootKey(Row->Linked));
+	UsedRoots.Sort([](const FString& A, const FString& B)
+	{
+		//Project first, absolute paths last.
+		const auto Rank = [](const FString& Root) { return Root.Equals(FJointFileRoots::ProjectRoot, ESearchCase::IgnoreCase) ? 0 : Root == TEXT("/") ? 2 : 1; };
+		return Rank(A) != Rank(B) ? Rank(A) < Rank(B) : A < B;
+	});
+
+	const FString Selected = RootFilter.IsValid() ? *RootFilter : FString();
+	if (!Selected.IsEmpty() && !UsedRoots.Contains(Selected)) UsedRoots.Add(Selected);
+
+	RootFilterOptions.Reset();
+	RootFilterOptions.Add(MakeShared<FString>());
+	RootFilter = RootFilterOptions[0];
+	for (const FString& Root : UsedRoots)
+	{
+		RootFilterOptions.Add(MakeShared<FString>(Root));
+		if (Root == Selected) RootFilter = RootFilterOptions.Last();
+	}
+
+	if (RootFilterCombo.IsValid())
+	{
+		RootFilterCombo->RefreshOptions();
+		RootFilterCombo->SetSelectedItem(RootFilter);
+	}
+
+	Rows.Reset();
+	for (const TSharedPtr<FJointFileLinkRow>& Row : AllRows)
+	{
+		if (Selected.IsEmpty() || GetRootKey(Row->Linked) == Selected) Rows.Add(Row);
+	}
+
 	if (SelectedRow.IsValid() && !Rows.Contains(SelectedRow)) SelectedRow.Reset();
 	if (ListView.IsValid()) ListView->RequestListRefresh();
 }

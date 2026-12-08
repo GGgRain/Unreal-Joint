@@ -17,7 +17,11 @@ A linked asset uses its linked file instead (see below). The catalog of node cla
 
 Link an asset when its document should be the source of truth: `JointScript.ps1 -Op link -Asset /Game/Narrative/JM_Greeting`, or `js.link(...)` in the editor.
 
-- The link is stored in the asset, as a path relative to the project, with the exact format that reads the file and that format's version. Save the asset to keep it. The file must be inside the project.
+- The link is stored in the asset with the exact format that reads the file and that format's version. Save the asset to keep it. The file is stored relative to the project, never as a path of one machine:
+  - inside the project: `JointScripts/Game/Narrative/JM_Greeting.joint.json`;
+  - inside a plugin: `{Plugin:MyPlugin}/Scripts/JM_Greeting.joint.json`;
+  - inside a file root, a folder outside the project that the project declares in **Project Settings > Joint > Joint File Roots**: `{Dialogue}/Act1/JM_Intro.joint.json`. Each machine sets where the folder is in **Editor Preferences > Joint > Joint File Roots**, or the root's default folder is used. `-JointRoot Dialogue=D:\Dialogue` and the environment variable `JOINT_ROOT_DIALOGUE` set it for one run (build servers). The deepest root that contains the file is used.
+  - A file outside all of them can't be linked.
 - The format is the one given with `-Format` (a class path), or the only format whose extensions match the file. Several matches fail and list them. The extension is never used to choose the format again: a linked file is always read and written by the format on its link.
 - When the format's version is no longer compatible with the version on the link, `apply` and `status` report `FormatChanged`. Review the file, then apply it with `-AcceptFormat` to record the new version.
 - Linking writes the file from the asset when it doesn't exist and the format can create it. An existing document is neither overwritten nor applied. When it differs from the asset, linking warns about it.
@@ -92,10 +96,46 @@ JointScript.ps1 -Op create|compile|export|apply|validate|status|catalog|link|unl
 - `-EngineRoot` defaults to `$env:UE_ENGINE_ROOT`. `-Project` defaults to the first `.uproject` found from the current directory upward.
 - `-Root` uses another folder instead of `JointScripts`. It is useful for tests and CI.
 - `create`, `apply` without `-DryRun`, `link` and `unlink` are refused while an editor has the same project open, because both would save the same packages. In the editor, linked files are applied when they change, and the editor's Python has the same operations.
-- Exit codes: 0 = success, 1 = invalid input, drift or format change, 2 = apply, compile or save failure, 3 = environment error.
-- The JSON report goes to `-Report`, or by default to `Saved/JointScript/<op>-<time>.json`. It has one entry per file or asset, with `status`, `errorCode` (the `EJointScriptErrorCode` name), `state` (status), the link's `format`, `messages` (with `file`, `line` and `column` when the format reports a position), the `dependencies` the format read, and the planned `operations`. The wrapper returns the report's `exitCode`. The engine replaces exit code 0 with 1 when anything else logged an error during the run, so don't rely on the raw process exit code.
+- `-JointRoot Name=Folder` (repeatable) sets the folder of a file root for the run. A file under a root that has no folder fails with `RootMissing`, and nothing is read or written.
+- Exit codes: 0 = success, 1 = invalid input, drift or format change, 2 = apply, compile or save failure, 3 = environment error or a missing file root.
+- The JSON report goes to `-Report`, or by default to `Saved/JointScript/<op>-<time>.json`. It has one entry per file or asset, with `file`, `storedPath` (the file as a link stores it) and its `root`, `status`, `errorCode` (the `EJointScriptErrorCode` name), `state` (status), the link's `format`, `messages` (with `file`, `line` and `column` when the format reports a position), the `dependencies` the format read, and the planned `operations`. The wrapper returns the report's `exitCode`. The engine replaces exit code 0 with 1 when anything else logged an error during the run, so don't rely on the raw process exit code.
 
-The commandlet can also be run directly: `UnrealEditor-Cmd.exe <Project>.uproject -run=JointScript -op=<op> ...` with the same options in lower case (`-asset=`, `-path=`, `-linked`, `-all`, `-under=`, `-dryrun`, `-create`, `-allowmismatch`, `-acceptformat`, `-noexport`, `-nolayout`, `-format=`, `-readonly`, `-force`, `-root=`, `-report=`).
+The commandlet can also be run directly: `UnrealEditor-Cmd.exe <Project>.uproject -run=JointScript -op=<op> ...` with the same options in lower case (`-asset=`, `-path=`, `-linked`, `-all`, `-under=`, `-dryrun`, `-create`, `-allowmismatch`, `-acceptformat`, `-noexport`, `-nolayout`, `-format=`, `-readonly`, `-force`, `-root=`, `-report=`, `-JointRoot=<Name>=<Folder>`).
+
+## Calls by name: every function of the scripting libraries
+
+The operations above are shortcuts. Every function of the Joint scripting libraries is reached by name from the commandlet and from Python, with the same JSON contract (`FJointScriptCall`):
+`UJointScriptingLibrary` (documents, links, file roots, catalog), `UJointEditorFunctionLibrary` (graph editing: nodes, fragments, pins, positions), and the libraries of other plugins
+that mark their class `UCLASS(meta=(JointScriptable))`. A function added to one of them is reached everywhere at once (C++, Blueprint, Python, commandlet).
+
+```
+JointScript.ps1 -List [-Filter Root]                                   # functions, parameters (name, type, direction, default), descriptions
+JointScript.ps1 -Call DeclareFileRoot -Arguments @{ Root = 'Dialogue'; DefaultFolder = '../Dialogue'; Description = 'The dialogue repository' }
+JointScript.ps1 -Call ExportText -ArgumentsFile args.json
+JointScript.ps1 -Batch steps.json [-Continue] [-NoSave]
+```
+
+A batch file is a JSON array of steps. `{"$ref": "<as>"}` is the return value of an earlier step, `{"$ref": "<as>.<output>"}` one of its outputs:
+
+```json
+[
+  {"call": "CreateManager", "args": {"PackagePath": "/Game/Narrative/JM_New"}, "as": "manager"},
+  {"call": "AddBaseNode", "args": {"TargetJointManager": {"$ref": "manager"}, "NodeClass": "JN_Foundation", "NodePosition": {"X": 300, "Y": 0}}, "as": "node"},
+  {"call": "AddFragment", "args": {"TargetJointManager": {"$ref": "manager"}, "ParentEdNode": {"$ref": "node"}, "NodeClass": "DF_Break"}}
+]
+```
+
+- Arguments are a JSON object by parameter name (case is ignored). A missing argument takes its default, or null for an object; an unknown one fails the call.
+- Objects: a path (`/Game/X/JM_A`, or a sub-object path a call returned), `{"$object": path}`, or a node of a Joint manager by guid: `{"manager": "/Game/X/JM_A", "node": "<guid>"}`.
+  Classes: a path (`/Script/Joint.JN_Foundation`, `/Game/Nodes/BP_Line` for a Blueprint) or a name (`JN_Foundation`).
+- Returned objects are `{"$object": path, "class": name, "nodeGuid": guid}`, which can be passed back as they are.
+- The Joint managers the calls changed are saved after the calls (saving compiles them), unless `-NoSave`. The report lists them under `saved`.
+- A call that returns an `FJointScriptResult` exits with the code of that result; a wrong function or argument exits with 3.
+- The commandlet directly: `-run=JointScript -call=<function> -argsfile=<file.json>`, `-batch=<file.json>`, `-list[=<text>]`, `-nosave`, `-continue`, `-report=<file.json>`.
+  `-args=<json>` works too, but command lines often drop the quotes of JSON: prefer a file.
+
+In Python: `js.call("AddBaseNode", TargetJointManager="/Game/X/JM_A", NodeClass="JN_Foundation", NodePosition={"X": 0, "Y": 0})` returns the outputs as a dict (nothing is saved:
+`js.save(...)`), and `js.callable_functions()` lists the functions.
 
 ## `joint_scripting` (editor Python)
 
@@ -114,6 +154,11 @@ js.find_linked_managers()                             # {package: file} of the s
 js.get_node_source("/Game/Narrative/JM_Greeting", guid)  # {"file", "format", "format_version", "line", "column", "node_id"} or None
 js.export(asset, "Docs/greeting.joint.json", overwrite=True)  # format=, overwrite= for files that aren't linked
 js.catalog()
+js.file_roots()                                       # [{"name", "folder", "source", "state", ...}]; js.resolve("{Dialogue}/a.jdsl")
+js.declare_root("Dialogue", "../Dialogue", "The dialogue repository")  # project settings (commit Config/DefaultJointEditorSettings.ini)
+js.set_root_folder("Dialogue", "D:/Dialogue")         # this machine; js.remove_root(...), js.add_root_alias("Dialogue", "OldName")
+js.call("AddBaseNode", TargetJointManager=asset, NodeClass="JN_Foundation", NodePosition={"X": 0, "Y": 0})  # any library function by name
+js.callable_functions()                               # what js.call and the commandlet's -call reach
 ```
 
 Failures raise `js.JointScriptError` with `code` (the `EJointScriptErrorCode` name), `messages` and `plan`. Each apply is one undo step.

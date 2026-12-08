@@ -8,6 +8,7 @@
 #include "JointEditorStyle.h"
 #include "JointFileLinkUI.h"
 #include "JointManager.h"
+#include "Editor/FileLink/JointFileRoots.h"
 #include "Editor/Script/JointFileFormat.h"
 #include "Editor/Script/JointScriptingLibrary.h"
 #include "Editor/Text/JointTextSync.h"
@@ -36,7 +37,7 @@ void SJointFileLinkDialog::Open(const EMode Mode, UJointManager* Manager)
 
 	const TSharedRef<SWindow> Window = SNew(SWindow)
 		.Title(Title)
-		.ClientSize(FVector2D(640, 360))
+		.ClientSize(FVector2D(680, 440))
 		.SupportsMinimize(false)
 		.SupportsMaximize(false);
 
@@ -67,6 +68,7 @@ void SJointFileLinkDialog::Construct(const FArguments& InArgs)
 	}
 
 	RefreshFormats();
+	RefreshStoredPath();
 
 	const FText Explanation =
 		Mode == EMode::Link ? LOCTEXT("LinkExplanation", "The Joint manager is linked to the file with the format, and saved. An existing file is neither applied nor written over (the dialog tells when it differs); a missing file is written when the format can create it.")
@@ -109,6 +111,99 @@ void SJointFileLinkDialog::Construct(const FArguments& InArgs)
 				]
 			]
 		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(8, 0, 8, 4)
+		[
+			//How the link stores the file: shown before it is stored.
+			SNew(SHorizontalBox)
+			.Visibility_Lambda([this]() { return Mode != EMode::Export && !bOutsideRoots && !StoredPath.IsEmpty() ? EVisibility::Visible : EVisibility::Collapsed; })
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 8, 0)
+			[
+				SNew(SBox).WidthOverride(60)[SNew(STextBlock).Text(LOCTEXT("StoredAsLabel", "Stored as")).ColorAndOpacity(FSlateColor::UseSubduedForeground())]
+			]
+			+ SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)
+			[
+				SNew(STextBlock)
+				.Text_Lambda([this]()
+				{
+					if (StoredRoot.Equals(FJointFileRoots::ProjectRoot, ESearchCase::IgnoreCase))
+					{
+						return FText::Format(LOCTEXT("StoredInProject", "{0}   (in the project)"), FText::FromString(StoredPath));
+					}
+
+					const FJointFileRootInfo Root = FJointFileRoots::GetRoot(StoredRoot);
+					return FText::Format(LOCTEXT("StoredUnderRoot", "{0}   (root folder: {1}, from the {2})"), FText::FromString(StoredPath), FText::FromString(Root.Folder), FText::FromString(Root.FolderSource));
+				})
+				.ToolTipText(LOCTEXT("StoredAsTooltip", "The asset stores this, never a folder of this machine, so the link works on every machine."))
+				.AutoWrapText(true)
+			]
+		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(8, 4)
+		[
+			//No root contains the file: add one for its folder, here.
+			SNew(SVerticalBox)
+			.Visibility_Lambda([this]() { return Mode != EMode::Export && bOutsideRoots ? EVisibility::Visible : EVisibility::Collapsed; })
+			+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)
+			[
+				SNew(STextBlock)
+				.Text(LOCTEXT("OutsideRoots", "This file is outside the project and outside every Joint file root. Add a root for its folder: the root is declared in the project settings (commit Config/DefaultJointEditorSettings.ini), so your team is told to set it, and the link stores {Root}/... instead of a folder of this machine."))
+				.AutoWrapText(true)
+			]
+			+ SVerticalBox::Slot().AutoHeight().Padding(0, 2)
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 8, 0)
+				[
+					SNew(SBox).WidthOverride(60)[SNew(STextBlock).Text(LOCTEXT("RootNameLabel", "Root"))]
+				]
+				+ SHorizontalBox::Slot().FillWidth(1)
+				[
+					SNew(SEditableTextBox)
+					.Text_Lambda([this]() { return FText::FromString(NewRootName); })
+					.OnTextChanged_Lambda([this](const FText& Text) { NewRootName = Text.ToString().TrimStartAndEnd(); })
+					.ToolTipText(LOCTEXT("RootNameTooltip", "The name links use: {Name}/... Letters, digits and _."))
+				]
+			]
+			+ SVerticalBox::Slot().AutoHeight().Padding(0, 2)
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 8, 0)
+				[
+					SNew(SBox).WidthOverride(60)[SNew(STextBlock).Text(LOCTEXT("RootFolderLabel", "Folder"))]
+				]
+				+ SHorizontalBox::Slot().FillWidth(1)
+				[
+					SAssignNew(RootFolderCombo, SComboBox<TSharedPtr<FString>>)
+					.OptionsSource(&RootFolderOptions)
+					.InitiallySelectedItem(SelectedRootFolder)
+					.ToolTipText(LOCTEXT("RootFolderTooltip", "The folder of the root: the file's folder, or one above it. A root is usually the top folder of the files it holds."))
+					.OnGenerateWidget_Lambda([](const TSharedPtr<FString>& Item) { return SNew(STextBlock).Text(FText::FromString(*Item)); })
+					.OnSelectionChanged_Lambda([this](const TSharedPtr<FString>& Item, ESelectInfo::Type)
+					{
+						if (!Item.IsValid()) return;
+						//The proposed name follows the folder until the user writes one.
+						const bool bNameWasProposed = !SelectedRootFolder.IsValid() || NewRootName == FJointFileRoots::SuggestRootName(*SelectedRootFolder);
+						SelectedRootFolder = Item;
+						if (bNameWasProposed) NewRootName = FJointFileRoots::SuggestRootName(*Item);
+					})
+					[
+						SNew(STextBlock).Text_Lambda([this]() { return SelectedRootFolder.IsValid() ? FText::FromString(*SelectedRootFolder) : FText(); })
+					]
+				]
+			]
+			+ SVerticalBox::Slot().AutoHeight().Padding(68, 2, 0, 0)
+			[
+				SNew(STextBlock)
+				.Text_Lambda([this]()
+				{
+					const FText Problem = GetNewRootProblem();
+					if (!Problem.IsEmpty()) return Problem;
+					return FText::Format(LOCTEXT("NewRootStored", "Stored as {0}"), FText::FromString(FString::Printf(TEXT("{%s}/%s"), *NewRootName,
+						*(SelectedRootFolder.IsValid() && FPaths::IsUnderDirectory(File, *SelectedRootFolder) ? File.Mid(SelectedRootFolder->Len() + 1) : FPaths::GetCleanFilename(File)))));
+				})
+				.ColorAndOpacity_Lambda([this]() { return GetNewRootProblem().IsEmpty() ? FSlateColor::UseSubduedForeground() : FSlateColor(FLinearColor(1.f, 0.45f, 0.3f)); })
+				.AutoWrapText(true)
+			]
+		]
 		+ SVerticalBox::Slot().AutoHeight().Padding(8, 4)
 		[
 			SNew(SHorizontalBox)
@@ -137,9 +232,15 @@ void SJointFileLinkDialog::Construct(const FArguments& InArgs)
 		Box->AddSlot().AutoHeight().Padding(8, 4)
 		[
 			SNew(SCheckBox)
-			.IsChecked_Lambda([this]() { return bReadOnly ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
+			.IsChecked_Lambda([this]() { return bReadOnly || bRootReadOnly ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
+			.IsEnabled_Lambda([this]() { return !bRootReadOnly; })
 			.OnCheckStateChanged_Lambda([this](const ECheckBoxState State) { bReadOnly = State == ECheckBoxState::Checked; })
-			.ToolTipText(LOCTEXT("ReadOnlyTooltip", "Never write the file from the Joint manager. A format that can't update files makes the link read only anyway."))
+			.ToolTipText_Lambda([this]()
+			{
+				return bRootReadOnly
+					? FText::Format(LOCTEXT("ReadOnlyRootTooltip", "The root {0} is read only: its files are never written from Joint managers."), FText::FromString(TEXT("{") + StoredRoot + TEXT("}")))
+					: LOCTEXT("ReadOnlyTooltip", "Never write the file from the Joint manager. A format that can't update files makes the link read only anyway.");
+			})
 			[
 				SNew(STextBlock).Text(LOCTEXT("ReadOnly", "Read only"))
 			]
@@ -198,6 +299,70 @@ void SJointFileLinkDialog::SetFile(const FString& InFile)
 	File = InFile.TrimStartAndEnd();
 	Status = FText();
 	RefreshFormats();
+	RefreshStoredPath();
+}
+
+void SJointFileLinkDialog::RefreshStoredPath()
+{
+	StoredPath.Reset();
+	StoredRoot.Reset();
+	bRootReadOnly = false;
+	bOutsideRoots = false;
+	RootFolderOptions.Reset();
+	SelectedRootFolder.Reset();
+
+	if (Mode == EMode::Export || File.IsEmpty() || FPaths::DirectoryExists(File)) return;
+
+	const FString FullPath = FJointFileRoots::HasRoot(File) ? FJointFileRoots::ToFile(File) : FPaths::ConvertRelativePathToFull(File);
+
+	if (FJointFileRoots::MakeStoredPath(FullPath, StoredPath, StoredRoot))
+	{
+		bRootReadOnly = FJointFileRoots::IsReadOnlyRoot(StoredPath);
+		return;
+	}
+
+	//The file's folder and the folders above it: a root is usually higher than the first file.
+	bOutsideRoots = true;
+	FString Folder = FPaths::GetPath(FullPath);
+	while (!Folder.IsEmpty())
+	{
+		RootFolderOptions.Add(MakeShared<FString>(Folder));
+		const FString Parent = FPaths::GetPath(Folder);
+		if (Parent == Folder || Parent.IsEmpty() || Parent.EndsWith(TEXT(":"))) break;
+		Folder = Parent;
+	}
+
+	if (RootFolderOptions.Num() > 0)
+	{
+		SelectedRootFolder = RootFolderOptions[0];
+		NewRootName = FJointFileRoots::SuggestRootName(*SelectedRootFolder);
+	}
+
+	if (RootFolderCombo.IsValid())
+	{
+		RootFolderCombo->RefreshOptions();
+		RootFolderCombo->SetSelectedItem(SelectedRootFolder);
+	}
+}
+
+FText SJointFileLinkDialog::GetNewRootProblem() const
+{
+	if (!bOutsideRoots) return FText();
+	if (!SelectedRootFolder.IsValid()) return LOCTEXT("NoRootFolder", "Choose the folder of the root.");
+
+	if (!FJointFileRoots::IsValidRootName(NewRootName))
+	{
+		return LOCTEXT("InvalidRootName", "The root needs a name of letters, digits and _ (not Project).");
+	}
+
+	//A root of this name already points somewhere else: its links would move.
+	const FJointFileRootInfo Existing = FJointFileRoots::GetRoot(NewRootName);
+	if (Existing.State != EJointFileRootState::Unknown && !Existing.Folder.IsEmpty() && !FPaths::IsSamePath(Existing.Folder, *SelectedRootFolder))
+	{
+		return FText::Format(LOCTEXT("RootNameTaken", "The root {0} is already [{1}]. Choose another name."), FText::FromString(TEXT("{") + NewRootName + TEXT("}")), FText::FromString(Existing.Folder));
+	}
+
+	return FText();
 }
 
 void SJointFileLinkDialog::RefreshFormats()
@@ -310,9 +475,16 @@ FReply SJointFileLinkDialog::OnConfirm()
 		UJointManager* Target = Manager.Get();
 		if (!Target) return OnCancel();
 
+		//A file outside every root: its root is declared first.
+		if (bOutsideRoots)
+		{
+			if (!FJointFileLinkUI::DeclareRoot(NewRootName, *SelectedRootFolder)) return FReply::Handled();
+			RefreshStoredPath();
+		}
+
 		FJointLinkOptions Options;
 		Options.Format = Format;
-		Options.bReadOnly = bReadOnly;
+		Options.bReadOnly = bReadOnly || bRootReadOnly;
 
 		FJointScriptResult Result = UJointScriptingLibrary::Link(Target, File, Options);
 		if (!Result.bSucceeded)
@@ -329,6 +501,12 @@ FReply SJointFileLinkDialog::OnConfirm()
 	}
 	else if (Mode == EMode::Import)
 	{
+		if (bOutsideRoots)
+		{
+			if (!FJointFileLinkUI::DeclareRoot(NewRootName, *SelectedRootFolder)) return FReply::Handled();
+			RefreshStoredPath();
+		}
+
 		FJointApplyOptions ApplyOptions;
 		ApplyOptions.bCreateMissing = true;
 		ApplyOptions.bWriteBack = false;
@@ -343,7 +521,7 @@ FReply SJointFileLinkDialog::OnConfirm()
 
 		FJointLinkOptions LinkOptions;
 		LinkOptions.Format = Format;
-		LinkOptions.bReadOnly = bReadOnly;
+		LinkOptions.bReadOnly = bReadOnly || bRootReadOnly;
 
 		FJointScriptResult Result = UJointScriptingLibrary::Link(Applied.Manager, File, LinkOptions);
 		if (Result.bSucceeded) Result = UJointScriptingLibrary::Save(Applied.Manager);
@@ -404,12 +582,14 @@ FText SJointFileLinkDialog::GetSelectedFormatText() const
 
 FText SJointFileLinkDialog::GetConfirmText() const
 {
+	if (bOutsideRoots && Mode != EMode::Export) return Mode == EMode::Link ? LOCTEXT("AddRootAndLink", "Add Root and Link") : LOCTEXT("AddRootAndImport", "Add Root and Import");
 	return Mode == EMode::Link ? LOCTEXT("Link", "Link") : Mode == EMode::Import ? LOCTEXT("Import", "Import") : LOCTEXT("Export", "Export");
 }
 
 bool SJointFileLinkDialog::CanConfirm() const
 {
-	return SelectedFormat.IsValid() && !File.IsEmpty() && !FPaths::DirectoryExists(File) && (Mode != EMode::Import || IFileManager::Get().FileExists(*File));
+	return SelectedFormat.IsValid() && !File.IsEmpty() && !FPaths::DirectoryExists(File) && (Mode != EMode::Import || IFileManager::Get().FileExists(*File))
+		&& (Mode == EMode::Export || !bOutsideRoots || GetNewRootProblem().IsEmpty());
 }
 
 void SJointFileLinkDialog::ShowResult(const FJointScriptResult& Result)

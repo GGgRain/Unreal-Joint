@@ -21,7 +21,7 @@ class UEdGraphPin;
 /**
  * A Blueprint function library for Joint Editor related utilities.
  */
-UCLASS()
+UCLASS(meta = (JointScriptable))
 class JOINTEDITOR_API UJointEditorFunctionLibrary : public UBlueprintFunctionLibrary
 {
 	GENERATED_BODY()
@@ -342,7 +342,7 @@ public:
 	 * calling this function will 'save' the current state of the object to the transaction buffer for undo/redo support, so it can restore to this state later.
 	 * @note see UObject::Modify for more details.
 	 */
-	UFUNCTION(BlueprintCallable, Category="Joint Editor Utilities")
+	UFUNCTION(BlueprintCallable, Category="Joint Editor Utilities", meta=(JointScriptHidden))
 	static void ModifyObject(UObject* TargetObject);
 	
 public:
@@ -358,7 +358,7 @@ public:
 	/**
 	 * Fire a notification.
 	 */
-	UFUNCTION(BlueprintCallable, Category="Joint Editor Utilities")
+	UFUNCTION(BlueprintCallable, Category="Joint Editor Utilities", meta=(JointScriptHidden))
 	static void FireNotification(
 		FText NotificationTitleText,
 		FText NotificationText,

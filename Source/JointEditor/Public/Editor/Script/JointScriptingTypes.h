@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "UObject/SoftObjectPtr.h"
+#include "Editor/FileLink/JointFileRoots.h"
 #include "JointScriptingTypes.generated.h"
 
 class UJointFileFormat;
@@ -22,7 +23,7 @@ enum class EJointScriptMessageSeverity : uint8
 
 /**
  * Why an operation failed. Scripts compare against these instead of parsing the message text.
- * The commandlet's exit code comes from it: 1 for InvalidInput, Drift, FormatChanged and Conflict; 2 for ApplyFailed, CompileFailed and SaveFailed; 3 for Environment.
+ * The commandlet's exit code comes from it: 1 for InvalidInput, Drift, FormatChanged and Conflict; 2 for ApplyFailed, CompileFailed and SaveFailed; 3 for Environment and RootMissing.
  */
 UENUM(BlueprintType)
 enum class EJointScriptErrorCode : uint8
@@ -42,7 +43,9 @@ enum class EJointScriptErrorCode : uint8
 	/** A file has changes the Joint manager doesn't have, so it was not overwritten. */
 	Conflict,
 	/** Something outside the input is missing or failed: a file that can't be read or written, the format class of a link, a tool. */
-	Environment
+	Environment,
+	/** The file is under a file root that has no folder on this machine, or that is not declared (FJointFileRoots). Nothing was read or written. */
+	RootMissing
 };
 
 /**
@@ -279,9 +282,20 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
 	FString Asset;
 
-	/** The linked file, absolute. */
+	/** The linked file, absolute. Empty when its root has no folder on this machine (RootState). */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
 	FString File;
+
+	/** The file as the link stores it: relative to the project, or {Root}/... */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	FString StoredFile;
+
+	/** The root of the file: Project, Plugin:<Name> or a declared root. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	FString Root;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	EJointFileRootState RootState = EJointFileRootState::Ok;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
 	TSoftClassPtr<UJointFileFormat> Format;

@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Editor/Script/JointScriptingTypes.h"
 
+class SWidget;
 class UJointManager;
 
 /**
@@ -62,4 +63,49 @@ public:
 
 	/** A file dialog filter of the extensions of every format: "Joint files|*.jdsl;*.joint.json|All files|*.*". */
 	static FString GetFileFilter(bool bWritableOnly);
+
+public:
+
+	//File roots (Docs/JointFileRootsPlan.md, section 5). Implemented in JointFileRootUI.cpp.
+
+	/** "Root missing", "Unknown root", "Root folder missing", or empty for a root that can be used. */
+	static FText GetRootStateText(EJointFileRootState State);
+
+	/**
+	 * Fix a root that can't be used: Set Folder... for a declared root, Declare Root... for an unknown one. A plugin root can't be fixed here: it tells why.
+	 * @return Whether anything changed.
+	 */
+	static bool FixRoot(const FString& Root);
+
+	/**
+	 * Pick the folder of a root on this machine. The folder is checked against the files that links use under the root: when it holds none of them,
+	 * the editor says so and proposes a folder next to it that holds them, if there is one.
+	 * @return Whether the folder was set.
+	 */
+	static bool SetRootFolder(const FString& Root, const TSharedPtr<SWidget>& ParentWidget = nullptr);
+
+	/** Declare a root of the project for a folder: the name, a default folder relative to the project when it can be, and this machine's folder. */
+	static bool DeclareRoot(const FString& Name, const FString& Folder, bool bAskDefaultFolder = true);
+
+	/**
+	 * Remove a declared root after asking: its declaration (project settings) and its folder on this machine. The links under it stay, and show as missing roots.
+	 * @return Whether it was removed.
+	 */
+	static bool RemoveRoot(const FString& Root);
+
+	/**
+	 * Redirect a root name that links use to a declared root, after asking: the name becomes an alias of the root (project settings), and the links resolve under its folder.
+	 * Tells how many of the linked files are there. No Joint manager changes.
+	 * @return Whether it was redirected.
+	 */
+	static bool RedirectRoot(const FString& From, const FString& To);
+
+	/** One notification for the roots that links use and that can't be used on this machine, with their Joint manager counts. Nothing when every root can be used. */
+	static void NotifyMissingRoots();
+
+	/** Open the File Roots tab of the Joint Management window: every root, its folder on this machine, where the folder comes from, its links and its state. */
+	static void OpenRootsPanel();
+
+	/** The stored paths of the links under a root (by its name or an alias), from the asset registry. */
+	static TArray<FString> GetLinkedPathsUnder(const FString& Root);
 };

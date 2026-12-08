@@ -6,6 +6,7 @@
 #include "JointManager.h"
 #include "AssetRegistry/AssetData.h"
 #include "Dom/JsonObject.h"
+#include "Editor/FileLink/JointFileRoots.h"
 #include "Editor/Script/JointScriptingLibrary.h"
 #include "Editor/Text/JointTextDocument.h"
 #include "HAL/FileManager.h"
@@ -46,12 +47,10 @@ namespace JointTextSyncHelpers
 		return FPaths::ConvertRelativePathToFull(FPaths::ProjectDir());
 	}
 
-	FString ToAbsolute(const FString& ProjectRelativePath)
+	/** The file of a stored path (relative to the project, {Root}/..., or absolute). Empty when its root can't be used on this machine. */
+	FString ToAbsolute(const FString& StoredPath)
 	{
-		if (ProjectRelativePath.IsEmpty()) return FString();
-
-		//Files on another drive stay absolute.
-		return FJointTextSync::NormalizePath(FPaths::IsRelative(ProjectRelativePath) ? GetProjectDirectory() / ProjectRelativePath : ProjectRelativePath);
+		return FJointFileRoots::ToFile(StoredPath);
 	}
 
 	FString GetStateFile()
@@ -223,7 +222,11 @@ namespace JointTextSyncHelpers
 
 			const FString Package = It->GetPackage()->GetName();
 			LoadedPackages.Add(Package);
-			if (*It != Manager && FJointTextSync::GetLinkedFile(*It) == FilePath) return Package;
+			if (*It == Manager) continue;
+
+			//A link whose root has no folder here is compared by its stored path.
+			const FString LinkedFile = FJointTextSync::GetLinkedFile(*It);
+			if (LinkedFile.IsEmpty() ? FJointTextSync::GetLink(*It).File == FJointFileRoots::MakeStoredPathOrAbsolute(FilePath) : LinkedFile == FilePath) return Package;
 		}
 
 		//A loaded manager's live link takes precedence over its saved Asset Registry tag.
@@ -235,11 +238,13 @@ namespace JointTextSyncHelpers
 		return FString();
 	}
 
+	/** The key of a file in the sync record: relative to the project inside it (as in 2.14.0), else its stored path under a root, else absolute. */
 	FString ToStateKey(const FString& FilePath)
 	{
 		FString Path = FJointTextSync::NormalizePath(FilePath);
-		FPaths::MakePathRelativeTo(Path, *(GetProjectDirectory() / TEXT("")));
-		return Path;
+		const FString ProjectDirectory = GetProjectDirectory() / TEXT("");
+		if (Path.StartsWith(ProjectDirectory) && FPaths::MakePathRelativeTo(Path, *ProjectDirectory)) return Path;
+		return FJointFileRoots::MakeStoredPathOrAbsolute(Path);
 	}
 }
 
@@ -338,14 +343,18 @@ bool FJointTextSync::SetLink(UJointManager* Manager, const FString& FilePath, FS
 
 	if (!FilePath.IsEmpty())
 	{
-		const FString ProjectDirectory = JointTextSyncHelpers::GetProjectDirectory() / TEXT("");
 		const FString FullPath = NormalizePath(FilePath);
-		TextSource = FullPath;
 
-		//Links are stored relative to the project, so they work in every checkout.
-		if (!TextSource.StartsWith(ProjectDirectory) || !FPaths::MakePathRelativeTo(TextSource, *ProjectDirectory))
+		//Links are stored relative to the project or to a file root, so they work in every checkout.
+		//Relinking the file the link already points to keeps its stored form, so the asset doesn't change.
+		FString Root;
+		if (CurrentLink.IsLinked() && FPaths::IsSamePath(JointTextSyncHelpers::ToAbsolute(CurrentLink.File), FullPath))
 		{
-			OutError = FString::Printf(TEXT("[%s] is outside the project directory. Linked documents must be inside the project."), *FilePath);
+			TextSource = CurrentLink.File;
+		}
+		else if (!FJointFileRoots::MakeStoredPath(FullPath, TextSource, Root))
+		{
+			OutError = FString::Printf(TEXT("[%s] is outside the project and outside every Joint file root. Declare a root for its folder in Project Settings > Joint > Joint File Roots, then link it again."), *FilePath);
 			return false;
 		}
 
@@ -454,7 +463,7 @@ bool FJointTextSync::IsReadOnlyDocument(const UJointManager* Manager, const FStr
 {
 	const FJointFileLink Link = GetLink(Manager);
 	if (!Link.IsLinked() || !FPaths::IsSamePath(JointTextSyncHelpers::ToAbsolute(Link.File), FilePath)) return false;
-	if (Link.bReadOnly) return true;
+	if (Link.bReadOnly || FJointFileRoots::IsReadOnlyRoot(Link.File)) return true;
 
 	const UClass* FormatClass = GetFormatClass(Link);
 	return !FormatClass || FormatClass->GetDefaultObject<UJointFileFormat>()->WriteSupport != EJointFormatWrite::Full;
@@ -468,6 +477,12 @@ bool FJointTextSync::CanWriteFile(const UJointManager* Manager, const FString& F
 	if (Link.bReadOnly)
 	{
 		OutReason = FString::Printf(TEXT("[%s] is linked read only, so it is never written from its asset."), *FilePath);
+		return false;
+	}
+
+	if (FJointFileRoots::IsReadOnlyRoot(Link.File))
+	{
+		OutReason = FString::Printf(TEXT("[%s] is under a read only file root, so it is never written from its asset."), *FilePath);
 		return false;
 	}
 
@@ -657,10 +672,11 @@ void FJointTextSync::RecordNodeSources(UJointManager* Manager, const FString& Fi
 		}
 	}
 
-	//Inside the project the file is stored relative to it, like the link.
-	FString File = NormalizePath(FilePath);
-	const FString ProjectDirectory = JointTextSyncHelpers::GetProjectDirectory() / TEXT("");
-	if (File.StartsWith(ProjectDirectory)) FPaths::MakePathRelativeTo(File, *ProjectDirectory);
+	//The file is stored like the link: the link's own path for the linked file, else relative to the project or to a root, else absolute.
+	const FJointFileLink& Link = RootGraph->FileLink;
+	const FString File = Link.IsLinked() && FPaths::IsSamePath(JointTextSyncHelpers::ToAbsolute(Link.File), FilePath)
+		? Link.File
+		: FJointFileRoots::MakeStoredPathOrAbsolute(FilePath);
 
 	const int32 FormatVersion = Format ? Format->GetDefaultObject<UJointFileFormat>()->FormatVersion : 0;
 

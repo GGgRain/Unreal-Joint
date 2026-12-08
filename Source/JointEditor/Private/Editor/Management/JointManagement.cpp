@@ -31,6 +31,7 @@ TSharedRef<SDockTab> FJointManagementTabHandler::SpawnJointManagementTab()
 		.Label(LOCTEXT("JointManagementTabTitle", "Joint Management"));
 
 	const TSharedRef<FTabManager> NewSubTabManager = FGlobalTabmanager::Get()->NewTabManager(NomadTab);
+	SubTabManager = NewSubTabManager;
 
 	NewSubTabManager->SetOnPersistLayout(
 		FTabManager::FOnPersistLayout::CreateStatic(
@@ -82,6 +83,17 @@ bool FJointManagementTabHandler::ContainsSubTabForId(const FName& TabId)
 		}
 	}
 	return false;
+}
+
+void FJointManagementTabHandler::InvokeSubTab(const FName& TabId)
+{
+	//Spawning the Joint Management tab creates its tab manager.
+	FGlobalTabmanager::Get()->TryInvokeTab(FName("JointManagement"));
+
+	if (const TSharedPtr<FTabManager> TabManager = SubTabManager.Pin())
+	{
+		TabManager->TryInvokeTab(TabId);
+	}
 }
 
 const TArray<TSharedPtr<IJointManagementSubTab>>& FJointManagementTabHandler::GetSubTabs() const

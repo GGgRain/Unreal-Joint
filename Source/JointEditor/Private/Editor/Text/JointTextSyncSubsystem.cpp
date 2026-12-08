@@ -6,6 +6,7 @@
 #include "IDirectoryWatcher.h"
 #include "JointEdUtils.h"
 #include "Editor/FileLink/JointFileLinkUI.h"
+#include "Editor/FileLink/JointFileRoots.h"
 #include "JointEditorLogChannels.h"
 #include "JointManager.h"
 #include "AssetRegistry/AssetRegistryModule.h"
@@ -13,6 +14,7 @@
 #include "Editor/Text/JointTextSync.h"
 #include "HAL/FileManager.h"
 #include "Markdown/SJointMDSlate_Admonitions.h"
+#include "Misc/App.h"
 #include "Misc/DateTime.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
@@ -71,6 +73,9 @@ void UJointTextSyncSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	AssetRenamedHandle = AssetRegistry.OnAssetRenamed().AddUObject(this, &UJointTextSyncSubsystem::OnAssetRenamed);
 	SyncRecordedHandle = FJointTextSync::OnSyncRecorded().AddUObject(this, &UJointTextSyncSubsystem::OnSyncRecorded);
 
+	//A root that gets a folder (or loses it) changes which files the links point to, and so what is watched.
+	RootsChangedHandle = FJointFileRoots::OnRootsChanged().AddUObject(this, &UJointTextSyncSubsystem::RefreshLinks);
+
 	//The links come from the asset registry tags, so wait for the initial scan.
 	if (AssetRegistry.IsLoadingAssets())
 	{
@@ -88,6 +93,7 @@ void UJointTextSyncSubsystem::Deinitialize()
 	{
 		UPackage::PackageSavedWithContextEvent.Remove(PackageSavedHandle);
 		FJointTextSync::OnSyncRecorded().Remove(SyncRecordedHandle);
+		FJointFileRoots::OnRootsChanged().Remove(RootsChangedHandle);
 
 		if (FAssetRegistryModule* AssetRegistryModule = FModuleManager::GetModulePtr<FAssetRegistryModule>("AssetRegistry"))
 		{
@@ -145,6 +151,13 @@ void UJointTextSyncSubsystem::RefreshLinks()
 	}
 
 	UpdateWatchedDirectories();
+
+	//Once the links are known: tell about the roots they use that this machine can't resolve (one notification, nothing when every root resolves).
+	if (!bMissingRootsNotified && !FApp::IsUnattended())
+	{
+		bMissingRootsNotified = true;
+		FJointFileLinkUI::NotifyMissingRoots();
+	}
 }
 
 void UJointTextSyncSubsystem::UpdateLink(UJointManager* Manager)
@@ -472,7 +485,23 @@ EJointTextSyncAction UJointTextSyncSubsystem::ExportSavedManager(UJointManager* 
 	using namespace JointTextSyncSubsystemHelpers;
 
 	const FString Document = FJointTextSync::GetLinkedFile(Manager);
-	if (Document.IsEmpty()) return EJointTextSyncAction::NotLinked;
+	if (Document.IsEmpty())
+	{
+		//Linked under a root that this machine can't resolve: the file is not written. Said once per Joint manager and session, not on every save.
+		const FJointFileLink Link = UJointScriptingLibrary::GetLink(Manager);
+		if (Link.IsLinked() && !UnresolvedSavesLogged.Contains(FSoftObjectPath(Manager)))
+		{
+			UnresolvedSavesLogged.Add(FSoftObjectPath(Manager));
+
+			const FString Message = FString::Printf(TEXT("[%s] was saved, but its file [%s] was not written: %s"),
+				*Manager->GetName(), *Link.File, *FJointFileRoots::DescribeUnresolved(Link.File));
+			UE_LOG(LogJointEditor, Warning, TEXT("Joint text sync: %s"), *Message);
+			FJointFileLinkUI::LogResult(FText::Format(LOCTEXT("RootMissingLogTitle", "{0}: file not written"), FText::FromString(Manager->GetName())),
+				FJointScriptResult::Failure(EJointScriptErrorCode::RootMissing, Message));
+		}
+
+		return EJointTextSyncAction::NotLinked;
+	}
 
 	const FSoftObjectPath ManagerPath(Manager);
 	const FSoftObjectPath Owner = FindLinkedManager(Document);

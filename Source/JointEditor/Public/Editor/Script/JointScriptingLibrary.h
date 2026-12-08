@@ -20,10 +20,12 @@ class UJointManager;
  *
  * Which file: Export, Apply and Status use the given file; without one, the linked file; without a link, the default document
  * <Project>/JointScripts/<package path>.joint.json (joint-text).
+ * A file can be given as a path or as a stored path under a file root ({Root}/..., see FJointFileRoots). A file under a root that has no folder
+ * on this machine fails with RootMissing.
  *
  * Use FScopedTransaction to group several calls into a single undo step.
  */
-UCLASS()
+UCLASS(meta = (JointScriptable))
 class JOINTEDITOR_API UJointScriptingLibrary : public UBlueprintFunctionLibrary
 {
 	GENERATED_BODY()
@@ -111,7 +113,8 @@ public:
 public:
 
 	/**
-	 * Link the Joint manager to a file inside the project. The link stores the exact format and its version: the format given in the options,
+	 * Link the Joint manager to a file inside the project, a plugin or a file root. The link stores the file relative to the project, or {Root}/... under the
+	 * deepest root that contains it, never a path of this machine. It also stores the exact format and its version: the format given in the options,
 	 * else the only format whose extensions match the file (several matches fail and list them). The extension is never used to choose it again.
 	 * A missing file is written from the Joint manager when the format can create it. An existing file is neither overwritten nor applied;
 	 * a warning tells when it differs from the Joint manager. While the editor is open, a change of the file is applied to the Joint manager,
@@ -136,7 +139,7 @@ public:
 	static FJointScriptResult ArrangeNodes(UJointManager* Manager);
 
 	/**
-	 * The link of the Joint manager: the file (relative to the project), its format and the format's version. Empty when it is not linked.
+	 * The link of the Joint manager: the file (relative to the project, or {Root}/...), its format and the format's version. Empty when it is not linked.
 	 */
 	UFUNCTION(BlueprintPure, Category = "Joint Scripting|Link")
 	static FJointFileLink GetLink(const UJointManager* Manager);
@@ -158,11 +161,81 @@ public:
 public:
 
 	/**
+	 * The file roots: the project, the roots declared in the project settings, and the plugin roots that linked Joint managers use.
+	 * With the folder of each on this machine and where it comes from.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|File Roots")
+	static TArray<FJointFileRootInfo> GetFileRoots();
+
+	/**
+	 * Resolve a stored path ({Root}/..., relative to the project, or absolute) on this machine.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|File Roots")
+	static FJointResolvedPath ResolveStoredPath(const FString& StoredPath);
+
+	/**
+	 * The form a link would store the file in: relative to the project, or {Root}/... under the deepest root that contains it.
+	 * @return false when no root contains the file.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|File Roots")
+	static bool MakeStoredPath(const FString& File, FString& OutStoredPath, FString& OutRoot);
+
+	/**
+	 * Set the folder of a file root on this machine (editor preferences, not shared), or clear it with an empty folder.
+	 * Every link under the root follows; no asset changes.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|File Roots")
+	static FJointScriptResult SetFileRootFolder(const FString& Root, const FString& Folder);
+
+	/**
+	 * Remove a file root declared in the project settings (Config/DefaultJointEditorSettings.ini), and its folder on this machine.
+	 * The links under it stay, and can't be resolved until the root is declared again or another root takes its name as an alias.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|File Roots")
+	static FJointScriptResult RemoveFileRoot(const FString& Root);
+
+	/**
+	 * Redirect a root name to a declared root: links {Alias}/rest resolve under the folder of Root. The name is added to the root's aliases
+	 * in the project settings; no Joint manager changes.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|File Roots")
+	static FJointScriptResult AddFileRootAlias(const FString& Root, const FString& Alias);
+
+	/**
+	 * Declare a file root in the project settings (Config/DefaultJointEditorSettings.ini, a file to commit), or update the declaration of the same name (its aliases stay).
+	 * The folder of this machine is set apart, with SetFileRootFolder.
+	 * @param DefaultFolder The folder every machine uses unless it sets its own: relative to the project (ex, ../Dialogue) or absolute. Empty: each machine sets it.
+	 * @param Description What the folder is and how to get it, for the people who have to set it.
+	 * @param bReadOnly Links under the root never write their files.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|File Roots")
+	static FJointScriptResult DeclareFileRoot(const FString& Root, const FString& DefaultFolder, const FText& Description, bool bReadOnly = false);
+
+public:
+
+	/**
 	 * Write joint-catalog.json (the node classes) and joint-text.schema.json, which scripts use to write and check documents without the engine.
 	 * @param Directory Empty: <Project>/JointScripts/_schema
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Catalog")
 	static FJointScriptResult WriteCatalog(const FString& Directory);
+
+	/**
+	 * The functions that scripts and the JointScript commandlet (-call, -batch) can call by name, as JSON: their library, parameters (name, type, direction, default)
+	 * and description. The functions of the classes marked meta=(JointScriptable), except those marked meta=(JointScriptHidden).
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Catalog")
+	static FString GetCallableFunctions();
+
+	/**
+	 * Call a function of GetCallableFunctions by its name with JSON arguments, as the JointScript commandlet's -call does (FJointScriptCall).
+	 * Objects are given by path or as {"manager": path, "node": guid}, and returned as {"$object": path, ...}. Nothing is saved.
+	 * @param ArgumentsJson A JSON object of the arguments by parameter name. Empty: no arguments.
+	 * @param OutOutputsJson "returnValue" and the output parameters, as a JSON object.
+	 * @return The FJointScriptResult the function returned, or a success; a failure when the function or an argument is wrong.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Catalog", meta = (JointScriptHidden))
+	static FJointScriptResult CallFunction(const FString& Function, const FString& ArgumentsJson, FString& OutOutputsJson);
 
 	/**
 	 * <Project>/JointScripts: the default documents and the catalog.

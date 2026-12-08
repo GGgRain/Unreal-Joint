@@ -14,6 +14,7 @@ Thin wrappers over unreal.JointScriptingLibrary that take package paths, return 
     js.catalog()                                             # JointScripts/_schema
 
 A linked file is always read and written by the format recorded on its link.
+A path can be given under a file root: "{Dialogue}/Act1/Intro.joint.json" (see file_roots()).
 
 Every apply is one undo step. Wrap several calls in unreal.ScopedEditorTransaction to make them a single step;
 a failed apply inside an outer transaction can't undo itself, so undo the outer transaction then.
@@ -94,8 +95,10 @@ def _package_name(asset):
 
 
 def _full_path(path):
-    """An absolute path. Relative paths are relative to the project directory, as in the commandlet."""
+    """An absolute path. Relative paths are relative to the project directory, as in the commandlet. A path under a file root ({Root}/...) is kept: Joint resolves it."""
     path = str(path)
+    if path.startswith("{"):
+        return path
     return os.path.normpath(path if os.path.isabs(path) else os.path.join(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir()), path))
 
 
@@ -271,7 +274,9 @@ def catalog(directory=None):
 
 
 def link(asset, path=None, format=None, read_only=False, save=True, format_options=None):
-    """Link a Joint manager to a file inside the project (default document when omitted), and save it.
+    """Link a Joint manager to a file inside the project, a plugin or a file root (default document when omitted), and save it.
+
+    The link stores the file relative to the project, or as {Root}/... under the deepest root that contains it.
 
     format: the format class or its path. Default: the only format whose extensions match the file.
     The link records the exact format and its version. A missing file is written when the format can create it;
@@ -332,8 +337,73 @@ def get_link(asset):
 
 
 def find_linked_managers(path=None):
-    """Saved linked Joint managers from the asset registry, linked to the file or all of them: {package name: file}."""
-    return {entry.asset: entry.file for entry in _lib.find_linked_managers(_full_path(path) if path else "")}
+    """Saved linked Joint managers from the asset registry, linked to the file or all of them: {package name: file}.
+
+    The file is absolute; it is the stored path ({Root}/...) when its root has no folder on this machine.
+    """
+    return {entry.asset: entry.file or entry.stored_file for entry in _lib.find_linked_managers(_full_path(path) if path else "")}
+
+
+def file_roots():
+    """The file roots and their folders on this machine: [{"name", "folder", "source", "state", "read_only", "description", "aliases"}].
+
+    The project, the roots declared in Project Settings > Joint > Joint File Roots, and the plugin roots that links use.
+    """
+    return [{
+        "name": root.name,
+        "folder": root.folder,
+        "source": root.folder_source,
+        "state": _camel(_enum_name(root.state)),
+        "read_only": root.read_only,
+        "description": str(root.description),
+        "aliases": list(root.aliases),
+    } for root in _lib.get_file_roots()]
+
+
+def resolve(path):
+    """A stored path ({Root}/..., relative to the project, or absolute) on this machine: {"file", "root", "state", "source"}. file is empty when the root has no folder."""
+    resolved = _lib.resolve_stored_path(str(path))
+    return {"file": resolved.file, "root": resolved.root, "state": _camel(_enum_name(resolved.state)), "source": resolved.folder_source}
+
+
+def set_root_folder(root, folder):
+    """Set the folder of a file root on this machine (editor preferences, not shared), or clear it with None. Every link under the root follows."""
+    return _check(_lib.set_file_root_folder(str(root), str(folder) if folder else "")).message
+
+
+def declare_root(root, default_folder="", description="", read_only=False):
+    """Declare a file root in the project settings (Config/DefaultJointEditorSettings.ini, commit it), or update it.
+
+    default_folder: the folder every machine uses unless it sets its own (relative to the project, or absolute). Empty: each machine sets it (set_root_folder).
+    """
+    return _check(_lib.declare_file_root(str(root), str(default_folder or ""), unreal.Text(str(description or "")), bool(read_only))).message
+
+
+def remove_root(root):
+    """Remove a file root declared in the project settings, and its folder on this machine. Links under it stay, unresolved."""
+    return _check(_lib.remove_file_root(str(root))).message
+
+
+def add_root_alias(root, alias):
+    """Redirect the root name alias to the declared root: links {alias}/... resolve under its folder. No Joint manager changes."""
+    return _check(_lib.add_file_root_alias(str(root), str(alias))).message
+
+
+def callable_functions():
+    """The functions call() and the JointScript commandlet (-call, -batch) reach: [{"name", "library", "description", "parameters", "returns"}]."""
+    return json.loads(_lib.get_callable_functions())["functions"]
+
+
+def call(function, **args):
+    """Call a function of callable_functions() by name ("AddBaseNode" or "JointEditorFunctionLibrary.AddBaseNode"), with JSON-like arguments.
+
+    The same contract as the commandlet's -call: objects by path or {"manager": path, "node": guid}; returned objects are {"$object": path, ...}.
+    Returns the outputs ({"returnValue": ..., <out parameter>: ...}). Raises JointScriptError when the call or the result it returns failed.
+    Nothing is saved: save() the Joint managers it changed.
+    """
+    result, outputs = _lib.call_function(str(function), json.dumps(args))
+    _check(result)
+    return json.loads(outputs)
 
 
 def get_node_source(asset, guid):

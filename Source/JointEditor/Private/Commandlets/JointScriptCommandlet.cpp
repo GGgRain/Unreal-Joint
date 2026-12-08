@@ -9,6 +9,7 @@
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
 #include "Editor/Script/JointFileFormat.h"
+#include "Editor/Script/JointScriptCall.h"
 #include "Editor/Script/JointScriptingLibrary.h"
 #include "Editor/Text/JointTextDocument.h"
 #include "Editor/Text/JointTextSync.h"
@@ -18,6 +19,8 @@
 #include "Misc/Paths.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
+#include "UObject/Package.h"
+#include "UObject/UObjectIterator.h"
 
 namespace JointScriptCommandletHelpers
 {
@@ -78,6 +81,13 @@ namespace JointScriptCommandletHelpers
 
 	FString ToProjectPath(const FString& Path)
 	{
+		//A stored path under a root whose folder is unknown stays as it is: the operation reports RootMissing.
+		if (FJointFileRoots::HasRoot(Path))
+		{
+			const FString File = FJointFileRoots::ToFile(Path);
+			return File.IsEmpty() ? Path : File;
+		}
+
 		return FPaths::IsRelative(Path)
 			? FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / Path)
 			: FPaths::ConvertRelativePathToFull(Path);
@@ -123,7 +133,16 @@ namespace JointScriptCommandletHelpers
 		{
 			TSharedRef<FJsonObject> Object = MakeShared<FJsonObject>();
 			if (!Asset.IsEmpty()) Object->SetStringField(TEXT("asset"), Asset);
-			if (!File.IsEmpty()) Object->SetStringField(TEXT("file"), File);
+			if (!File.IsEmpty())
+			{
+				Object->SetStringField(TEXT("file"), File);
+
+				//The file as a link stores it, and its root.
+				const FString StoredPath = FJointFileRoots::HasRoot(File) ? File : FJointFileRoots::MakeStoredPathOrAbsolute(File);
+				Object->SetStringField(TEXT("storedPath"), StoredPath);
+				const FString Root = FJointFileRoots::Resolve(StoredPath).Root;
+				if (!Root.IsEmpty()) Object->SetStringField(TEXT("root"), Root);
+			}
 			Object->SetStringField(TEXT("status"), Status);
 			Object->SetBoolField(TEXT("succeeded"), ExitCode == ExitCodes::Success);
 			if (Result.ErrorCode != EJointScriptErrorCode::None) Object->SetStringField(TEXT("errorCode"), EnumName(Result.ErrorCode));
@@ -279,7 +298,8 @@ namespace JointScriptCommandletHelpers
 			if (!LinkedManagers.IsSet())
 			{
 				TMap<FString, FString> Map;
-				for (const FJointLinkedManager& Linked : UJointScriptingLibrary::FindLinkedManagers(FString())) Map.Add(Linked.Asset, Linked.File);
+				//A link under a root that has no folder here keeps its stored path, and its operation reports RootMissing.
+				for (const FJointLinkedManager& Linked : UJointScriptingLibrary::FindLinkedManagers(FString())) Map.Add(Linked.Asset, Linked.File.IsEmpty() ? Linked.StoredFile : Linked.File);
 				LinkedManagers = MoveTemp(Map);
 			}
 			return LinkedManagers.GetValue();
@@ -434,7 +454,14 @@ namespace JointScriptCommandletHelpers
 
 			for (const FString& Path : SplitList(GetParam(TEXT("path"))))
 			{
-				const FString FullPath = FJointTextSync::NormalizePath(ToProjectPath(Path));
+				const FString ProjectPath = ToProjectPath(Path);
+				if (FJointFileRoots::HasRoot(ProjectPath))
+				{
+					Files.AddUnique(ProjectPath);
+					continue;
+				}
+
+				const FString FullPath = FJointTextSync::NormalizePath(ProjectPath);
 
 				if (IFileManager::Get().DirectoryExists(*FullPath)) Directories.Add(FullPath);
 				else Files.AddUnique(FullPath);
@@ -442,7 +469,7 @@ namespace JointScriptCommandletHelpers
 
 			auto AddAssetFile = [&Files, &ExpectedAssets](const FString& File, const FString& Asset)
 			{
-				const FString Normalized = FJointTextSync::NormalizePath(File);
+				const FString Normalized = FJointFileRoots::HasRoot(File) ? File : FJointTextSync::NormalizePath(File);
 				Files.AddUnique(Normalized);
 				ExpectedAssets.FindOrAdd(Normalized).AddUnique(Asset);
 			};
@@ -687,6 +714,360 @@ namespace JointScriptCommandletHelpers
 	};
 }
 
+namespace JointScriptCommandletHelpers
+{
+	/**
+	 * Calls by name (-call, -batch) and the list of the functions (-list): the tunnel to the scripting libraries (FJointScriptCall).
+	 */
+	class FCallRunner
+	{
+	public:
+
+		FCallRunner(const TArray<FString>& InSwitches, const TMap<FString, FString>& InParams)
+			: Switches(InSwitches)
+			, Params(InParams)
+		{
+		}
+
+		int32 Run()
+		{
+			const FString Report = GetParam(TEXT("report"));
+			if (!Report.IsEmpty()) ReportFile = FJointTextSync::NormalizePath(ToProjectPath(Report));
+
+			if (HasSwitch(TEXT("list")) || Params.Contains(TEXT("list")))
+			{
+				Op = TEXT("list");
+				RunList();
+			}
+			else if (!GetParam(TEXT("batch")).IsEmpty())
+			{
+				Op = TEXT("batch");
+				RunBatch();
+			}
+			else
+			{
+				Op = TEXT("call");
+				RunCall();
+			}
+
+			return Finish();
+		}
+
+	private:
+
+		bool HasSwitch(const TCHAR* Name) const
+		{
+			return Switches.ContainsByPredicate([Name](const FString& Switch) { return Switch.Equals(Name, ESearchCase::IgnoreCase); });
+		}
+
+		FString GetParam(const TCHAR* Name) const
+		{
+			for (const TPair<FString, FString>& Pair : Params)
+			{
+				if (Pair.Key.Equals(Name, ESearchCase::IgnoreCase)) return Pair.Value.TrimQuotes();
+			}
+			return FString();
+		}
+
+		void Fail(const FString& Message)
+		{
+			Errors.Add(Message);
+			ExitCode = FMath::Max(ExitCode, ExitCodes::Environment);
+		}
+
+		bool ReadJsonFile(const FString& Path, TSharedPtr<FJsonValue>& OutValue)
+		{
+			FString Text;
+			if (!FFileHelper::LoadFileToString(Text, *ToProjectPath(Path)))
+			{
+				Fail(FString::Printf(TEXT("Failed to read [%s]."), *Path));
+				return false;
+			}
+
+			if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), OutValue) || !OutValue.IsValid())
+			{
+				Fail(FString::Printf(TEXT("[%s] is not JSON."), *Path));
+				return false;
+			}
+			return true;
+		}
+
+		void RunList()
+		{
+			TSharedPtr<FJsonObject> Functions;
+			FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(FJointScriptCall::DescribeFunctions()), Functions);
+
+			//-list=<text>: the functions whose library or name contains it.
+			const FString Filter = GetParam(TEXT("list"));
+			TArray<TSharedPtr<FJsonValue>> Listed;
+			for (const TSharedPtr<FJsonValue>& Function : Functions->GetArrayField(TEXT("functions")))
+			{
+				const TSharedPtr<FJsonObject> Object = Function->AsObject();
+				const FString Name = Object->GetStringField(TEXT("library")) + TEXT(".") + Object->GetStringField(TEXT("name"));
+				if (!Filter.IsEmpty() && !Name.Contains(Filter)) continue;
+				Listed.Add(Function);
+				UE_LOG(LogJointEditor, Display, TEXT("JointScript function %s"), *Name);
+			}
+
+			ReportFields.Add(TEXT("functions"), MakeShared<FJsonValueArray>(Listed));
+		}
+
+		void RunCall()
+		{
+			const FString Name = GetParam(TEXT("call"));
+			if (Name.IsEmpty()) return Fail(TEXT("Pass -call=<function> with -args=<json> or -argsfile=<file.json>, -batch=<file.json>, or -list."));
+
+			TSharedPtr<FJsonValue> Arguments;
+			const FString ArgsFile = GetParam(TEXT("argsfile"));
+			const FString ArgsText = GetParam(TEXT("args"));
+
+			if (!ArgsFile.IsEmpty())
+			{
+				if (!ReadJsonFile(ArgsFile, Arguments)) return;
+			}
+			else if (!ArgsText.IsEmpty())
+			{
+				if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(ArgsText), Arguments) || !Arguments.IsValid())
+				{
+					return Fail(TEXT("-args is not JSON. The command line often drops its quotes: write the arguments to a file and pass -argsfile=<file.json>."));
+				}
+			}
+
+			if (Arguments.IsValid() && Arguments->Type != EJson::Object) return Fail(TEXT("The arguments are a JSON object: {\"Parameter\": value, ...}."));
+
+			RunStep(Name, Arguments.IsValid() ? Arguments->AsObject() : nullptr, FString());
+			SaveChangedManagers();
+		}
+
+		void RunBatch()
+		{
+			TSharedPtr<FJsonValue> Batch;
+			if (!ReadJsonFile(GetParam(TEXT("batch")), Batch)) return;
+
+			const TArray<TSharedPtr<FJsonValue>>* Steps = nullptr;
+			if (!Batch->TryGetArray(Steps))
+			{
+				return Fail(TEXT("A batch is a JSON array of {\"call\": <function>, \"args\": {...}, \"as\": <name>}."));
+			}
+
+			const bool bContinue = HasSwitch(TEXT("continue"));
+
+			for (int32 Index = 0; Index < Steps->Num(); ++Index)
+			{
+				const TSharedPtr<FJsonObject> Step = (*Steps)[Index]->AsObject();
+				FString Name;
+				if (!Step.IsValid() || !Step->TryGetStringField(TEXT("call"), Name))
+				{
+					Fail(FString::Printf(TEXT("Step %d has no \"call\"."), Index));
+					if (!bContinue) break;
+					continue;
+				}
+
+				FString Label;
+				Step->TryGetStringField(TEXT("as"), Label);
+
+				//{"$ref": "<as>"} or {"$ref": "<as>.<output>[.<field>..]"}: an output of an earlier step.
+				TSharedPtr<FJsonValue> Arguments = Step->TryGetField(TEXT("args"));
+				FString RefError;
+				if (Arguments.IsValid()) Arguments = ResolveRefs(Arguments, RefError);
+				if (!RefError.IsEmpty())
+				{
+					Fail(FString::Printf(TEXT("Step %d (%s): %s"), Index, *Name, *RefError));
+					if (!bContinue) break;
+					continue;
+				}
+
+				if (Arguments.IsValid() && Arguments->Type != EJson::Object)
+				{
+					Fail(FString::Printf(TEXT("Step %d (%s): \"args\" is a JSON object."), Index, *Name));
+					if (!bContinue) break;
+					continue;
+				}
+
+				const bool bSucceeded = RunStep(Name, Arguments.IsValid() ? Arguments->AsObject() : nullptr, Label);
+				if (!bSucceeded && !bContinue) break;
+			}
+
+			SaveChangedManagers();
+		}
+
+		TSharedPtr<FJsonValue> ResolveRefs(const TSharedPtr<FJsonValue>& Value, FString& OutError) const
+		{
+			if (!Value.IsValid()) return Value;
+
+			if (Value->Type == EJson::Array)
+			{
+				TArray<TSharedPtr<FJsonValue>> Items;
+				for (const TSharedPtr<FJsonValue>& Item : Value->AsArray()) Items.Add(ResolveRefs(Item, OutError));
+				return MakeShared<FJsonValueArray>(Items);
+			}
+
+			if (Value->Type != EJson::Object) return Value;
+
+			const TSharedPtr<FJsonObject> Object = Value->AsObject();
+			FString Ref;
+			if (Object->Values.Num() == 1 && Object->TryGetStringField(TEXT("$ref"), Ref))
+			{
+				TArray<FString> Parts;
+				Ref.ParseIntoArray(Parts, TEXT("."));
+				const TSharedPtr<FJsonObject>* Outputs = Parts.Num() > 0 ? Labels.Find(Parts[0]) : nullptr;
+				if (!Outputs)
+				{
+					OutError = FString::Printf(TEXT("No earlier step is named [%s] (\"as\")."), Parts.Num() > 0 ? *Parts[0] : *Ref);
+					return Value;
+				}
+
+				//"<as>" alone is the return value.
+				TSharedPtr<FJsonValue> Current = Parts.Num() == 1 ? (*Outputs)->TryGetField(TEXT("returnValue")) : TSharedPtr<FJsonValue>(MakeShared<FJsonValueObject>(*Outputs));
+				for (int32 Index = 1; Index < Parts.Num(); ++Index)
+				{
+					const TSharedPtr<FJsonObject>* Field = nullptr;
+					if (!Current.IsValid() || !Current->TryGetObject(Field) || !(*Field)->HasField(Parts[Index]))
+					{
+						OutError = FString::Printf(TEXT("[%s] has no [%s]."), *Ref, *Parts[Index]);
+						return Value;
+					}
+					Current = (*Field)->TryGetField(Parts[Index]);
+				}
+
+				if (!Current.IsValid()) OutError = FString::Printf(TEXT("[%s] has no value."), *Ref);
+				return Current;
+			}
+
+			TSharedRef<FJsonObject> Resolved = MakeShared<FJsonObject>();
+			for (const TPair<FString, TSharedPtr<FJsonValue>>& Pair : Object->Values) Resolved->SetField(Pair.Key, ResolveRefs(Pair.Value, OutError));
+			return MakeShared<FJsonValueObject>(Resolved);
+		}
+
+		bool RunStep(const FString& Name, const TSharedPtr<FJsonObject>& Arguments, const FString& Label)
+		{
+			const FJointScriptCallResult Result = FJointScriptCall::Call(Name, Arguments);
+
+			TSharedRef<FJsonObject> Entry = MakeShared<FJsonObject>();
+			Entry->SetStringField(TEXT("call"), Result.Function.IsEmpty() ? Name : Result.Function);
+			if (!Label.IsEmpty()) Entry->SetStringField(TEXT("as"), Label);
+			Entry->SetBoolField(TEXT("succeeded"), Result.Succeeded());
+			if (!Result.Error.IsEmpty()) Entry->SetStringField(TEXT("error"), Result.Error);
+			if (Result.Outputs.IsValid()) Entry->SetObjectField(TEXT("outputs"), Result.Outputs);
+			Calls.Add(MakeShared<FJsonValueObject>(Entry));
+
+			if (!Label.IsEmpty() && Result.Outputs.IsValid()) Labels.Add(Label, Result.Outputs);
+
+			int32 StepExitCode = ExitCodes::Success;
+			if (!Result.bCalled) StepExitCode = ExitCodes::Environment;
+			else if (Result.ScriptResult.IsSet()) StepExitCode = GetExitCode(Result.ScriptResult.GetValue());
+			ExitCode = FMath::Max(ExitCode, StepExitCode);
+
+			if (Result.Succeeded())
+			{
+				UE_LOG(LogJointEditor, Display, TEXT("JointScript call %s: %s"), *Entry->GetStringField(TEXT("call")),
+					Result.ScriptResult.IsSet() ? *Result.ScriptResult->Message : TEXT("done"));
+			}
+			else
+			{
+				UE_LOG(LogJointEditor, Warning, TEXT("JointScript call %s failed: %s"), *Entry->GetStringField(TEXT("call")),
+					!Result.Error.IsEmpty() ? *Result.Error : Result.ScriptResult.IsSet() ? *Result.ScriptResult->Message : TEXT(""));
+			}
+
+			return Result.Succeeded();
+		}
+
+		/**
+		 * Save the Joint managers the calls changed (their packages are dirty), unless -nosave: a commandlet's changes are gone when it ends.
+		 * Saving compiles them first (UJointScriptingLibrary::Save).
+		 */
+		void SaveChangedManagers()
+		{
+			TArray<UJointManager*> Changed;
+			for (TObjectIterator<UJointManager> It; It; ++It)
+			{
+				if (It->IsAsset() && It->GetPackage() && It->GetPackage()->IsDirty()) Changed.Add(*It);
+			}
+
+			if (Changed.Num() == 0) return;
+
+			if (HasSwitch(TEXT("nosave")))
+			{
+				for (const UJointManager* Manager : Changed) UE_LOG(LogJointEditor, Display, TEXT("JointScript: [%s] changed, not saved (-nosave)."), *Manager->GetPackage()->GetName());
+				return;
+			}
+
+			for (UJointManager* Manager : Changed)
+			{
+				const FJointScriptResult Result = UJointScriptingLibrary::Save(Manager);
+
+				TSharedRef<FJsonObject> Entry = MakeShared<FJsonObject>();
+				Entry->SetStringField(TEXT("asset"), Manager->GetPackage()->GetName());
+				Entry->SetBoolField(TEXT("succeeded"), Result.bSucceeded);
+				Entry->SetStringField(TEXT("message"), Result.Message);
+				Saved.Add(MakeShared<FJsonValueObject>(Entry));
+
+				ExitCode = FMath::Max(ExitCode, GetExitCode(Result));
+				UE_LOG(LogJointEditor, Display, TEXT("JointScript: %s"), *Result.Message);
+			}
+		}
+
+		int32 Finish()
+		{
+			TSharedRef<FJsonObject> Report = MakeShared<FJsonObject>();
+			Report->SetStringField(TEXT("format"), TEXT("joint-script-report"));
+			Report->SetNumberField(TEXT("version"), ReportVersion);
+			Report->SetStringField(TEXT("op"), Op);
+			Report->SetNumberField(TEXT("exitCode"), ExitCode);
+			if (Calls.Num() > 0 || Op != TEXT("list")) Report->SetArrayField(TEXT("calls"), Calls);
+			if (Saved.Num() > 0) Report->SetArrayField(TEXT("saved"), Saved);
+			for (const TPair<FString, TSharedPtr<FJsonValue>>& Pair : ReportFields) Report->SetField(Pair.Key, Pair.Value);
+
+			if (Errors.Num() > 0)
+			{
+				TArray<TSharedPtr<FJsonValue>> ErrorValues;
+				for (const FString& Error : Errors)
+				{
+					ErrorValues.Add(MakeShared<FJsonValueString>(Error));
+					UE_LOG(LogJointEditor, Warning, TEXT("JointScript %s: %s"), *Op, *Error);
+				}
+				Report->SetArrayField(TEXT("errors"), ErrorValues);
+			}
+
+			const FString Text = JointTextFormat::SerializeCanonical(Report);
+
+			if (!ReportFile.IsEmpty())
+			{
+				IFileManager::Get().MakeDirectory(*FPaths::GetPath(ReportFile), true);
+				if (!FFileHelper::SaveStringToFile(Text, *ReportFile, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+				{
+					UE_LOG(LogJointEditor, Warning, TEXT("JointScript: failed to write the report [%s]."), *ReportFile);
+					ExitCode = FMath::Max(ExitCode, ExitCodes::Environment);
+				}
+			}
+			else if (Op != TEXT("list"))
+			{
+				//Without -report, the report is in the log.
+				UE_LOG(LogJointEditor, Display, TEXT("JointScript report: %s"), *Text.Replace(TEXT("\n"), TEXT(" ")));
+			}
+
+			UE_LOG(LogJointEditor, Display, TEXT("JointScript %s finished: %d call(s), exit code %d."), *Op, Calls.Num(), ExitCode);
+			return ExitCode;
+		}
+
+	private:
+
+		FString Op;
+		TArray<FString> Switches;
+		TMap<FString, FString> Params;
+		FString ReportFile;
+		int32 ExitCode = ExitCodes::Success;
+
+		TArray<TSharedPtr<FJsonValue>> Calls;
+		TArray<TSharedPtr<FJsonValue>> Saved;
+		TArray<FString> Errors;
+		TMap<FString, TSharedPtr<FJsonValue>> ReportFields;
+
+		//The outputs of the batch steps by their "as".
+		TMap<FString, TSharedPtr<FJsonObject>> Labels;
+	};
+}
+
 UJointScriptCommandlet::UJointScriptCommandlet()
 {
 	IsClient = false;
@@ -698,7 +1079,8 @@ UJointScriptCommandlet::UJointScriptCommandlet()
 	ShowErrorCount = false;
 
 	HelpDescription = TEXT("Run the Joint scripting operations (create, compile, export, apply, status, catalog, link, unlink) without opening the editor.");
-	HelpUsage = TEXT("-run=JointScript -op=<create|compile|export|apply|validate|status|catalog|link|unlink> [-asset=<package>[,..]|-path=<file or dir>[,..]|-linked|-all] [-dryrun] [-create] [-format=<class>] [-force] [-report=<file>]");
+	HelpUsage = TEXT("-run=JointScript -op=<create|compile|export|apply|validate|status|catalog|link|unlink> [-asset=<package>[,..]|-path=<file or dir>[,..]|-linked|-all] [-dryrun] [-create] [-format=<class>] [-force] [-report=<file>]")
+		TEXT(" | -call=<function> [-args=<json>|-argsfile=<file.json>] [-nosave] [-report=<file>] | -batch=<file.json> [-continue] [-nosave] [-report=<file>] | -list[=<text>] [-report=<file>]");
 }
 
 int32 UJointScriptCommandlet::Main(const FString& Params)
@@ -715,6 +1097,15 @@ int32 UJointScriptCommandlet::Main(const FString& Params)
 	//The asset registry is not scanned on commandlet startup. Blueprint node classes and -all need it.
 	IAssetRegistry& AssetRegistry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
 	AssetRegistry.SearchAllAssets(true);
+
+	//Calls by name: every function of the scripting libraries.
+	const bool bCall = ParamValues.Contains(TEXT("call")) || ParamValues.Contains(TEXT("batch")) || ParamValues.Contains(TEXT("list"))
+		|| Switches.ContainsByPredicate([](const FString& Switch) { return Switch.Equals(TEXT("list"), ESearchCase::IgnoreCase); });
+	if (bCall && !Op)
+	{
+		FCallRunner CallRunner(Switches, ParamValues);
+		return CallRunner.Run();
+	}
 
 	FRunner Runner(Op ? Op->ToLower() : FString(), Switches, ParamValues);
 	return Runner.Run();

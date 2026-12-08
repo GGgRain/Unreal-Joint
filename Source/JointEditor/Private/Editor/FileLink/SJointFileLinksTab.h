@@ -6,6 +6,7 @@
 #include "Editor/Management/JointManagement.h"
 #include "Editor/Script/JointScriptingTypes.h"
 #include "Widgets/SCompoundWidget.h"
+#include "Widgets/Input/SComboBox.h"
 #include "Widgets/Views/SListView.h"
 
 class SWrapBox;
@@ -52,6 +53,9 @@ private:
 	/** Rebuild the rows, keeping the results of the rows that are still there. */
 	void Refresh();
 
+	/** The rows shown: every row, or those under the root of the filter. Also rebuilds the choices of the filter. */
+	void ApplyRootFilter();
+
 	/** Refresh on the next tick: asset registry events come in bursts. */
 	void RequestRefresh();
 	void OnAssetChanged(const FAssetData& AssetData);
@@ -70,7 +74,15 @@ private:
 
 private:
 
+	/** Every linked Joint manager; Rows holds those the root filter shows. */
+	TArray<TSharedPtr<FJointFileLinkRow>> AllRows;
 	TArray<TSharedPtr<FJointFileLinkRow>> Rows;
+
+	/** The roots that the links use, for the filter. An empty string is every root. */
+	TArray<TSharedPtr<FString>> RootFilterOptions;
+	TSharedPtr<FString> RootFilter;
+	TSharedPtr<SComboBox<TSharedPtr<FString>>> RootFilterCombo;
+
 	TSharedPtr<SListView<TSharedPtr<FJointFileLinkRow>>> ListView;
 	TSharedPtr<FJointFileLinkRow> SelectedRow;
 	TSharedPtr<SWrapBox> ActionsBar;
@@ -81,8 +93,25 @@ private:
 	FDelegateHandle AssetUpdatedHandle;
 	FDelegateHandle AssetRenamedHandle;
 	FDelegateHandle ActionsChangedHandle;
+	FDelegateHandle RootsChangedHandle;
 
 	friend class SJointFileLinkTableRow;
+};
+
+/**
+ * The sub tab of the Joint Management window that holds the File Roots panel (the roots of the project, and their folders on this machine).
+ * Implemented in JointFileRootUI.cpp.
+ */
+class FJointManagementTab_FileRoots : public IJointManagementSubTab
+{
+public:
+
+	static const FName TabId;
+
+	static TSharedRef<IJointManagementSubTab> MakeInstance();
+
+	virtual void RegisterTabSpawner(const TSharedPtr<FTabManager>& TabManager) override;
+	virtual const FName GetTabId() override;
 };
 
 /**

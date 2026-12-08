@@ -2,6 +2,8 @@
 
 #include "Editor/Script/JointScriptingLibrary.h"
 #include "Editor/Layout/JointGraphArranger.h"
+#include "Editor/Script/JointScriptCall.h"
+#include "Editor/Setting/JointFileRootSettings.h"
 
 #include "Editor.h"
 #include "FileHelpers.h"
@@ -164,11 +166,27 @@ namespace JointScriptingLibraryHelpers
 	 */
 	FString ResolveFile(const UJointManager* Manager, const FString& File)
 	{
-		if (!File.IsEmpty()) return FJointTextSync::NormalizePath(File);
+		if (!File.IsEmpty()) return FJointFileRoots::HasRoot(File) ? FJointFileRoots::ToFile(File) : FJointTextSync::NormalizePath(File);
 		if (!Manager) return FString();
 
-		const FString LinkedFile = FJointTextSync::GetLinkedFile(Manager);
-		return LinkedFile.IsEmpty() ? FJointTextSync::GetDefaultFile(Manager->GetPackage()->GetName()) : LinkedFile;
+		const FJointFileLink Link = FJointTextSync::GetLink(Manager);
+		if (Link.IsLinked()) return FJointTextSync::GetLinkedFile(Manager);
+		return FJointTextSync::GetDefaultFile(Manager->GetPackage()->GetName());
+	}
+
+	/**
+	 * Fails with RootMissing when the file of the operation (the given one, else the linked file) is under a root that can't be used on this machine.
+	 * @return true when the file can be resolved.
+	 */
+	bool CheckRoot(const UJointManager* Manager, const FString& File, FJointScriptResult& OutResult)
+	{
+		const FString StoredPath = !File.IsEmpty() ? File : FJointTextSync::GetLink(Manager).File;
+		if (StoredPath.IsEmpty() || !FJointFileRoots::HasRoot(StoredPath) || !FJointFileRoots::ToFile(StoredPath).IsEmpty()) return true;
+
+		OutResult = FJointScriptResult::Failure(EJointScriptErrorCode::RootMissing, FJointFileRoots::DescribeUnresolved(StoredPath));
+		OutResult.File = StoredPath;
+		OutResult.Manager = const_cast<UJointManager*>(Manager);
+		return false;
 	}
 
 	/**
@@ -518,6 +536,9 @@ FJointScriptResult UJointScriptingLibrary::Export(UJointManager* Manager, const 
 
 	if (!Manager) return NullManager();
 
+	FJointScriptResult RootResult;
+	if (!CheckRoot(Manager, File, RootResult)) return RootResult;
+
 	const FString FinalPath = ResolveFile(Manager, File);
 
 	auto Fail = [&FinalPath, Manager](const EJointScriptErrorCode Code, const FString& Message)
@@ -636,6 +657,9 @@ FJointScriptResult UJointScriptingLibrary::Apply(UJointManager* Manager, const F
 		return FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, TEXT("Give a Joint manager, a file, or both."));
 	}
 
+	FJointScriptResult RootResult;
+	if (!CheckRoot(Manager, File, RootResult)) return RootResult;
+
 	const FString FinalPath = ResolveFile(Manager, File);
 	if (!Manager) Manager = FindManagerLinkedTo(FinalPath);
 
@@ -680,6 +704,13 @@ FJointScriptResult UJointScriptingLibrary::Status(UJointManager* Manager, const 
 	if (!Manager && File.IsEmpty())
 	{
 		return FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, TEXT("Give a Joint manager, a file, or both."));
+	}
+
+	FJointScriptResult RootResult;
+	if (!CheckRoot(Manager, File, RootResult))
+	{
+		RootResult.State = EJointLinkState::Error;
+		return RootResult;
 	}
 
 	const FString FinalPath = ResolveFile(Manager, File);
@@ -771,7 +802,16 @@ FJointScriptResult UJointScriptingLibrary::Link(UJointManager* Manager, const FS
 		}
 	}
 
-	const FString FinalPath = FJointTextSync::NormalizePath(File.IsEmpty() ? FJointTextSync::GetDefaultFile(Manager->GetPackage()->GetName()) : File);
+	if (!File.IsEmpty() && FJointFileRoots::HasRoot(File) && FJointFileRoots::ToFile(File).IsEmpty())
+	{
+		FJointScriptResult Result = FJointScriptResult::Failure(EJointScriptErrorCode::RootMissing, FJointFileRoots::DescribeUnresolved(File));
+		Result.File = File;
+		return Result;
+	}
+
+	const FString FinalPath = File.IsEmpty()
+		? FJointTextSync::GetDefaultFile(Manager->GetPackage()->GetName())
+		: FJointFileRoots::HasRoot(File) ? FJointFileRoots::ToFile(File) : FJointTextSync::NormalizePath(File);
 
 	FString Error;
 	if (!FJointTextSync::SetLink(Manager, FinalPath, Error, Format, &Options.FormatOptions))
@@ -883,7 +923,8 @@ TArray<FJointLinkedManager> UJointScriptingLibrary::FindLinkedManagers(const FSt
 	TArray<FAssetData> AssetDatas;
 	FJointEdUtils::GetAssetOfType<UJointManager>(AssetDatas, true);
 
-	const FString FilePath = File.IsEmpty() ? FString() : FJointTextSync::NormalizePath(File);
+	const FString FilePath = File.IsEmpty() ? FString() : FJointFileRoots::HasRoot(File) ? FJointFileRoots::ToFile(File) : FJointTextSync::NormalizePath(File);
+	const FString StoredPath = File.IsEmpty() ? FString() : FJointFileRoots::MakeStoredPathOrAbsolute(FilePath.IsEmpty() ? File : FilePath);
 	TArray<FJointLinkedManager> Linked;
 
 	for (const FAssetData& AssetData : AssetDatas)
@@ -894,13 +935,121 @@ TArray<FJointLinkedManager> UJointScriptingLibrary::FindLinkedManagers(const FSt
 		FJointLinkedManager& Entry = Linked.AddDefaulted_GetRef();
 		Entry.Asset = AssetData.PackageName.ToString();
 		Entry.File = FJointTextSync::GetLinkedFile(AssetData);
+		Entry.StoredFile = Link.File;
 		Entry.Format = Link.Format;
 
-		if (!FilePath.IsEmpty() && !FPaths::IsSamePath(Entry.File, FilePath)) Linked.Pop();
+		const FJointResolvedPath Resolved = FJointFileRoots::Resolve(Link.File);
+		Entry.Root = Resolved.Root;
+		Entry.RootState = Resolved.State;
+
+		//A link whose root has no folder here is matched by its stored path.
+		if (File.IsEmpty()) continue;
+		const bool bSameFile = Entry.File.IsEmpty() ? Link.File == StoredPath : !FilePath.IsEmpty() && FPaths::IsSamePath(Entry.File, FilePath);
+		if (!bSameFile) Linked.Pop();
 	}
 
 	Linked.Sort([](const FJointLinkedManager& A, const FJointLinkedManager& B) { return A.Asset < B.Asset; });
 	return Linked;
+}
+
+TArray<FJointFileRootInfo> UJointScriptingLibrary::GetFileRoots()
+{
+	TArray<FString> StoredPaths;
+	for (const FJointLinkedManager& Linked : FindLinkedManagers(FString())) StoredPaths.Add(Linked.StoredFile);
+	return FJointFileRoots::GetRoots(StoredPaths);
+}
+
+FJointResolvedPath UJointScriptingLibrary::ResolveStoredPath(const FString& StoredPath)
+{
+	return FJointFileRoots::Resolve(StoredPath);
+}
+
+bool UJointScriptingLibrary::MakeStoredPath(const FString& File, FString& OutStoredPath, FString& OutRoot)
+{
+	return FJointFileRoots::MakeStoredPath(File, OutStoredPath, OutRoot);
+}
+
+FJointScriptResult UJointScriptingLibrary::RemoveFileRoot(const FString& Root)
+{
+	FString Error;
+	if (!FJointFileRoots::RemoveRoot(Root, Error)) return FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, Error);
+	return FJointScriptResult::Success(FString::Printf(TEXT("Removed the file root {%s}. Links under it can't be resolved until it is declared again or another root takes it as an alias."), *Root));
+}
+
+FJointScriptResult UJointScriptingLibrary::AddFileRootAlias(const FString& Root, const FString& Alias)
+{
+	FString Error;
+	if (!FJointFileRoots::AddAlias(Root, Alias, Error)) return FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, Error);
+
+	const FJointFileRootInfo Info = FJointFileRoots::GetRoot(Root);
+	return FJointScriptResult::Success(FString::Printf(TEXT("Links under {%s} resolve under {%s} now%s."), *Alias, *Info.Name,
+		Info.Folder.IsEmpty() ? TEXT("") : *FString::Printf(TEXT(" ([%s] on this machine)"), *Info.Folder)));
+}
+
+FString UJointScriptingLibrary::GetCallableFunctions()
+{
+	return FJointScriptCall::DescribeFunctions();
+}
+
+FJointScriptResult UJointScriptingLibrary::CallFunction(const FString& Function, const FString& ArgumentsJson, FString& OutOutputsJson)
+{
+	OutOutputsJson = TEXT("{}");
+
+	TSharedPtr<FJsonObject> Arguments;
+	if (!ArgumentsJson.TrimStartAndEnd().IsEmpty() && (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(ArgumentsJson), Arguments) || !Arguments.IsValid()))
+	{
+		return FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, TEXT("The arguments are not a JSON object."));
+	}
+
+	const FJointScriptCallResult Result = FJointScriptCall::Call(Function, Arguments);
+	if (!Result.bCalled) return FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, Result.Error);
+
+	const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&OutOutputsJson);
+	FJsonSerializer::Serialize(Result.Outputs.ToSharedRef(), Writer);
+
+	return Result.ScriptResult.IsSet() ? Result.ScriptResult.GetValue() : FJointScriptResult::Success(FString::Printf(TEXT("Called %s."), *Result.Function));
+}
+
+FJointScriptResult UJointScriptingLibrary::DeclareFileRoot(const FString& Root, const FString& DefaultFolder, const FText& Description, const bool bReadOnly)
+{
+	FJointFileRootDeclaration Declaration;
+	if (const FJointFileRootDeclaration* Existing = GetDefault<UJointFileRootSettings>()->Roots.FindByPredicate([&Root](const FJointFileRootDeclaration& Each) { return Each.Name.ToString().Equals(Root, ESearchCase::IgnoreCase); }))
+	{
+		Declaration = *Existing;
+	}
+
+	Declaration.Name = FName(*Root);
+	Declaration.DefaultFolder = DefaultFolder;
+	Declaration.Description = Description;
+	Declaration.bReadOnly = bReadOnly;
+
+	FString Error;
+	if (!FJointFileRoots::DeclareRoot(Declaration, Error)) return FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, Error);
+
+	const FJointFileRootInfo Info = FJointFileRoots::GetRoot(Root);
+	FJointScriptResult Result = FJointScriptResult::Success(FString::Printf(TEXT("Declared the file root {%s} in Config/DefaultJointEditorSettings.ini (commit it)%s."), *Info.Name,
+		Info.Folder.IsEmpty() ? TEXT("; it has no folder on this machine yet") : *FString::Printf(TEXT("; it is [%s] on this machine"), *Info.Folder)));
+
+	if (Info.State != EJointFileRootState::Ok) Result.Messages.Emplace(EJointScriptMessageSeverity::Warning, FJointFileRoots::DescribeUnresolved(FString::Printf(TEXT("{%s}/"), *Info.Name)));
+	return Result;
+}
+
+FJointScriptResult UJointScriptingLibrary::SetFileRootFolder(const FString& Root, const FString& Folder)
+{
+	FString Error;
+	if (!FJointFileRoots::SetFolder(Root, Folder, Error)) return FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, Error);
+
+	const FJointFileRootInfo Info = FJointFileRoots::GetRoot(Root);
+	FJointScriptResult Result = FJointScriptResult::Success(Folder.IsEmpty()
+		? FString::Printf(TEXT("Cleared the folder of the file root {%s} on this machine."), *Info.Name)
+		: FString::Printf(TEXT("The file root {%s} is [%s] on this machine."), *Info.Name, *Info.Folder));
+
+	if (Info.State == EJointFileRootState::FolderMissing) Result.Messages.Emplace(EJointScriptMessageSeverity::Warning, FJointFileRoots::DescribeUnresolved(FString::Printf(TEXT("{%s}/"), *Info.Name)));
+	if (!Folder.IsEmpty() && Info.FolderSource != TEXT("editor preferences"))
+	{
+		Result.Messages.Emplace(EJointScriptMessageSeverity::Warning, FString::Printf(TEXT("The folder of {%s} is still taken from the %s, which comes before the editor preferences."), *Info.Name, *Info.FolderSource));
+	}
+	return Result;
 }
 
 FJointScriptResult UJointScriptingLibrary::WriteCatalog(const FString& Directory)

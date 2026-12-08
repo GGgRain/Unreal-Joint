@@ -45,6 +45,17 @@
  * -linked means the Joint managers linked to a file (asset registry tag "JointFileLink").
  * The file of an asset is its linked file when it is linked, else <root>/<package path>.joint.json.
  *
+ * Calls by name (FJointScriptCall): every function of the scripting libraries (UJointScriptingLibrary, UJointEditorFunctionLibrary, and the libraries
+ * other plugins mark meta=(JointScriptable)), so an operation added to a library is reached here without changing the commandlet.
+ *  -call=<function> [-args=<json> | -argsfile=<file.json>]   Call one function. <function> is Function or Library.Function. The arguments are a JSON object by parameter name.
+ *  -batch=<file.json> [-continue]   Call the steps of a JSON array: [{"call": <function>, "args": {...}, "as": <name>}, ...]. In "args", {"$ref": "<name>"} is the
+ *                                   return value of an earlier step and {"$ref": "<name>.<output>[.<field>]"} one of its outputs. Stops at the first failure, unless -continue.
+ *  -list[=<text>]                   List the functions, their parameters and descriptions ("functions" of the report).
+ *  -nosave                          Don't save the Joint managers the calls changed (saved by default, after the calls; saving compiles them).
+ * Objects are given by path ("/Game/X/JM_A", or a sub-object path an earlier call returned), as {"$object": path}, or as {"manager": path, "node": guid}.
+ * Classes by path or name. Returned objects are {"$object": path, "class": name, "nodeGuid": guid}. The report has "calls" (each with "outputs") and "saved".
+ * A call that returns an FJointScriptResult exits with the code of that result; a wrong function or argument exits with 3.
+ *
  * Exit codes: 0 = success, 1 = invalid input, drift or format change, 2 = apply, compile or save failure, 3 = environment error (arguments, files, missing formats).
  * The engine turns 0 into 1 when anything logged an error during the run, so prefer the "exitCode" of the report.
  */

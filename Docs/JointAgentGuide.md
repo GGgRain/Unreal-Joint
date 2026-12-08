@@ -15,6 +15,7 @@ Before you edit a graph, check what its source is: `JointScript.ps1 -Op status -
 | The editor is open and the asset is linked | Edit the document. The editor applies it when the file changes. A person saves the asset in the editor, which rewrites the document in its canonical form. |
 | The editor is open and the asset is not linked | Use `joint_scripting` in the editor's Python, or ask a person to close the editor. |
 | You only need to read a graph | Read its document. For an asset that has none, use `JointScript.ps1 -Op export -Asset <package>`. |
+| An operation the text format or the shortcuts above don't cover (file roots, a single node edit, pins, positions) | Call the library function by name: `JointScript.ps1 -List` shows them, `-Call <function> -Arguments @{...}` or `-Batch <file>` runs them, `js.call(...)` in the editor's Python. Same functions, same arguments ([Tools](../Tools/README.md#calls-by-name-every-function-of-the-scripting-libraries)). |
 
 Linked assets: `JointScript.ps1 -Op status -Linked`, or the asset registry tag `JointFileLink` (`file|format class`).
 
@@ -48,7 +49,7 @@ Linked assets: `JointScript.ps1 -Op status -Linked`, or the asset registry tag `
 7. **Apply it:** `JointScript.ps1 -Op apply -Create -Path <file>`. The asset is created, compiled and saved, and the document is rewritten with its guids and text keys.
 8. **Link it** when the document should stay the source of truth: `JointScript.ps1 -Op link -Asset /Game/Narrative/JM_Greeting`.
 
-Exit codes: 0 = success, 1 = invalid input, drift or format change, 2 = apply, compile or save failure, 3 = environment error. The JSON report (`-Report`) has the details for each file: `status`, `errorCode`, `state`, the link's `format` and the messages.
+Exit codes: 0 = success, 1 = invalid input, drift or format change, 2 = apply, compile or save failure, 3 = environment error (`RootMissing`: a file under a file root, `{Root}/...`, whose folder isn't set; pass `-JointRoot Root=<folder>`). The JSON report (`-Report`) has the details for each file: `status`, `errorCode`, `state`, the link's `format` and the messages.
 
 ## 3. Change a graph
 

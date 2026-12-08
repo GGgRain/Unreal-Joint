@@ -95,11 +95,15 @@ public class JointEditor : ModuleRules
 
 			//Text scripting
 			"Json",
+			//Calls by name with JSON arguments (FJointScriptCall)
+			"JsonUtilities",
 			"DirectoryWatcher",
 			"EditorSubsystem",
 			//Opens linked files at a node's position
 			"SourceCodeAccess",
 			"MainFrame",
+			//File roots: opens their settings pages
+			"Settings",
 
 			//Test
 			"SessionServices",
