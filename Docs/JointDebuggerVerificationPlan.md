@@ -129,3 +129,12 @@ Generic and Iris give the same results everywhere.
 ### Open question
 
 What does a client that receives the actor **after** the Joint started play? With the history, it could replay what the history still holds, or begin at the current node (today's behavior). A one-shot Joint (spawned, started and ended in one frame) is received by every client "late", so "current node only" would skip it.
+
+## 9. Results in PIE (2026-12-08)
+
+CGJointLab, `CGJointLab.PIE.Breakpoints`: a listen server and a client in one editor, Iris.
+
+- A breakpoint stops both peers, and both go on after the resume. Step into and step out stop the server where §1 says.
+- **Fixed:** step over stopped at grandchildren of the stopped node (it only skipped direct children). It skips the whole tree under the node now.
+- **Fixed:** stopping PIE at a breakpoint began the halted nodes while the world was torn down (an ensure in UMG). The end of a Joint now drops what was halted. Test: `Joint.Editor.Debugger.Gate`.
+- **Open:** a step moves only the first stopped peer one node; the stop clears the request, so the other peers run on freely.

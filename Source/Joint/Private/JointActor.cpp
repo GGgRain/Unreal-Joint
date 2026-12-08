@@ -444,6 +444,16 @@ void AJointActor::ApplyLocalEnd()
 		GetWorld()->GetTimerManager().ClearTimer(StartReadinessRetryHandle);
 	}
 
+	// The end isn't a resume: transitions not applied yet, and nodes stopped by the debugger before they begin, must not begin now
+	// (ending the active nodes below runs the queue).
+	PendingSteps.Reset();
+	bPendingLocalEnd = false;
+	if (bExecutionHalted)
+	{
+		ExecutionQueue.RemoveAll([](const FJointActorExecutionElement& Element) { return Element.ExecutionType == EJointActorExecutionType::PreBeginPlay; });
+		bExecutionHalted = false;
+	}
+
 	ReleaseEventsFromPlayingJointNode_Implementation();
 	EndPlayPlayingJointNode_Implementation();
 	EndManagerFragments();

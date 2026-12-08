@@ -169,7 +169,7 @@ With headless playback (see [JointHeadlessPlaybackPlan.md](JointHeadlessPlayback
 
 - A restore skips by default (changed later the same day): a forgotten rule leaves out a visual, instead of repeating a gameplay result.
 - A restore has its own rule, per class and per node: some nodes must play on a restore whatever they do when missed, and the reason in the context can't replace a rule set in the graph.
-- `DF_SpawnLevelSequence`: catch-up brings its sequence to the clients. `bUseReliableSpawnOnNetwork` was to be removed as a second delivery; it turned out to be a wait for the clients, so it is kept until that is decided again.
+- `DF_SpawnLevelSequence`: catch-up brings its sequence to the clients. `bUseReliableSpawnOnNetwork` was to be removed as a second delivery; it turned out to be a wait for the clients, so it stays (decided 2026-12-08).
 - `DF_SendEventTagToParticipants`: Skip by default (closer to a command); cosmetic uses override it per node.
 - `PlayIfRecent`: `MaxAge` 1 s by default. Nodes with a length (sound, voice, montage, sequence) override `GetCatchUpRule` to use it.
 - Rules and channels take many forms depending on what a node does: the extension points of §7 are part of the contract.

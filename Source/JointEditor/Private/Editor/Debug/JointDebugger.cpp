@@ -592,16 +592,22 @@ bool UJointDebugger::CheckWhetherToBreakExecution(AJointActor* Instance, const F
 		return DoPause(NodeToCheck);
 	}
 
-	// Check step over requests. If present, stop only if we are not entering a child node.
+	// Check step over requests. If present, stop only if we are not entering the sub node tree of the last paused node.
 	if (CheckHasStepForwardOverRequest())
 	{
-		// Stop if the current node is not a child of the last paused node.
 		UJointNodeBase* LastPaused = nullptr;
 		if (const FJointActorExecutionElement* Found = JointActorToLastPausedExecutedMap.Find(Instance))
 		{
 			LastPaused = Found->TargetNode.Get();
 		}
-		if (NodeToCheck->GetParentNode() != LastPaused)
+
+		bool bUnderLastPaused = false;
+		for (const UJointNodeBase* Parent = NodeToCheck->GetParentNode(); Parent && !bUnderLastPaused; Parent = Parent->GetParentNode())
+		{
+			bUnderLastPaused = Parent == LastPaused;
+		}
+
+		if (!bUnderLastPaused)
 		{
 			return DoPause(NodeToCheck);
 		}
@@ -723,6 +729,7 @@ void UJointDebugger::ClearDebugSessionData()
 {
 	DebuggingJointInstances.Empty();
 	KnownJointInstances.Empty();
+	JointActorToLastPausedExecutedMap.Empty();
 
 	ClearStepActionRequest();
 }
@@ -812,7 +819,8 @@ void UJointDebugger::ClearStepActionRequest()
 
 void UJointDebugger::RestartExecutionOfPausedJointActors()
 {
-	for (TWeakObjectPtr<class AJointActor> JointActor : DebuggingJointInstances)
+	// A copy: a resumed actor can stop again, and the node it stops at can belong to a Joint that isn't in the set yet.
+	for (const TWeakObjectPtr<AJointActor>& JointActor : DebuggingJointInstances.Array())
 	{
 		if (!JointActor.IsValid()) continue;
 		

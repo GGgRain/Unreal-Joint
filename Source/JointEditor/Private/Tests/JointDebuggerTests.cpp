@@ -342,6 +342,30 @@ bool FJointDebuggerGateTest::RunTest(const FString& Parameters)
 		ReleaseTrace(Trace);
 	}
 
+	{
+		//The actor goes away while halted (PIE is stopped at a breakpoint): what was halted must not begin then.
+		FTestGate Gate([](AJointActor*, UJointNodeBase*) { return true; });
+		Gate.ShouldHalt = [&Gate](AJointActor*, UJointNodeBase* Node) { return Gate.Names && Gate.Names->Describe(Node) == TEXT("b.frag"); };
+
+		AJointActor* Actor = World.Play(Manager);
+		if (!TestNotNull(TEXT("A third Joint actor"), Actor)) return false;
+		if (!Actor->HasActorBegunPlay()) Actor->DispatchBeginPlay(); // an actor that hasn't begun play doesn't end play
+		UJointDebuggerTestTrace* Trace = MakeTrace(Manager, Actor);
+		Gate.Names = Trace;
+
+		Actor->StartJoint();
+		TestTrue(TEXT("Halted in b"), Trace->Has(TEXT("begin:b")) && Gate.Halts.Num() == 1);
+		Actor->Destroy();
+
+		AddInfo(TEXT("Destroyed while halted: ") + Trace->Joined());
+		TestFalse(TEXT("b.frag doesn't begin when the actor is destroyed"), Trace->Has(TEXT("begin:b.frag")));
+		TestFalse(TEXT("c doesn't begin when the actor is destroyed"), Trace->Has(TEXT("begin:c")));
+		TestTrue(TEXT("b ends"), Trace->Has(TEXT("end:b")));
+		TestTrue(TEXT("The Joint ends"), Trace->bEnded);
+
+		ReleaseTrace(Trace);
+	}
+
 	DestroyManager(Manager);
 	return true;
 }
@@ -462,7 +486,7 @@ namespace JointDebuggerTests
 		}
 
 		//The host project's CommonUI complains about the test worlds' viewport; not a Joint matter.
-		Test.AddExpectedError(TEXT("Using CommonUI without a CommonGameViewportClient"), EAutomationExpectedErrorFlags::Contains, 0);
+		Test.AddExpectedError(TEXT("Using CommonUI without a CommonGameViewportClient"), EAutomationExpectedErrorFlags::Contains, -1);
 
 		UE::Net::FTestWorlds Worlds(System);
 		UWorld* ServerWorld = Worlds.Server.GetWorld();
