@@ -1,6 +1,7 @@
 //Copyright 2022~2024 DevGrain. All Rights Reserved.
 
 #include "SJointFileLinksTab.h"
+#include "Editor/JointEngineCompat.h"
 
 #include "Editor.h"
 #include "JointAdvancedWidgets.h"
@@ -368,9 +369,12 @@ private:
 
 		Add(MakeIconButton(GetEditorBrush("Icons.BrowseContent"), LOCTEXT("BrowseTooltip", "Find the Joint manager in the Content Browser."), FOnClicked::CreateLambda([RowPtr]()
 		{
-			const FAssetData AssetData = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get()
-				.GetAssetByObjectPath(FSoftObjectPath(RowPtr->Linked.Asset + TEXT(".") + FPackageName::GetShortName(RowPtr->Linked.Asset)));
-			if (GEditor && AssetData.IsValid()) GEditor->SyncBrowserToObjects(TArray<FAssetData>{AssetData});
+			const FAssetData AssetData = JointEngineCompat::GetAssetByObjectPath(RowPtr->Linked.Asset + TEXT(".") + FPackageName::GetShortName(RowPtr->Linked.Asset));
+			if (GEditor && AssetData.IsValid())
+			{
+				TArray<FAssetData> Assets{AssetData};
+				GEditor->SyncBrowserToObjects(Assets);
+			}
 			return FReply::Handled();
 		})));
 
@@ -385,7 +389,7 @@ private:
 		{
 			ButtonsBox->AddSlot().AutoWidth().VAlign(VAlign_Fill).Padding(4, 2)
 			[
-				SNew(SBox).WidthOverride(1)[SNew(SImage).Image(FAppStyle::GetBrush("WhiteBrush")).ColorAndOpacity(FLinearColor(1, 1, 1, 0.15f))]
+				SNew(SBox).WidthOverride(1)[SNew(SImage).Image(FAppStyle::Get().GetBrush("WhiteBrush")).ColorAndOpacity(FLinearColor(1, 1, 1, 0.15f))]
 			];
 
 			for (const FJointFileLinkAction& Action : PluginActions)

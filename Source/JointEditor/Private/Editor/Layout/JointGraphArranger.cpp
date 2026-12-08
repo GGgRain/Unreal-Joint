@@ -302,7 +302,7 @@ namespace JointGraphArrangerHelpers
 		constexpr int32 MaxFrames = 300;
 		const TWeakObjectPtr<UEdGraph> WeakGraph(Graph);
 
-		GraphEditor->RegisterActiveTimer(0.f, FWidgetActiveTimerDelegate::CreateLambda([WeakGraph, Frames = 0](double, float) mutable
+		GraphEditor->RegisterActiveTimer(0.f, FWidgetActiveTimerDelegate::CreateLambda([WeakGraph, MaxFrames, Frames = 0](double, float) mutable
 		{
 			UEdGraph* CurrentGraph = WeakGraph.Get();
 			if (CurrentGraph && !FJointGraphArranger::ResolveEstimatedSizes(CurrentGraph) && ++Frames < MaxFrames) return EActiveTimerReturnType::Continue;

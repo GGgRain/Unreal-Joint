@@ -8,6 +8,8 @@
 #include "Dom/JsonValue.h"
 #include "Misc/SecureHash.h"
 #include "Internationalization/TextNamespaceUtil.h"
+#include "Internationalization/TextPackageNamespaceUtil.h"
+#include "Misc/EngineVersionComparison.h"
 #include "SharedType/JointSharedTypes.h"
 #include "UObject/StructOnScope.h"
 #include "UObject/TextProperty.h"
@@ -147,7 +149,9 @@ namespace JointPropertyCodecHelpers
 			{
 				TArray<TSharedPtr<FJsonValue>> Tags;
 
-				for (const FGameplayTag& Tag : static_cast<const FGameplayTagContainer*>(Value)->GetGameplayTagArray())
+				TArray<FGameplayTag> TagArray;
+				static_cast<const FGameplayTagContainer*>(Value)->GetGameplayTagArray(TagArray);
+				for (const FGameplayTag& Tag : TagArray)
 				{
 					Tags.Add(MakeShared<FJsonValueString>(Tag.ToString()));
 				}
@@ -310,7 +314,11 @@ namespace JointPropertyCodecHelpers
 			}
 
 			FString ExportedText;
+#if UE_VERSION_OLDER_THAN(5, 1, 0)
+			Property->ExportTextItem(ExportedText, Value, nullptr, nullptr, PPF_None);
+#else
 			Property->ExportTextItem_Direct(ExportedText, Value, nullptr, nullptr, PPF_None);
+#endif
 
 			Warn(FString::Printf(TEXT("Property [%s] (%s) has no dedicated text encoding. Written as export text."), *Property->GetName(), *Property->GetClass()->GetName()));
 
@@ -723,7 +731,8 @@ namespace JointPropertyCodecImportHelpers
 				return Class;
 			}
 
-			UClass* PropertyClass = Property->PropertyClass ? Property->PropertyClass.Get() : UObject::StaticClass();
+			UClass* PropertyClass = Property->PropertyClass;
+			if (!PropertyClass) PropertyClass = UObject::StaticClass();
 			UObject* Object = StaticLoadObject(PropertyClass, nullptr, *ObjectPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
 
 			if (!Object) Error(Path, FString::Printf(TEXT("object [%s] not found or not a %s."), *ObjectPath, *PropertyClass->GetName()));
@@ -897,7 +906,11 @@ namespace JointPropertyCodecImportHelpers
 			const TSharedPtr<FJsonObject>* ExportObject;
 			if (Json->TryGetObject(ExportObject) && (*ExportObject)->HasField(TEXT("$export")))
 			{
+#if UE_VERSION_OLDER_THAN(5, 1, 0)
+				if (!Property->ImportText(*(*ExportObject)->GetStringField(TEXT("$export")), Value, PPF_None, Owner))
+#else
 				if (!Property->ImportText_Direct(*(*ExportObject)->GetStringField(TEXT("$export")), Value, Owner, PPF_None))
+#endif
 				{
 					Error(Path, TEXT("failed to import the export text."));
 				}

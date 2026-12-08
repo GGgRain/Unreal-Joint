@@ -533,7 +533,11 @@ FReply SJointFileLinkDialog::OnConfirm()
 			return FReply::Handled();
 		}
 
-		if (GEditor) GEditor->SyncBrowserToObjects(TArray<UObject*>{Applied.Manager});
+		if (GEditor)
+		{
+			TArray<UObject*> Objects{Applied.Manager};
+			GEditor->SyncBrowserToObjects(Objects);
+		}
 
 		FJointFileLinkUI::Notify(Title, Result);
 		Close();

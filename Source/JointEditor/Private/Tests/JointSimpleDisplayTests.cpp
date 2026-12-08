@@ -1,6 +1,7 @@
 //Copyright 2022~2024 DevGrain. All Rights Reserved.
 
 #include "JointEdGraph.h"
+#include "Misc/EngineVersionComparison.h"
 #include "JointEdGraphNode.h"
 #include "JointEditorSettings.h"
 #include "JointManager.h"
@@ -92,7 +93,11 @@ namespace JointSimpleDisplayTests
 	{
 		static void UpdatePendingTimers()
 		{
+#if UE_VERSION_OLDER_THAN(5, 1, 0)
+			bool (FSlateApplicationBase::*Update)() = &FSlateTimerAccess::AnyActiveTimersArePending; // 5.0: it updates and returns the flag
+#else
 			void (FSlateApplicationBase::*Update)() = &FSlateTimerAccess::UpdateAnyActiveTimersArePending;
+#endif
 			(FSlateApplicationBase::Get().*Update)();
 		}
 	};

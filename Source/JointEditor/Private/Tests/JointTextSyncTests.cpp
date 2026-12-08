@@ -553,7 +553,7 @@ bool FJointTextSyncEventsTest::RunTest(const FString& Parameters)
 	WriteFile(State->Document, AddNode(ReadFile(State->Document), TEXT("from_disk")));
 	State->StartTime = FPlatformTime::Seconds();
 
-	ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, State]()
+	ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, State, Timeout]()
 	{
 		const bool bApplied = State->Manager.IsValid() && CountGraphNodes(State->Manager.Get()) == State->NodeCount + 1;
 		if (!bApplied && FPlatformTime::Seconds() - State->StartTime < Timeout) return false;
@@ -571,7 +571,7 @@ bool FJointTextSyncEventsTest::RunTest(const FString& Parameters)
 		return true;
 	}));
 
-	ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, State]()
+	ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, State, Timeout]()
 	{
 		const FString Text = ReadFile(State->Document);
 		const bool bExported = Text.Contains(TEXT("\"guid\"")) && Text.Contains(TEXT("from_disk"))

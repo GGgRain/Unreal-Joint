@@ -1,6 +1,7 @@
 //Copyright 2022~2024 DevGrain. All Rights Reserved.
 
 #include "Editor/Text/JointTextDocument.h"
+#include "Editor/JointEngineCompat.h"
 
 #include "Dom/JsonValue.h"
 #include "Editor/Text/JointPropertyCodec.h"
@@ -132,7 +133,7 @@ FString JointTextFormat::SerializeCanonical(const TSharedRef<FJsonObject>& Objec
 	FString Output;
 
 	const TSharedRef<TJsonWriter<TCHAR, TPrettyJsonPrintPolicy<TCHAR>>> Writer = TJsonWriterFactory<TCHAR, TPrettyJsonPrintPolicy<TCHAR>>::Create(&Output);
-	FJsonSerializer::Serialize(Object, Writer);
+	JointEngineCompat::SerializeJson(Object, Writer);
 
 	//The pretty printer uses the platform line terminator. The canonical text always uses LF.
 	Output.ReplaceInline(TEXT("\r\n"), TEXT("\n"), ESearchCase::CaseSensitive);

@@ -10,6 +10,7 @@
 #include "Editor/Text/JointTextSync.h"
 #include "Editor/Text/JointTextSyncSubsystem.h"
 #include "ContentBrowserMenuContexts.h"
+#include "Editor/JointEngineCompat.h"
 #include "ToolMenus.h"
 #include "JointManagerActions.h"
 #include "Editor/FileLink/JointFileLinkActions.h"
@@ -22,6 +23,7 @@
 #include "Misc/PackageName.h"
 #include "UObject/UObjectGlobals.h"
 #include "Editor.h"
+#include "PackageTools.h"
 #include "HAL/FileManager.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/FileHelper.h"
@@ -669,9 +671,10 @@ bool FJointFileLinkUiListTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Save"), UJointScriptingLibrary::Save(Manager).bSucceeded);
 	AssetRegistry.ScanFilesSynchronous({PackageFile}, true);
 
-	//Unload the Joint manager: only the saved package and its asset registry tags are left.
-	ResetLoaders(Manager->GetPackage());
-	DestroyManager(Manager);
+	//Unload the Joint manager as the editor does: only the saved package and its asset registry tags are left.
+	UPackage* Package = Manager->GetPackage();
+	Package->SetDirtyFlag(false);
+	UPackageTools::UnloadPackages({Package});
 	Manager = nullptr;
 	CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
 
@@ -755,9 +758,9 @@ bool FJointFileLinkUiAssetMenuTest::RunTest(const FString& Parameters)
 	Builder.EndSection();
 
 	UContentBrowserAssetContextMenuContext* MenuContextObject = NewObject<UContentBrowserAssetContextMenuContext>();
-	MenuContextObject->SelectedAssets.Add(FAssetData(Manager));
+	JointEngineCompat::AddSelectedAsset(MenuContextObject, Manager);
 
-	const FName MenuName = UE::ContentBrowser::ExtendToolMenu_AssetContextMenu(UJointManager::StaticClass())->GetMenuName();
+	const FName MenuName = JointEngineCompat::ExtendAssetContextMenu(UJointManager::StaticClass())->GetMenuName();
 	UToolMenu* Menu = UToolMenus::Get()->GenerateMenu(MenuName, FToolMenuContext(MenuContextObject));
 	const FToolMenuSection* Section = Menu ? Menu->FindSection(TEXT("JointFileLink")) : nullptr;
 

@@ -3,6 +3,7 @@
 //The file root parts of FJointFileLinkUI (Docs/JointFileRootsPlan.md, section 5), and the File Roots tab of the Joint Management window.
 
 #include "JointFileLinkUI.h"
+#include "Editor/JointEngineCompat.h"
 
 #include "DesktopPlatformModule.h"
 #include "IDesktopPlatform.h"
@@ -207,7 +208,7 @@ bool FJointFileLinkUI::SetRootFolder(const FString& Root, const TSharedPtr<SWidg
 				LOCTEXT("SetFolderMatch", "None of the {0} files linked under {1} are in\n[{2}].\n\n[{3}] holds {4} of them. Use that folder instead?\n\nYes: use [{3}]\nNo: use [{2}] anyway"),
 				FText::AsNumber(StoredPaths.Num()), Braced(Info.Name), FText::FromString(Picked), FText::FromString(Match), FText::AsNumber(MatchCount));
 
-			switch (FMessageDialog::Open(EAppMsgType::YesNoCancel, Question, Title))
+			switch (JointEngineCompat::OpenMessageDialog(EAppMsgType::YesNoCancel, Question, Title))
 			{
 			case EAppReturnType::Yes: Folder = Match; break;
 			case EAppReturnType::No: break;
@@ -220,7 +221,7 @@ bool FJointFileLinkUI::SetRootFolder(const FString& Root, const TSharedPtr<SWidg
 				LOCTEXT("SetFolderNoMatch", "None of the {0} files linked under {1} are in\n[{2}], nor next to it.\n\nUse it anyway?"),
 				FText::AsNumber(StoredPaths.Num()), Braced(Info.Name), FText::FromString(Picked));
 
-			if (FMessageDialog::Open(EAppMsgType::YesNo, Question, Title) != EAppReturnType::Yes) return false;
+			if (JointEngineCompat::OpenMessageDialog(EAppMsgType::YesNo, Question, Title) != EAppReturnType::Yes) return false;
 		}
 	}
 
@@ -267,7 +268,7 @@ bool FJointFileLinkUI::DeclareRoot(const FString& Name, const FString& Folder, c
 			LOCTEXT("DeclareDefaultFolder", "Is the folder at the same place next to the project on every machine?\n\n[{0}]\n\nYes: every machine uses it without setting anything.\nNo: each machine sets its own folder."),
 			FText::FromString(Relative));
 
-		const EAppReturnType::Type Answer = FMessageDialog::Open(EAppMsgType::YesNoCancel, Question, Title);
+		const EAppReturnType::Type Answer = JointEngineCompat::OpenMessageDialog(EAppMsgType::YesNoCancel, Question, Title);
 		if (Answer == EAppReturnType::Cancel) return false;
 		if (Answer == EAppReturnType::Yes) Declaration.DefaultFolder = Relative;
 	}
@@ -310,7 +311,7 @@ bool FJointFileLinkUI::RemoveRoot(const FString& Root)
 		: FText::Format(LOCTEXT("RemoveQuestion", "Remove the root {0}?\n\nIt is removed from the project settings (commit Config/DefaultJointEditorSettings.ini), and its folder on this machine is cleared.\n\n{1} linked file(s) are under it. Their Joint managers stay linked, but the files can't be found until the root is declared again or redirected to another root (File Roots > Missing Roots)."),
 			Braced(Info.Name), FText::AsNumber(LinkCount));
 
-	if (FMessageDialog::Open(EAppMsgType::YesNo, Question, Title) != EAppReturnType::Yes) return false;
+	if (JointEngineCompat::OpenMessageDialog(EAppMsgType::YesNo, Question, Title) != EAppReturnType::Yes) return false;
 
 	FString Error;
 	if (!FJointFileRoots::RemoveRoot(Info.Name, Error))
@@ -343,7 +344,7 @@ bool FJointFileLinkUI::RedirectRoot(const FString& From, const FString& To)
 		LOCTEXT("RedirectQuestion", "Redirect the links under {0} to the root {1}?\n\n{2}\n\n{0} is added to the aliases of {1} in the project settings (commit Config/DefaultJointEditorSettings.ini). The Joint managers don't change: their links keep {0}/..."),
 		Braced(From), Braced(Target.Name), Where);
 
-	if (FMessageDialog::Open(EAppMsgType::YesNo, Question, Title) != EAppReturnType::Yes) return false;
+	if (JointEngineCompat::OpenMessageDialog(EAppMsgType::YesNo, Question, Title) != EAppReturnType::Yes) return false;
 
 	FString Error;
 	if (!FJointFileRoots::AddAlias(Target.Name, From, Error))

@@ -3,12 +3,15 @@
 #include "GraphNode/SJointPropertyRows.h"
 
 #include "IDetailTreeNode.h"
+#include "IDetailCustomization.h"
+#include "Misc/EngineVersionComparison.h"
+#include "Node/JointNodeBase.h"
 #include "IPropertyRowGenerator.h"
 #include "JointEdGraphNode.h"
 #include "JointEdGraphNodesCustomization.h"
 #include "JointEditorStyle.h"
 #include "JointEditorToolkit.h"
-#include "PropertyEditorClipboard.h"
+#include "HAL/PlatformApplicationMisc.h"
 #include "PropertyEditorModule.h"
 #include "PropertyHandle.h"
 #include "ScopedTransaction.h"
@@ -17,7 +20,11 @@
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "GraphNode/SJointGraphNodeBase.h"
+#if __has_include("Misc/TransactionObjectEvent.h")
 #include "Misc/TransactionObjectEvent.h"
+#else
+#include "Misc/ITransaction.h" // FTransactionObjectEvent before 5.1
+#endif
 #include "Module/Volt_ASM_InterpRenderOpacity.h"
 #include "Modules/ModuleManager.h"
 #include "Node/JointNodeBase.h"
@@ -226,7 +233,7 @@ void FJointPropertyRowState::Copy()
 	FString Value;
 	if (Handle.IsValid() && Handle->IsValidHandle() && Handle->GetValueAsFormattedString(Value, PPF_Copy) == FPropertyAccess::Success)
 	{
-		FPropertyEditorClipboard::ClipboardCopy(*Value);
+		FPlatformApplicationMisc::ClipboardCopy(*Value);
 		Pulse();
 	}
 }
@@ -237,7 +244,7 @@ bool FJointPropertyRowState::CanPaste() const
 	if (!Handle.IsValid() || !Handle->IsValidHandle() || Handle->IsEditConst()) return false;
 
 	FString Clipboard;
-	FPropertyEditorClipboard::ClipboardPaste(Clipboard);
+	FPlatformApplicationMisc::ClipboardPaste(Clipboard);
 	return !Clipboard.IsEmpty();
 }
 
@@ -252,7 +259,7 @@ void FJointPropertyRowState::Paste()
 	if (!CanPaste()) return;
 
 	FString Clipboard;
-	FPropertyEditorClipboard::ClipboardPaste(Clipboard);
+	FPlatformApplicationMisc::ClipboardPaste(Clipboard);
 
 	FScopedTransaction Transaction(LOCTEXT("PasteProperty", "Paste Property"));
 	if (Handle->SetValueFromFormattedString(Clipboard, EPropertyValueSetFlags::InstanceObjects) == FPropertyAccess::Success) Pulse();
@@ -354,9 +361,9 @@ TSharedRef<SWidget> FJointPropertyRowState::MakeContextMenu()
 
 		Menu.BeginSection(NAME_None, LOCTEXT("Names", "Names"));
 		Menu.AddMenuEntry(LOCTEXT("CopyDisplayName", "Copy Display Name"), FText::FromString(DisplayName), FSlateIcon(),
-			FUIAction(FExecuteAction::CreateLambda([DisplayName]() { FPropertyEditorClipboard::ClipboardCopy(*DisplayName); })));
+			FUIAction(FExecuteAction::CreateLambda([DisplayName]() { FPlatformApplicationMisc::ClipboardCopy(*DisplayName); })));
 		Menu.AddMenuEntry(LOCTEXT("CopyInternalName", "Copy Internal Name"), FText::FromString(InternalName), FSlateIcon(),
-			FUIAction(FExecuteAction::CreateLambda([InternalName]() { FPropertyEditorClipboard::ClipboardCopy(*InternalName); })));
+			FUIAction(FExecuteAction::CreateLambda([InternalName]() { FPlatformApplicationMisc::ClipboardCopy(*InternalName); })));
 		Menu.EndSection();
 	}
 
@@ -429,6 +436,17 @@ void SJointPropertyRows::Build()
 	Generator = PropertyEditorModule.CreatePropertyRowGenerator(FPropertyRowGeneratorArgs());
 
 	//The generator ticks always; skip its validation of every property node in every tick. Changes in structure refresh it instead.
+#if UE_VERSION_OLDER_THAN(5, 1, 0)
+	//Before 5.1 the rows can't be listed ignoring their visibility: hidden rows (properties not editable on instances) come with no layout that hides them.
+	Generator->RegisterInstancedCustomPropertyLayout(UJointNodeBase::StaticClass(), FOnGetDetailCustomizationInstance::CreateLambda([]()
+	{
+		struct FShowEveryProperty : public IDetailCustomization
+		{
+			virtual void CustomizeDetails(IDetailLayoutBuilder&) override {}
+		};
+		return MakeShared<FShowEveryProperty>();
+	}));
+#endif
 	Generator->SetCustomValidatePropertyNodesFunction(FOnValidatePropertyRowGeneratorNodes::CreateLambda([](const FRootPropertyNodeList&) { return false; }));
 	Generator->OnRowsRefreshed().AddSP(this, &SJointPropertyRows::Rebuild);
 	Generator->SetObjects({Object.Get()});
@@ -471,7 +489,11 @@ void SJointPropertyRows::CollectTopLevelRows(const TSharedRef<IDetailTreeNode>& 
 	if (Type == EDetailNodeType::Category) Category = Node->GetNodeName();
 
 	TArray<TSharedRef<IDetailTreeNode>> Children;
+#if UE_VERSION_OLDER_THAN(5, 1, 0)
+	Node->GetChildren(Children); //Nothing is hidden: see the layout of the generator.
+#else
 	Node->GetChildren(Children, true);
+#endif
 	for (const TSharedRef<IDetailTreeNode>& Child : Children) CollectTopLevelRows(Child, Category, OutRows, OutCategories);
 }
 
@@ -517,19 +539,21 @@ void SJointPropertyRows::AddCategoryHeader(const FName Category, const TArray<FN
 	const bool bCollapsed = IsExpansionSet(Key);
 
 	//Shown while one of its properties is.
-	TAttribute<EVisibility> Visibility = TAttribute<EVisibility>::CreateSPLambda(this, [this, Properties]()
+	TAttribute<EVisibility> CategoryVisibility = TAttribute<EVisibility>::Create(TAttribute<EVisibility>::FGetter::CreateLambda([WeakThis = TWeakPtr<SJointPropertyRows>(SharedThis(this)), Properties]()
 	{
+		const TSharedPtr<SJointPropertyRows> This = WeakThis.Pin();
+		if (!This) return EVisibility::Collapsed;
 		for (const FName& Name : Properties)
 		{
-			if (GetPropertyVisibility(Name) == EVisibility::Visible) return EVisibility::Visible;
+			if (This->GetPropertyVisibility(Name) == EVisibility::Visible) return EVisibility::Visible;
 		}
 		return EVisibility::Collapsed;
-	});
+	}));
 
 	RowBox->AddSlot().AutoHeight()
 	[
 		SNew(SButton)
-		.Visibility(Visibility)
+		.Visibility(CategoryVisibility)
 		.ButtonStyle(FJointEditorStyle::GetUEEditorSlateStyleSet(), "NoBorder")
 		.ContentPadding(FMargin(2.f, 3.f))
 		.OnClicked_Lambda([this, Key]() { ToggleExpansion(Key); return FReply::Handled(); })
@@ -576,7 +600,7 @@ void SJointPropertyRows::AddRow(const TSharedRef<IDetailTreeNode>& Node, const i
 	const bool bExpanded = IsExpansionSet(Key);
 
 	//Hidden properties have rows too, shown in the visibility change mode of the Joint editor.
-	const TAttribute<EVisibility> Visibility = TAttribute<EVisibility>::CreateSP(this, &SJointPropertyRows::GetPropertyVisibility, TopLevelProperty);
+	const TAttribute<EVisibility> RowVisibility = TAttribute<EVisibility>::CreateSP(this, &SJointPropertyRows::GetPropertyVisibility, TopLevelProperty);
 
 	TSharedRef<SWidget> Expander = Children.IsEmpty()
 		? StaticCastSharedRef<SWidget>(SNew(SSpacer).Size(FVector2D(ExpanderSize, ExpanderSize)))
@@ -597,7 +621,7 @@ void SJointPropertyRows::AddRow(const TSharedRef<IDetailTreeNode>& Node, const i
 	if (Widgets.WholeRowWidget.IsValid())
 	{
 		NameCell->AddSlot().FillWidth(1.f).VAlign(VAlign_Center)[ Widgets.WholeRowWidget.ToSharedRef() ];
-		RowBox->AddSlot().AutoHeight()[ SNew(SJointPropertyRowCell, Row).Visibility(Visibility).Clipping(EWidgetClipping::ClipToBounds)[ NameCell ] ];
+		RowBox->AddSlot().AutoHeight()[ SNew(SJointPropertyRowCell, Row).Visibility(RowVisibility).Clipping(EWidgetClipping::ClipToBounds)[ NameCell ] ];
 	}
 	else
 	{
@@ -636,7 +660,7 @@ void SJointPropertyRows::AddRow(const TSharedRef<IDetailTreeNode>& Node, const i
 			.ButtonStyle(FJointEditorStyle::GetUEEditorSlateStyleSet(), "SimpleButton")
 			.ContentPadding(0)
 			.ToolTipText(LOCTEXT("ResetToDefaultButtonTooltip", "Reset to Default"))
-			.OnClicked_Lambda([WeakRow = Row.ToWeakPtr()]()
+			.OnClicked_Lambda([WeakRow = TWeakPtr<FJointPropertyRowState>(Row)]()
 			{
 				if (const TSharedPtr<FJointPropertyRowState> Pinned = WeakRow.Pin()) Pinned->Reset();
 				return FReply::Handled();
@@ -663,7 +687,7 @@ void SJointPropertyRows::AddRow(const TSharedRef<IDetailTreeNode>& Node, const i
 				[
 					ValueCell
 				])
-			.Visibility(Visibility)
+			.Visibility(RowVisibility)
 		];
 	}
 	Row->UpdateResetButton();
@@ -739,8 +763,11 @@ void SJointPropertyRows::OnObjectPropertyChanged(UObject* Changed, FPropertyChan
 	for (const TSharedRef<FJointPropertyRowState>& Row : RowStates) Row->UpdateResetButton();
 
 	//A value shows by itself (the value widgets read it when they are painted); a change in structure needs the rows made again.
-	constexpr EPropertyChangeType::Type StructureChanges = EPropertyChangeType::ArrayAdd | EPropertyChangeType::ArrayRemove | EPropertyChangeType::ArrayClear |
-		EPropertyChangeType::ArrayMove | EPropertyChangeType::Duplicate | EPropertyChangeType::Redirected | EPropertyChangeType::Unspecified;
+	EPropertyChangeType::Type StructureChanges = EPropertyChangeType::ArrayAdd | EPropertyChangeType::ArrayRemove | EPropertyChangeType::ArrayClear |
+		EPropertyChangeType::Duplicate | EPropertyChangeType::Redirected | EPropertyChangeType::Unspecified;
+#if !UE_VERSION_OLDER_THAN(5, 1, 0)
+	StructureChanges |= EPropertyChangeType::ArrayMove; //Before 5.1 a move is reported as a remove and an add.
+#endif
 	const bool bObjectReplaced = Event.ChangeType == EPropertyChangeType::ValueSet && CastField<FObjectPropertyBase>(Event.Property) != nullptr;
 
 	if ((Event.ChangeType & StructureChanges) != 0 || bObjectReplaced) RequestRefresh();

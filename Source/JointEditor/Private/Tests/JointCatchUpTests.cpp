@@ -8,6 +8,7 @@
 #include "JointManager.h"
 #include "JointManagerFactory.h"
 #include "GameplayTagsManager.h"
+#include "NativeGameplayTags.h"
 #include "Dom/JsonObject.h"
 #include "Editor/Script/JointScriptingLibrary.h"
 #include "Engine/Engine.h"
@@ -23,15 +24,21 @@
 namespace JointCatchUpTests
 {
 	//Registered when a test runs: native tags of an editor module are refused at startup (client and server tags must match).
-	FGameplayTag ChannelText()
+	/**
+	 * A tag for the tests, made when first used. A native tag object can be added at any time (AddNativeGameplayTag(Name) can't after startup
+	 * before 5.1); it is filed under the runtime module, as native tags of editor modules are refused by the tag validation before 5.1.
+	 */
+	FGameplayTag TestTag(const TCHAR* Name)
 	{
-		return UGameplayTagsManager::Get().AddNativeGameplayTag(TEXT("Joint.Test.CatchUp.Text"), TEXT("Joint catch-up tests"));
+		static TMap<FString, TUniquePtr<FNativeGameplayTag>> Tags;
+		TUniquePtr<FNativeGameplayTag>& Tag = Tags.FindOrAdd(Name);
+		if (!Tag) Tag = MakeUnique<FNativeGameplayTag>(TEXT("Joint"), TEXT("Joint"), Name, TEXT("Joint catch-up tests"), ENativeGameplayTagToken::PRIVATE_USE_MACRO_INSTEAD);
+		return Tag->GetTag();
 	}
 
-	FGameplayTag ChannelCamera()
-	{
-		return UGameplayTagsManager::Get().AddNativeGameplayTag(TEXT("Joint.Test.CatchUp.Camera"), TEXT("Joint catch-up tests"));
-	}
+	FGameplayTag ChannelText() { return TestTag(TEXT("Joint.Test.CatchUp.Text")); }
+
+	FGameplayTag ChannelCamera() { return TestTag(TEXT("Joint.Test.CatchUp.Camera")); }
 
 	UJointManager* CreateManager(const FString& Name)
 	{

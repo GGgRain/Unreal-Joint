@@ -129,6 +129,7 @@ bool FJointThumbnailRendererTest::RunTest(const FString& Parameters)
 	}
 	TestTrue(TEXT("A graph with nodes is drawn"), Renderer->CanVisualizeAsset(Manager));
 
+#if JOINT_WITH_THUMBNAIL_RENDER_FREQUENCY
 	{
 		FScopedThumbnailSettings Settings(false, 0);
 		TestEqual(TEXT("The diagram is drawn when the asset changes"), Renderer->GetThumbnailRenderFrequency(Manager), EThumbnailRenderFrequency::OnPropertyChange);
@@ -138,6 +139,9 @@ bool FJointThumbnailRendererTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("A capture is drawn when the asset is saved (else the diagram)"), Renderer->GetThumbnailRenderFrequency(Manager),
 			CanDrawWidgets() ? EThumbnailRenderFrequency::OnAssetSave : EThumbnailRenderFrequency::OnPropertyChange);
 	}
+#else
+	TestFalse(TEXT("Not drawn in real time: drawn again when the asset changes"), Renderer->AllowsRealtimeThumbnails(Manager));
+#endif
 
 	DestroyManager(Manager);
 	return true;

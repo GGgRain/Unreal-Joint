@@ -1,6 +1,7 @@
 //Copyright 2022~2024 DevGrain. All Rights Reserved.
 
 #include "JointFileLinkUI.h"
+#include "Editor/JointEngineCompat.h"
 
 #include "ISourceCodeAccessModule.h"
 #include "ISourceCodeAccessor.h"
@@ -150,7 +151,7 @@ void FJointFileLinkUI::ApplyWithPreview(UJointManager* Manager)
 		LOCTEXT("ApplyQuestion", "Applying [{0}] changes [{1}] with {2} operation(s):\n\n{3}\n\nApply them? It is one undo step, and the Joint manager is not saved."),
 		FText::FromString(Preview.File), FText::FromString(Manager->GetName()), FText::AsNumber(Operations), FText::FromString(DescribePlan(Preview.Plan)));
 
-	if (FMessageDialog::Open(EAppMsgType::YesNo, Question, Title) != EAppReturnType::Yes) return;
+	if (JointEngineCompat::OpenMessageDialog(EAppMsgType::YesNo, Question, Title) != EAppReturnType::Yes) return;
 
 	Notify(Title, UJointScriptingLibrary::Apply(Manager, FString(), FJointApplyOptions()));
 }
@@ -165,7 +166,7 @@ void FJointFileLinkUI::ExportLinkedFile(UJointManager* Manager)
 	if (!Result.bSucceeded && Result.ErrorCode == EJointScriptErrorCode::Conflict)
 	{
 		const FText Question = FText::Format(LOCTEXT("ExportConflict", "{0}\n\nWrite over the file? Its changes that the Joint manager doesn't have are lost."), FText::FromString(Result.Message));
-		if (FMessageDialog::Open(EAppMsgType::YesNo, Question, Title) != EAppReturnType::Yes) return;
+		if (JointEngineCompat::OpenMessageDialog(EAppMsgType::YesNo, Question, Title) != EAppReturnType::Yes) return;
 
 		FJointExportOptions Overwrite;
 		Overwrite.bOverwrite = true;
@@ -186,7 +187,7 @@ void FJointFileLinkUI::Unlink(UJointManager* Manager)
 	const FText Question = FText::Format(LOCTEXT("UnlinkQuestion", "Unlink [{0}] from [{1}] and save it? The file is kept, and the editor stops syncing them."),
 		FText::FromString(Manager->GetName()), FText::FromString(Link.File));
 
-	if (FMessageDialog::Open(EAppMsgType::YesNo, Question, Title) != EAppReturnType::Yes) return;
+	if (JointEngineCompat::OpenMessageDialog(EAppMsgType::YesNo, Question, Title) != EAppReturnType::Yes) return;
 
 	FJointScriptResult Result = UJointScriptingLibrary::Unlink(Manager);
 	if (Result.bSucceeded) Result = UJointScriptingLibrary::Save(Manager);

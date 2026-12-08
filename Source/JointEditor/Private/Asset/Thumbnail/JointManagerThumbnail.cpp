@@ -3,6 +3,7 @@
 #include "Asset/Thumbnail/JointManagerThumbnail.h"
 
 #include "CanvasTypes.h"
+#include "Misc/EngineVersionComparison.h"
 #include "JointEdGraph.h"
 #include "JointEditorSettings.h"
 #include "JointManager.h"
@@ -34,7 +35,13 @@ namespace JointManagerThumbnailHelpers
 	/** Tell the content browser to load or draw the thumbnail again. */
 	void RefreshContentBrowser(const UJointManager* Manager)
 	{
+#if UE_VERSION_OLDER_THAN(5, 1, 0)
+		// Before 5.1 the content browser's thumbnails are dirtied by a changed property, as the engine's own editors do.
+		FPropertyChangedEvent Event(nullptr);
+		FCoreUObjectDelegates::OnObjectPropertyChanged.Broadcast(const_cast<UJointManager*>(Manager), Event);
+#else
 		UThumbnailManager::Get().GetOnThumbnailDirtied().Broadcast(FSoftObjectPath(Manager));
+#endif
 	}
 
 	/**

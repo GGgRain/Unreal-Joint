@@ -6,8 +6,11 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "UObject/UObjectHash.h"
-#include "Misc/StringOutputDevice.h"
+#if __has_include("Misc/StringOutputDevice.h")
+#include "Misc/StringOutputDevice.h" // FStringOutputDevice; before 5.1 it is in Containers/UnrealString.h
+#endif
 #include "UObject/UnrealType.h"
+#include "Misc/EngineVersionComparison.h"
 
 FJointFormatResult UJointFileFormat::Read_Implementation(const FString& FilePath)
 {
@@ -135,7 +138,11 @@ UJointFileFormat* UJointFileFormat::CreateFormat(UClass* FormatClass, const TMap
 		}
 
 		FStringOutputDevice ImportErrors;
+#if UE_VERSION_OLDER_THAN(5, 1, 0)
+		if (!Property->ImportText(*Pair.Value, Property->ContainerPtrToValuePtr<void>(Format), PPF_None, Format, &ImportErrors))
+#else
 		if (!Property->ImportText_InContainer(*Pair.Value, Format, Format, PPF_None, &ImportErrors))
+#endif
 		{
 			OutError = FString::Printf(TEXT("[%s] is not a valid value of the option [%s] of [%s]. %s"), *Pair.Value, *Pair.Key.ToString(), *FormatClass->GetName(), *ImportErrors);
 			return nullptr;

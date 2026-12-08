@@ -24,6 +24,7 @@
 #include "Editor/Text/JointPropertyCodec.h"
 #include "Editor/Text/JointTextWriter.h"
 #include "Internationalization/TextNamespaceUtil.h"
+#include "Internationalization/TextPackageNamespaceUtil.h"
 #include "Node/JointFragment.h"
 #include "Node/JointNodeBase.h"
 #include "UObject/Package.h"

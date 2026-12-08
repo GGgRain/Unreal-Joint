@@ -1,6 +1,7 @@
 //Copyright 2022~2024 DevGrain. All Rights Reserved.
 
 #include "Editor/Layout/JointGraphLayout.h"
+#include "Misc/EngineVersionComparison.h"
 
 namespace JointGraphLayoutHelpers
 {
@@ -41,7 +42,11 @@ namespace JointGraphLayoutHelpers
 
 			while (Stack.Num() > 0)
 			{
+#if UE_VERSION_OLDER_THAN(5, 5, 0)
+				const int32 Current = Stack.Pop(false);
+#else
 				const int32 Current = Stack.Pop(EAllowShrinking::No);
+#endif
 				Components[Component].Add(Current);
 
 				for (const TArray<int32>* Neighbours : {&Adjacency.Out[Current], &Adjacency.In[Current]})
@@ -100,7 +105,11 @@ namespace JointGraphLayoutHelpers
 				if (Top.Value >= Outs.Num())
 				{
 					State.Add(Top.Key, 2);
+#if UE_VERSION_OLDER_THAN(5, 5, 0)
+					Stack.Pop(false);
+#else
 					Stack.Pop(EAllowShrinking::No);
+#endif
 					continue;
 				}
 

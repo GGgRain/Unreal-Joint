@@ -1,6 +1,7 @@
 //Copyright 2022~2024 DevGrain. All Rights Reserved.
 
 #include "Editor/Script/JointScriptCall.h"
+#include "Editor/JointEngineCompat.h"
 
 #include "JointEdGraphNode.h"
 #include "JointEditorFunctionLibrary.h"
@@ -75,12 +76,12 @@ namespace JointScriptCallHelpers
 			return LoadObject<UClass>(nullptr, *ClassPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
 		}
 
-		if (UClass* Class = FindFirstObject<UClass>(*Name, EFindFirstObjectOptions::NativeFirst)) return Class;
+		if (UClass* Class = JointEngineCompat::FindClassByName(*Name)) return Class;
 
 		//The C++ name with its prefix (UJointNodeBase).
 		if (Name.Len() > 1 && (Name[0] == TEXT('U') || Name[0] == TEXT('A')) && FChar::IsUpper(Name[1]))
 		{
-			return FindFirstObject<UClass>(*Name.Mid(1), EFindFirstObjectOptions::NativeFirst);
+			return JointEngineCompat::FindClassByName(*Name.Mid(1));
 		}
 
 		return nullptr;
@@ -332,7 +333,7 @@ FString FJointScriptCall::DescribeFunctions()
 
 	FString Text;
 	const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Text);
-	FJsonSerializer::Serialize(Json, Writer);
+	JointEngineCompat::SerializeJson(Json, Writer);
 	return Text;
 }
 
@@ -485,7 +486,11 @@ FJointScriptCallResult FJointScriptCall::Call(const FString& Name, const TShared
 		const FString DefaultKey = FString(TEXT("CPP_Default_")) + Property->GetName();
 		if (Function->HasMetaData(*DefaultKey))
 		{
+#if UE_VERSION_OLDER_THAN(5, 1, 0)
+			Property->ImportText(*Function->GetMetaData(*DefaultKey), ValuePtr, PPF_None, nullptr);
+#else
 			Property->ImportText_Direct(*Function->GetMetaData(*DefaultKey), ValuePtr, nullptr, PPF_None);
+#endif
 			continue;
 		}
 

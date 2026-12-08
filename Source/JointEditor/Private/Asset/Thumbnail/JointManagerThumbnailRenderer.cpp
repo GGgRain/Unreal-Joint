@@ -4,6 +4,12 @@
 
 #include "CanvasItem.h"
 #include "CanvasTypes.h"
+#include "Editor.h"
+#include "Engine/Texture2D.h"
+#include "Engine/TextureRenderTarget2D.h"
+#include "Misc/ObjectThumbnail.h"
+#include "ObjectTools.h"
+#include "UObject/StrongObjectPtr.h"
 #include "EdGraphNode_Comment.h"
 #include "JointEdGraph.h"
 #include "JointEdGraphNode.h"
@@ -200,12 +206,69 @@ void UJointManagerThumbnailRenderer::GetThumbnailSize(UObject* Object, const flo
 	OutWidth = OutHeight = FMath::TruncToInt(512 * Zoom);
 }
 
+#if JOINT_WITH_THUMBNAIL_RENDER_FREQUENCY
+
 EThumbnailRenderFrequency UJointManagerThumbnailRenderer::GetThumbnailRenderFrequency(UObject* Object) const
 {
 	//A capture makes a widget for every node: drawn when the asset is saved, not on every change of the graph. The diagram is cheap:
 	//redrawn when the asset changes. Neither changes over time.
 	return FJointManagerThumbnail::ShouldCapture(Cast<UJointManager>(Object)) ? EThumbnailRenderFrequency::OnAssetSave : EThumbnailRenderFrequency::OnPropertyChange;
 }
+
+#else
+
+namespace JointManagerThumbnailRendererHelpers
+{
+	/**
+	 * Before 5.1, OnAssetSave by hand: a thumbnail to save is drawn into the editor's scratch target (ThumbnailTools::RenderThumbnail with
+	 * no target); the content browser draws into its own. For the content browser, the thumbnail of the last save is drawn as it is.
+	 */
+	bool IsDrawingForSave(FRenderTarget* Target, const uint32 Width, const uint32 Height)
+	{
+		UTextureRenderTarget2D* Scratch = GEditor ? GEditor->GetScratchRenderTarget(FMath::Max(Width, Height)) : nullptr;
+		return Scratch && Target == Scratch->GameThread_GetRenderTargetResource();
+	}
+
+	/** The thumbnail of the last save as a texture: made again when the thumbnail changes. */
+	UTexture2D* GetSavedThumbnailTexture(UJointManager* Manager)
+	{
+		static TMap<TWeakObjectPtr<UJointManager>, TPair<uint32, TStrongObjectPtr<UTexture2D>>> Textures;
+
+		FObjectThumbnail* Thumbnail = ThumbnailTools::GetThumbnailForObject(Manager);
+		if (!Thumbnail)
+		{
+			const FString FullName = Manager->GetFullName();
+			FThumbnailMap Loaded;
+			if (ThumbnailTools::ConditionallyLoadThumbnailsForObjects({FName(*FullName)}, Loaded))
+			{
+				if (FObjectThumbnail* Saved = Loaded.Find(FName(*FullName))) Thumbnail = ThumbnailTools::CacheThumbnail(FullName, Saved, Manager->GetPackage());
+			}
+		}
+		if (!Thumbnail || Thumbnail->IsEmpty()) return nullptr;
+
+		const TArray<uint8>& Pixels = Thumbnail->GetUncompressedImageData();
+		const int32 Width = Thumbnail->GetImageWidth();
+		const int32 Height = Thumbnail->GetImageHeight();
+		if (Width < 1 || Height < 1 || Pixels.Num() != Width * Height * 4) return nullptr;
+
+		const uint32 Crc = FCrc::MemCrc32(Pixels.GetData(), Pixels.Num());
+		TPair<uint32, TStrongObjectPtr<UTexture2D>>& Entry = Textures.FindOrAdd(Manager);
+		if (Entry.Value.IsValid() && Entry.Key == Crc) return Entry.Value.Get();
+
+		UTexture2D* Texture = UTexture2D::CreateTransient(Width, Height, PF_B8G8R8A8);
+		if (!Texture) return nullptr;
+		void* Data = Texture->GetPlatformData()->Mips[0].BulkData.Lock(LOCK_READ_WRITE);
+		FMemory::Memcpy(Data, Pixels.GetData(), Pixels.Num());
+		Texture->GetPlatformData()->Mips[0].BulkData.Unlock();
+		Texture->SRGB = true;
+		Texture->UpdateResource();
+
+		Entry = TPair<uint32, TStrongObjectPtr<UTexture2D>>(Crc, TStrongObjectPtr<UTexture2D>(Texture));
+		return Texture;
+	}
+}
+
+#endif
 
 void UJointManagerThumbnailRenderer::Draw(UObject* Object, const int32 X, const int32 Y, const uint32 Width, const uint32 Height, FRenderTarget* Viewport, FCanvas* Canvas, bool bAdditionalViewFamily)
 {
@@ -216,6 +279,19 @@ void UJointManagerThumbnailRenderer::Draw(UObject* Object, const int32 X, const 
 	if (!Graph || !Canvas) return;
 
 	DrawRect(Canvas, FVector2D(X, Y), FVector2D(Width, Height), BackgroundColor);
+
+#if !JOINT_WITH_THUMBNAIL_RENDER_FREQUENCY
+	if (FJointManagerThumbnail::ShouldCapture(Manager) && !IsDrawingForSave(Viewport, Width, Height))
+	{
+		if (UTexture2D* Saved = GetSavedThumbnailTexture(const_cast<UJointManager*>(Manager)))
+		{
+			FCanvasTileItem Tile(FVector2D(X, Y), Saved->GetResource(), FVector2D(Width, Height), FLinearColor::White);
+			Tile.BlendMode = SE_BLEND_Opaque;
+			Canvas->DrawItem(Tile);
+			return;
+		}
+	}
+#endif
 
 	if (FJointManagerThumbnail::ShouldCapture(Manager) && FJointManagerThumbnail::DrawCapture(Manager, Canvas, X, Y, Width, Height)) return;
 

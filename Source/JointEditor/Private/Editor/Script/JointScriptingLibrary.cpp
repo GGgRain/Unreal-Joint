@@ -1,6 +1,7 @@
 //Copyright 2022~2024 DevGrain. All Rights Reserved.
 
 #include "Editor/Script/JointScriptingLibrary.h"
+#include "Editor/JointEngineCompat.h"
 #include "Editor/Layout/JointGraphArranger.h"
 #include "Editor/Script/JointScriptCall.h"
 #include "Editor/Setting/JointFileRootSettings.h"
@@ -1362,7 +1363,7 @@ FJointScriptResult UJointScriptingLibrary::CallFunction(const FString& Function,
 	if (!Result.bCalled) return FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, Result.Error);
 
 	const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&OutOutputsJson);
-	FJsonSerializer::Serialize(Result.Outputs.ToSharedRef(), Writer);
+	JointEngineCompat::SerializeJson(Result.Outputs.ToSharedRef(), Writer);
 
 	return Result.ScriptResult.IsSet() ? Result.ScriptResult.GetValue() : FJointScriptResult::Success(FString::Printf(TEXT("Called %s."), *Result.Function));
 }

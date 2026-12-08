@@ -3,6 +3,7 @@
 #include "Editor/FileLink/JointFileLinkActions.h"
 
 #include "ContentBrowserMenuContexts.h"
+#include "Editor/JointEngineCompat.h"
 #include "JointEditorStyle.h"
 #include "JointFileLinkUI.h"
 #include "JointManager.h"
@@ -61,7 +62,7 @@ namespace JointFileLinkActionsHelpers
 	{
 		FToolMenuOwnerScoped Owner(MenuOwner);
 
-		UToolMenu* AssetMenu = UE::ContentBrowser::ExtendToolMenu_AssetContextMenu(UJointManager::StaticClass());
+		UToolMenu* AssetMenu = JointEngineCompat::ExtendAssetContextMenu(UJointManager::StaticClass());
 		if (!AssetMenu) return;
 
 		AssetMenu->AddDynamicSection(AssetSection, FNewToolMenuDelegate::CreateLambda([](UToolMenu* Menu)
@@ -71,7 +72,7 @@ namespace JointFileLinkActionsHelpers
 
 			TArray<FAssetData> Assets;
 			TArray<FAssetData> LinkedAssets;
-			for (const FAssetData& AssetData : Context->SelectedAssets)
+			for (const FAssetData& AssetData : JointEngineCompat::GetSelectedAssets(Context))
 			{
 				if (!AssetData.IsInstanceOf(UJointManager::StaticClass())) continue;
 				Assets.Add(AssetData);
@@ -79,7 +80,7 @@ namespace JointFileLinkActionsHelpers
 			}
 			if (Assets.Num() == 0) return;
 
-			FToolMenuSection& Section = Menu->FindOrAddSection(AssetSection, LOCTEXT("AssetSection", "Joint File Link"));
+			FToolMenuSection& Section = JointEngineCompat::FindOrAddSection(Menu, AssetSection, LOCTEXT("AssetSection", "Joint File Link"));
 			const FName EditorStyle = FJointEditorStyle::GetUEEditorSlateStyleSetName();
 
 			const auto AddEntry = [&Section](const FName Name, const FText& Label, const FText& ToolTip, const FSlateIcon& Icon, const TArray<FAssetData>& Targets, TFunction<void(UJointManager*)> Action)
@@ -157,7 +158,7 @@ namespace JointFileLinkActionsHelpers
 		FolderMenu->AddDynamicSection(FolderSection, FNewToolMenuDelegate::CreateLambda([](UToolMenu* Menu)
 		{
 			const UContentBrowserFolderContext* FolderContext = Menu ? Menu->FindContext<UContentBrowserFolderContext>() : nullptr;
-			const TArray<FString> Paths = FolderContext ? FolderContext->GetSelectedPackagePaths() : TArray<FString>();
+			const TArray<FString> Paths = JointEngineCompat::GetSelectedPackagePaths(FolderContext);
 
 			FJointFileLinkActionContext Context;
 			Context.PackagePath = Paths.Num() > 0 ? Paths[0] : FString(TEXT("/Game"));
@@ -165,7 +166,7 @@ namespace JointFileLinkActionsHelpers
 			const TArray<FJointFileLinkAction> Actions = FJointFileLinkActions::GetActions(EJointFileLinkActionPlace::ContentBrowserFolder, Context);
 			if (Actions.Num() == 0) return;
 
-			FToolMenuSection& Section = Menu->FindOrAddSection(FolderSection, LOCTEXT("FolderSection", "Joint Files"));
+			FToolMenuSection& Section = JointEngineCompat::FindOrAddSection(Menu, FolderSection, LOCTEXT("FolderSection", "Joint Files"));
 
 			for (const FJointFileLinkAction& Action : Actions)
 			{

@@ -51,6 +51,7 @@ public class JointEditor : ModuleRules
 			"PropertyEditor",
 			"ToolMenus",
 			"ContentBrowser",
+			"ContentBrowserData", //Folder menus before 5.1 (JointEngineCompat.h)
 			"DesktopWidgets",
 			"DesktopPlatform",
 
