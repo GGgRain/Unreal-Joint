@@ -30,7 +30,7 @@ Every class of Joint Native 1.x in CookingGame's catalog (Blueprint and C++). "M
 |---|---|
 | `DF_Camera` (spawns the camera actor if missing), `DF_DialogueWidget` (creates the widget if missing), `DF_DW_Locator`, `DF_DW_Portrait`, `DF_DW_Portrait_FollowSpeakerAndListener`, `DF_CameraUpdater` | **Play.** Later nodes refer to what they create. |
 | `DF_PopulateDialogueWidget`, `DF_CloseDialogueWidget` | **Play, latest per channel** (the widget being on screen). Shown then closed while catching up: only the close plays, and nothing flashes. |
-| `DF_SpawnLevelSequence` | **Play** (a "must play" case), and the node uses the catch-up context to start at the elapsed time, or to end at once when the sequence is already over. Its own per-client delivery (`bUseReliableSpawnOnNetwork`, `ReliablePlayers`, `ClientActionCommitted`) is **replaced by catch-up** (decided 2026-12-08). |
+| `DF_SpawnLevelSequence` | **Play.** It loads its sequence first, so it keeps when it began and whether `DF_EndLevelSequence` asked for its end until then: the sequence starts at the elapsed time, goes to its end when it would be over, and stops at once when its end was asked for. `bUseReliableSpawnOnNetwork` (off by default) is not a second delivery: it makes the server wait until the clients have loaded the sequence. No restore rule: a save doesn't tell when a sequence began. |
 | `DF_EndLevelSequence` | **Play** (the pair of the spawn). |
 
 ### Setting a state (only the last value matters)
@@ -169,7 +169,7 @@ With headless playback (see [JointHeadlessPlaybackPlan.md](JointHeadlessPlayback
 
 - A restore skips by default (changed later the same day): a forgotten rule leaves out a visual, instead of repeating a gameplay result.
 - A restore has its own rule, per class and per node: some nodes must play on a restore whatever they do when missed, and the reason in the context can't replace a rule set in the graph.
-- `DF_SpawnLevelSequence`: its own per-client delivery is replaced by catch-up.
+- `DF_SpawnLevelSequence`: catch-up brings its sequence to the clients. `bUseReliableSpawnOnNetwork` was to be removed as a second delivery; it turned out to be a wait for the clients, so it is kept until that is decided again.
 - `DF_SendEventTagToParticipants`: Skip by default (closer to a command); cosmetic uses override it per node.
 - `PlayIfRecent`: `MaxAge` 1 s by default. Nodes with a length (sound, voice, montage, sequence) override `GetCatchUpRule` to use it.
 - Rules and channels take many forms depending on what a node does: the extension points of §7 are part of the contract.
@@ -206,7 +206,7 @@ Tests: `Joint.Runtime.CatchUp.RestorePolicies`, `Joint.Runtime.CatchUp.SaveResto
 
 ## 8. Open points
 
-- Joint Native, Blueprint graph work: `DF_SpawnLevelSequence` on catch-up (start at the age, replace its own per-client delivery); `GetCatchUpRule` with the length as `MaxAge` for sounds, voices and montages; `GetCatchUpChannelTarget` for the widget and camera fragments (today a channel is shared by the whole Joint, so two widgets of one Joint replace each other's text).
+- Joint Native, Blueprint graph work: `GetCatchUpRule` with the length as `MaxAge` for sounds, voices and montages; `GetCatchUpChannelTarget` for the widget and camera fragments (today a channel is shared by the whole Joint, so two widgets of one Joint replace each other's text).
 - Joint Native, dialogue widget: a catch-up runs within one frame, so only the last text and options are drawn; effects the widget starts on a node (typewriter sound, animations) can still start for missed nodes. Check in PIE before changing it (a new widget version, never the existing one).
 - Joint Native: `DF_DW_NormalChatBubble` (only in the Joint Native repository) has no rule yet.
 - A late joiner of a long Joint gets only the last `MaxReplicatedPlaybackSteps` transitions: `Play` nodes older than that (a widget created early) don't rebuild. A compacted history (only the transitions with a node that would play) would lift that limit.
