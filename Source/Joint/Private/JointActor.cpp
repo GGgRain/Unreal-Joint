@@ -839,6 +839,7 @@ void AJointActor::PlayNextNode_Implementation()
 		EndJoint();
 	}else
 	{
+		AddPlayerComponents(); // players who came with a seamless travel weren't spawned here
 		AddPlaybackStep(NextNode);
 		PlaybackSnapshot.PlayingNodeGuid = NextNode->GetNodeGuid();
 		PlaybackSnapshot.NodeServerStartTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;

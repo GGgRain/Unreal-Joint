@@ -9,6 +9,9 @@
 #include "JointActor.h"
 #include "JointFunctionLibrary.h"
 #include "Net/UnrealNetwork.h"
+#include "GameFramework/PlayerController.h"
+#include "Components/ActorComponent.h"
+#include "Networking/JointPlayerMessageReceiver.h"
 #include "Node/JointFragment.h"
 #include "Node/Derived/JN_Foundation.h"
 #include "Engine/Texture2D.h"
@@ -23,6 +26,49 @@ UCLASS(Hidden, HideDropdown, NotBlueprintable, Category = "Joint|Tests")
 class UJointScriptingTestFragment : public UJointFragment
 {
 	GENERATED_BODY()
+};
+
+/** Waits, and records the messages of players. */
+UCLASS(Hidden, HideDropdown, NotBlueprintable, Category = "Joint|Tests")
+class UJointScriptingTestFragment_Message : public UJointFragment
+{
+	GENERATED_BODY()
+
+public:
+
+	virtual void PostNodeBeginPlay_Implementation() override {}
+
+	virtual void OnPlayerMessage_Implementation(APlayerController* Player, FGameplayTag Message, UJointNodeBase* Argument) override
+	{
+		Senders.Add(Player);
+		Arguments.Add(Argument);
+	}
+
+	TArray<TWeakObjectPtr<APlayerController>> Senders;
+	TArray<TWeakObjectPtr<UJointNodeBase>> Arguments;
+};
+
+/** A replicated component that records the messages of players (IJointPlayerMessageReceiver). */
+UCLASS(Hidden, HideDropdown, NotBlueprintable)
+class UJointPlayerMessageTestComponent : public UActorComponent, public IJointPlayerMessageReceiver
+{
+	GENERATED_BODY()
+
+public:
+
+	UJointPlayerMessageTestComponent() { SetIsReplicatedByDefault(true); }
+
+	virtual bool CanReceivePlayerMessage_Implementation(APlayerController* Player, FGameplayTag Message) const override { return !bRefuse; }
+
+	virtual void ReceivePlayerMessage_Implementation(APlayerController* Player, FGameplayTag Message, UObject* Argument) override
+	{
+		Senders.Add(Player);
+		Arguments.Add(Argument);
+	}
+
+	bool bRefuse = false;
+	TArray<TWeakObjectPtr<APlayerController>> Senders;
+	TArray<TWeakObjectPtr<UObject>> Arguments;
 };
 
 /** Denies being attached to any parent node. */
@@ -113,7 +159,9 @@ public:
 
 	virtual TArray<UJointNodeBase*> SelectNextNodes_Implementation(AJointActor* InHostingJointInstance) override
 	{
-		return ObjectPtrDecay(bPassed ? PassNodes.Nodes : FailNodes.Nodes);
+		TArray<UJointNodeBase*> Next;
+		for (UJointNodeBase* Node : bPassed ? PassNodes.Nodes : FailNodes.Nodes) Next.Add(Node);
+		return Next;
 	}
 
 	virtual void OnUpdatePinData_Implementation(TArray<FJointEdPinData>& PinData) override

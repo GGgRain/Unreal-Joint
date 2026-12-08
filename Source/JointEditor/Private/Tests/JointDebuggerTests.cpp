@@ -21,13 +21,20 @@
 #include "Engine/GameInstance.h"
 #include "Engine/NetDriver.h"
 #include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/AutomationTest.h"
 #include "Modules/ModuleManager.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "SubSystem/JointSubsystem.h"
-#include "Tests/NetTestHelpers.h"
+#include "Networking/JointPlayerMessageSubsystem.h"
+#if __has_include("Tests/NetTestHelpers.h")
+#include "Tests/NetTestHelpers.h" // FTestWorlds: not in 5.0, where the networked cases aren't compiled
+#define JOINT_WITH_NET_TEST_WORLDS 1
+#else
+#define JOINT_WITH_NET_TEST_WORLDS 0
+#endif
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -441,6 +448,7 @@ bool FJointDebuggerOutsidePIETest::RunTest(const FString& Parameters)
 	return true;
 }
 
+#if JOINT_WITH_NET_TEST_WORLDS
 namespace JointDebuggerTests
 {
 	AJointActor* WaitForClientActor(UE::Net::FTestWorlds& Worlds, AJointActor* ServerActor, const uint32 ClientIndex)
@@ -463,6 +471,85 @@ namespace JointDebuggerTests
 			if (Event == TEXT("begin:a") || Event == TEXT("begin:b") || Event == TEXT("begin:c")) Order.Add(Event.RightChop(6));
 		}
 		return FString::Join(Order, TEXT(" "));
+	}
+
+	/** A client's node sends a message to the server (UJointNodeBase::SendMessageToServer): the same with the generic system and with Iris. */
+	void CheckPlayerMessages(FAutomationTestBase& Test, UE::Net::FTestWorlds& Worlds, const TCHAR* SystemName)
+	{
+		UJointManager* Manager = CreateManager(FString::Printf(TEXT("JM_PlayerMessage%s"), SystemName));
+		const FString Document = FString::Printf(TEXT(R"JSON({ "format": "joint-text", "version": 1, "asset": "%s", "graphs": [ { "id": "root",
+			"nodes": [ { "id": "manager", "kind": "manager" },
+				{ "id": "a", "class": "/Script/Joint.JN_Foundation", "fragments": [ { "id": "a.message", "class": "%s" } ] } ],
+			"links": [ { "from": "manager", "fromPin": "Start", "to": "a", "toPin": "In" } ] } ] })JSON"),
+			*Manager->GetPackage()->GetName(), *UJointScriptingTestFragment_Message::StaticClass()->GetPathName());
+		const FJointScriptResult Applied = UJointScriptingLibrary::ApplyText(Manager, Document, FJointApplyOptions());
+		if (!Test.TestTrue(TEXT("Message: the document is applied: ") + Applied.Message, Applied.bSucceeded)) return;
+		Manager->SetFlags(RF_WasLoaded);
+		Manager->GetPackage()->SetFlags(RF_WasLoaded);
+
+		AJointActor* ServerActor = UJointSubsystem::CreateJoint(Worlds.Server.GetWorld(), Manager, nullptr);
+		AJointActor* ClientActor = WaitForClientActor(Worlds, ServerActor, 0);
+		if (!Test.TestNotNull(TEXT("Message: the client has the Joint actor"), ClientActor)) return;
+
+		UJointDebuggerTestTrace* Trace = MakeTrace(Manager, ServerActor);
+		ServerActor->StartJoint();
+		UJointScriptingTestFragment_Message* ServerNode = Cast<UJointScriptingTestFragment_Message>(FindRuntimeNode(ServerActor, Trace, TEXT("a.message")));
+		UJointScriptingTestFragment_Message* ClientNode = Cast<UJointScriptingTestFragment_Message>(FindRuntimeNode(ClientActor, Trace, TEXT("a.message")));
+		if (Test.TestTrue(TEXT("Message: both peers have the node"), ServerNode && ClientNode))
+		{
+			Worlds.TickAllUntil([&]() { return ClientNode->IsNodeActive(); }, 0.0166f, 120);
+			Test.TestTrue(TEXT("Message: both peers play the node"), ServerNode->IsNodeActive() && ClientNode->IsNodeActive());
+
+			ClientNode->SendMessageToServer(FGameplayTag(), ClientActor->GetPlayingJointNode());
+			Worlds.TickAllUntil([&]() { return !ServerNode->Senders.IsEmpty(); }, 0.0166f, 120);
+
+			Test.TestEqual(TEXT("Message: the server receives it once"), ServerNode->Senders.Num(), 1);
+			Test.TestEqual(TEXT("Message: the client's copy receives nothing"), ClientNode->Senders.Num(), 0);
+			if (ServerNode->Senders.Num() == 1)
+			{
+				const APlayerController* Sender = ServerNode->Senders[0].Get();
+				Test.TestTrue(TEXT("Message: the sender is the client's player on the server"), Sender && Sender->GetWorld() == Worlds.Server.GetWorld() && Sender->GetNetConnection());
+				Test.TestTrue(TEXT("Message: the argument is the server's node"), ServerNode->Arguments[0].Get() == ServerActor->GetPlayingJointNode());
+			}
+
+			ServerActor->RequestNodeEndPlay(ServerNode);
+			ClientNode->SendMessageToServer(FGameplayTag());
+			Worlds.TickAll(20);
+			Test.TestEqual(TEXT("Message: a node that has ended receives nothing"), ServerNode->Senders.Num(), 1);
+		}
+
+		//Any receiver: a replicated component of the server's actor, which the client addresses by its own copy.
+		UJointPlayerMessageTestComponent* ServerReceiver = NewObject<UJointPlayerMessageTestComponent>(ServerActor, TEXT("MessageReceiver"));
+		ServerReceiver->RegisterComponent();
+		UJointPlayerMessageTestComponent* ClientReceiver = nullptr;
+		Worlds.TickAllUntil([&]() { return (ClientReceiver = ClientActor->FindComponentByClass<UJointPlayerMessageTestComponent>()) != nullptr; }, 0.0166f, 120);
+		if (Test.TestNotNull(TEXT("Receiver: the client has the replicated receiver"), ClientReceiver))
+		{
+			UJointPlayerMessageSubsystem::SendPlayerMessageToServer(ClientReceiver, FGameplayTag(), ClientActor);
+			Worlds.TickAllUntil([&]() { return !ServerReceiver->Senders.IsEmpty(); }, 0.0166f, 120);
+
+			Test.TestEqual(TEXT("Receiver: the server's receiver gets it once"), ServerReceiver->Senders.Num(), 1);
+			Test.TestEqual(TEXT("Receiver: the client's copy gets nothing"), ClientReceiver->Senders.Num(), 0);
+			if (ServerReceiver->Senders.Num() == 1)
+			{
+				const APlayerController* Sender = ServerReceiver->Senders[0].Get();
+				Test.TestTrue(TEXT("Receiver: the sender is the client's player on the server"), Sender && Sender->GetWorld() == Worlds.Server.GetWorld() && Sender->GetNetConnection());
+				Test.TestTrue(TEXT("Receiver: the argument is the server's object"), ServerReceiver->Arguments[0].Get() == ServerActor);
+			}
+
+			ServerReceiver->bRefuse = true;
+			UJointPlayerMessageSubsystem::SendPlayerMessageToServer(ClientReceiver, FGameplayTag(), nullptr);
+			Worlds.TickAll(20);
+			Test.TestEqual(TEXT("Receiver: a refused message is dropped"), ServerReceiver->Senders.Num(), 1);
+
+			Test.AddExpectedError(TEXT("doesn't implement IJointPlayerMessageReceiver"), EAutomationExpectedErrorFlags::Contains, 1);
+			UJointPlayerMessageSubsystem::SendPlayerMessageToServer(ClientActor, FGameplayTag(), nullptr);
+		}
+
+		ReleaseTrace(Trace);
+		ServerActor->Destroy();
+		Worlds.TickAll(10);
+		DestroyManager(Manager);
 	}
 
 	bool RunNetworked(FAutomationTestBase& Test, const EReplicationSystem System)
@@ -632,6 +719,8 @@ namespace JointDebuggerTests
 			ReleaseTrace(ServerTrace);
 		}
 
+		CheckPlayerMessages(Test, Worlds, SystemName);
+
 		Worlds.TickAll(30);
 		DestroyManager(Manager);
 		return true;
@@ -652,4 +741,5 @@ bool FJointDebuggerNetIrisTest::RunTest(const FString& Parameters)
 	return JointDebuggerTests::RunNetworked(*this, EReplicationSystem::Iris);
 }
 
+#endif // JOINT_WITH_NET_TEST_WORLDS
 #endif

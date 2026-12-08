@@ -2432,6 +2432,12 @@ void UJointEdGraphNode::CompileAndAttachNodeInstanceCompilationMessages()
 
 	GetCastedNodeInstance()->OnCompileNode(NodeInstanceCompilationMessages);
 
+	if (GetCastedNodeInstance()->bUsePlayerControllerAsRPCFunctionCallspace)
+	{
+		NodeInstanceCompilationMessages.Add(FJointEdLogMessage(EJointEdMessageSeverity::Warning, LOCTEXT("PlayerControllerCallspaceDeprecated",
+			"Use Player Controller As RPC Function Callspace is deprecated and doesn't work with Iris. Use Send Message To Server and On Player Message instead.")));
+	}
+
 	for (const FJointEdLogMessage& NodeInstanceCompilationMessage : NodeInstanceCompilationMessages)
 	{
 		TSharedRef<FTokenizedMessage> TokenizedMessage = FTokenizedMessage::Create(

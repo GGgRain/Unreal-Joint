@@ -1,4 +1,4 @@
-﻿//Copyright 2022~2024 DevGrain. All Rights Reserved.
+//Copyright 2022~2024 DevGrain. All Rights Reserved.
 
 #pragma once
 
@@ -14,12 +14,14 @@
 #include "SharedType/JointCatchUpTypes.h"
 
 #include "Net/Core/PushModel/PushModelMacros.h"
+#include "Misc/EngineVersionComparison.h"
 #include "JointNodeBase.generated.h"
 
 
 class UJointManager;
 class FReply;
 class UJointFragment;
+class APlayerController;
 
 /**
  * Joint node is a most basic form of the node that can be placed on the Joint manager graph.
@@ -52,7 +54,17 @@ class JOINT_API UJointNodeBase : public UObject, public IGameplayTagAssetInterfa
 
 	// Blueprint fragments with replicated variables use the push model (the engine makes Blueprint variables push based); a replicated
 	// object without this has no push ID and fails a check when it is replicated with Iris. UHT adds it only for native replicated properties.
+#if UE_VERSION_OLDER_THAN(5, 1, 0) && WITH_PUSH_MODEL
+	// The same, without the macro: in 5.0 it is final, and UHT overrides these again in native subclasses with replicated properties.
+private:
+	int32 NetPushId_Internal = INDEX_NONE;
+	virtual void SetNetPushIdDynamic(const int32 InNetPushId) override { NetPushId_Internal = InNetPushId; }
+public:
+	virtual int32 GetNetPushIdDynamic() const override { return NetPushId_Internal; }
+private:
+#else
 	REPLICATED_BASE_CLASS(UJointNodeBase)
+#endif
 
 public:
 	
@@ -703,16 +715,44 @@ private:
 	bool bReplicates = false;
 	
 	/**
-	 * Joint 2.11.0f
-	 * Whether to use the player controller's function callspace for the RPC function calls.
-	 * If you set this to true, then it will use the Player controller's function callspace instead of the Joint actor's one, allowing the RPC functions to be executed on the player controller side.
-	 * Which means that you don't need to implement some 'workaround' functions on the controller side to execute the RPC functions on the node instance.
+	 * Deprecated (Joint 2.14.0): use SendMessageToServer and OnPlayerMessage. It will be removed in a later version.
 	 *
-	 * This is not enabled by default, because it can cause some unexpected issues we haven't foreseen yet. So please use this option with caution.
-	 * (If you experience any issues regarding this option, please report them to us so we can fix them asap.)
+	 * Joint 2.11.0f, experimental: a node's server RPCs called on a client go through that client's first player controller, instead of the Joint actor
+	 * (which the client doesn't own, so the engine drops them).
+	 *
+	 * Known issues:
+	 * - Iris refuses the call: an RPC is accepted only on an object the calling connection owns, and the client doesn't own the node. It only works with
+	 *   the generic replication system.
+	 * - The server can't tell who called. The player controller passed as an argument is whatever the client sends, so a client can act in another
+	 *   player's name.
+	 * - It always uses the first local player controller (player index 0): with split screen, every local player calls as the first one.
+	 * - Before 2.14.0 the call was also sent a second time through the Joint actor, where the engine dropped it with a "No owning connection" warning.
+	 *
+	 * A node with this on gets a warning when it is compiled, and a warning is logged once when it is used with Iris.
 	 */
-	UPROPERTY(EditDefaultsOnly, Category = "Networking|Advanced (Experimental)")
+	UPROPERTY(EditDefaultsOnly, Category = "Networking|Deprecated", meta = (DisplayName = "Use Player Controller As RPC Function Callspace (Deprecated)"))
 	bool bUsePlayerControllerAsRPCFunctionCallspace = false;
+
+public:
+
+	/**
+	 * Send a message of this peer's player to this node on the server, where OnPlayerMessage receives it. On the server itself (a listen server's own player, standalone) it is received at once.
+	 * This is how a client's node talks to the server: a client doesn't own the node, so it can't call the server through it. Works with the generic replication system and with Iris.
+	 * The message is dropped when the node isn't active on the server.
+	 * @param Message What it says, for a node with several messages. Can be empty.
+	 * @param Argument Another node of this Joint the message is about, ex) the selected option. Can be empty.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Networking", meta = (AdvancedDisplay = "Message"))
+	void SendMessageToServer(FGameplayTag Message, UJointNodeBase* Argument = nullptr);
+
+	/**
+	 * Server: a player sent this node a message (SendMessageToServer on that player's game). The node is active.
+	 * @param Player The player who sent it.
+	 */
+	UFUNCTION(BlueprintNativeEvent, Category = "Networking")
+	void OnPlayerMessage(APlayerController* Player, FGameplayTag Message, UJointNodeBase* Argument);
+
+	virtual void OnPlayerMessage_Implementation(APlayerController* Player, FGameplayTag Message, UJointNodeBase* Argument) {}
 
 public:
 

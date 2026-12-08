@@ -134,7 +134,7 @@ What does a client that receives the actor **after** the Joint started play? Wit
 
 CGJointLab, `CGJointLab.PIE.Breakpoints`: a listen server and a client in one editor, Iris.
 
-- A breakpoint stops both peers, and both go on after the resume. Step into and step out stop the server where §1 says.
+- A breakpoint stops both peers, and both go on after the resume. Step into and step out stop both peers where §1 says.
 - **Fixed:** step over stopped at grandchildren of the stopped node (it only skipped direct children). It skips the whole tree under the node now.
 - **Fixed:** stopping PIE at a breakpoint began the halted nodes while the world was torn down (an ensure in UMG). The end of a Joint now drops what was halted. Test: `Joint.Editor.Debugger.Gate`.
-- **Open:** a step moves only the first stopped peer one node; the stop clears the request, so the other peers run on freely.
+- **Fixed:** a step moved only the first stopped peer, and the others ran on. Every stopped peer takes the step now (decided 2026-12-08). A plain resume cancels a step that some peer hasn't finished.

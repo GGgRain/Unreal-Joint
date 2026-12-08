@@ -159,7 +159,8 @@ public:
 	 * This is useful when want to make a filter for this instance.
 	 * This property will be exposed in the detail tab and be editable for the possible modification.
 	 */
-	UPROPERTY(EditDefaultsOnly, AdvancedDisplay, Category = "Node")
+	// Not replicated: every peer has it from the class, and sets can't be replicated.
+	UPROPERTY(EditDefaultsOnly, NotReplicated, AdvancedDisplay, Category = "Node")
 	TSet<TSubclassOf<UJointNodeBase>> AllowedType;
 
 	/**
@@ -167,7 +168,8 @@ public:
 	 * This is useful when want to make a filter for this instance.
 	 * This property will be exposed in the detail tab and be editable for the possible modification.
 	 */
-	UPROPERTY(EditDefaultsOnly, AdvancedDisplay, Category = "Node")
+	// Not replicated: every peer has it from the class, and sets can't be replicated.
+	UPROPERTY(EditDefaultsOnly, NotReplicated, AdvancedDisplay, Category = "Node")
 	TSet<TSubclassOf<UJointNodeBase>> DisallowedType;
 
 public:

@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "AbilitySystemComponent.h"
 #include "GameFramework/Actor.h"
+#include "GameplayTagContainer.h"
 #include "SharedType/JointSharedTypes.h"
 #include "SharedType/JointCatchUpTypes.h"
 #include "TimerManager.h"
@@ -32,6 +33,15 @@
 
 
 class UJointManager;
+class APlayerController;
+
+/** A message from a player to a node on the server. See UJointNodeBase::SendMessageToServer. */
+struct FJointPlayerMessage
+{
+	FGuid NodeGuid;
+	FGameplayTag Message;
+	FGuid ArgumentGuid;
+};
 
 UENUM(BlueprintType)
 enum class EJointPlaybackState : uint8
@@ -48,7 +58,7 @@ struct JOINT_API FJointPlaybackSnapshot
 	GENERATED_BODY()
 
 	UPROPERTY()
-	TObjectPtr<UJointManager> ManagerSource;
+	TObjectPtr<UJointManager> ManagerSource = nullptr;
 
 	UPROPERTY()
 	EJointPlaybackState State = EJointPlaybackState::Preparing;
@@ -221,7 +231,27 @@ public:
 
 public:
 	
+	virtual void BeginPlay() override;
+
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
+public:
+
+	/** Send a message of this peer's player to a node on the server. Nodes use UJointNodeBase::SendMessageToServer. */
+	void SendPlayerMessage(const UJointNodeBase* Node, const FGameplayTag& Message, const UJointNodeBase* Argument);
+
+	/** Client: send the messages that had to wait for the player's component. */
+	void SendPendingPlayerMessages();
+
+	/** Authority: give a player's message to its node. Dropped when the node isn't active. */
+	void HandlePlayerMessage(APlayerController* Player, const FJointPlayerMessage& PlayerMessage);
+
+private:
+
+	TArray<FJointPlayerMessage> PendingPlayerMessages;
+
+	/** Server: every player gets the component its messages go through. */
+	void AddPlayerComponents() const;
 
 public:
 	
@@ -300,7 +330,7 @@ private:
 	void DestroyAfterEndReplicationGrace();
 
 	UPROPERTY(Transient)
-	TObjectPtr<UJointManager> PreparedManagerSource;
+	TObjectPtr<UJointManager> PreparedManagerSource = nullptr;
 
 	uint32 LocallyAppliedPlaybackRevision = 0;
 

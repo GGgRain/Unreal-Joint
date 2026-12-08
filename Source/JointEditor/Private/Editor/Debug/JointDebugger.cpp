@@ -105,6 +105,8 @@ void UJointDebugger::OnPausePIE(bool bArg)
 
 void UJointDebugger::OnResumePIE(bool bArg)
 {
+	if (!bResumingForStep) ClearStepActionRequest();
+
 	RestartExecutionOfPausedJointActors();
 }
 
@@ -144,6 +146,8 @@ void UJointDebugger::OnJointEnd(AJointActor* JointInstance, const FGuid& JointGu
 		}
 
 		RemoveInstanceFromKnownInstance(JointInstance);
+
+		if (SteppingInstances.Contains(JointInstance)) FinishStepOf(JointInstance);
 	}
 }
 
@@ -561,7 +565,7 @@ bool UJointDebugger::CheckWhetherToBreakExecution(AJointActor* Instance, const F
 	// Helper to perform the common pause actions and return true (break execution).
 	auto DoPause = [&](UJointNodeBase* Node) -> bool
 	{
-		ClearStepActionRequest();
+		FinishStepOf(Instance);
 		AssignDebuggingInstance(Instance);
 		SetLastPausedExecutionForJointActor(Instance, Element);
 		FocusGraphOnNode(Node);
@@ -585,6 +589,7 @@ bool UJointDebugger::CheckWhetherToBreakExecution(AJointActor* Instance, const F
 	}
 
 	// Check step requests.
+	if (!CanStepStop(Instance)) return false;
 	
 	// Check step into requests. If present, always stop.
 	if (CheckHasStepForwardIntoRequest())
@@ -757,37 +762,37 @@ void UJointDebugger::StepForwardInto()
 {
 	bRequestedStepForwardInto = true;
 
-	ResumePlaySession();
+	ResumeForStep();
 }
 
 
 bool UJointDebugger::CanStepForwardInto() const
 {
-	return IsPIESimulating() && AreAllGameWorldPaused() && !IsStepActionRequested();
+	return IsPIESimulating() && AreAllGameWorldPaused();
 }
 
 void UJointDebugger::StepForwardOver()
 {
 	bRequestedStepForwardOver = true;
 
-	ResumePlaySession();
+	ResumeForStep();
 }
 
 bool UJointDebugger::CanStepForwardOver() const
 {
-	return IsPIESimulating() && AreAllGameWorldPaused() && !IsStepActionRequested();
+	return IsPIESimulating() && AreAllGameWorldPaused();
 }
 
 void UJointDebugger::StepOut()
 {
 	bRequestedStepOut = true;
 
-	ResumePlaySession();
+	ResumeForStep();
 }
 
 bool UJointDebugger::CanStepOut() const
 {
-	return IsPIESimulating() && AreAllGameWorldPaused() && !IsStepActionRequested();
+	return IsPIESimulating() && AreAllGameWorldPaused();
 }
 
 bool UJointDebugger::CheckHasStepForwardIntoRequest() const
@@ -815,6 +820,33 @@ void UJointDebugger::ClearStepActionRequest()
 	bRequestedStepForwardInto = false;
 	bRequestedStepForwardOver = false;
 	bRequestedStepOut = false;
+
+	SteppingInstances.Empty();
+}
+
+void UJointDebugger::FinishStepOf(AJointActor* Instance)
+{
+	SteppingInstances.Remove(Instance);
+
+	if (SteppingInstances.IsEmpty()) ClearStepActionRequest();
+}
+
+void UJointDebugger::ResumeForStep()
+{
+	SteppingInstances.Empty();
+	for (const TWeakObjectPtr<AJointActor>& Instance : DebuggingJointInstances)
+	{
+		if (Instance.IsValid() && !Instance->IsJointEnded()) SteppingInstances.Add(Instance);
+	}
+
+	TGuardValue<bool> Guard(bResumingForStep, true);
+	ResumePlaySession();
+}
+
+bool UJointDebugger::CanStepStop(AJointActor* Instance) const
+{
+	// An instance that took its step doesn't take another one while the others finish theirs. One that isn't debugged yet (a Joint that a node starts) may stop.
+	return SteppingInstances.IsEmpty() || SteppingInstances.Contains(Instance) || !DebuggingJointInstances.Contains(Instance);
 }
 
 void UJointDebugger::RestartExecutionOfPausedJointActors()

@@ -2,6 +2,7 @@
 
 
 #include "Node/JointNodeBase.h"
+#include "Misc/EngineVersionComparison.h"
 #include "UObject/ConstructorHelpers.h"
 
 #include "JointActor.h"
@@ -875,14 +876,19 @@ void UJointNodeBase::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLi
 	}
 }
 
+void UJointNodeBase::SendMessageToServer(FGameplayTag Message, UJointNodeBase* Argument)
+{
+	if (AJointActor* Actor = GetHostingJointInstance()) Actor->SendPlayerMessage(this, Message, Argument);
+}
+
 bool UJointNodeBase::CallRemoteFunction(UFunction* Function, void* Parms, FOutParmRec* OutParms, FFrame* Stack)
 {
 	
 	if (!GetHostingJointInstance()) return false;
 	
 	/**
-	 * If bUsePlayerControllerAsRPCFunctionCallspace is true and the client does not have authority over the Joint Instance, it will try to retrieve the PlayerController's NetDriver to process the remote function.
-	 * + This is extremely experimental.
+	 * Deprecated (2.14.0): bUsePlayerControllerAsRPCFunctionCallspace sends a client's call through its first player controller. See the property for its
+	 * known issues; SendMessageToServer replaces it.
 	 */
 	
 	if (!GetHostingJointInstance()->HasAuthority() && bUsePlayerControllerAsRPCFunctionCallspace)
@@ -896,7 +902,20 @@ bool UJointNodeBase::CallRemoteFunction(UFunction* Function, void* Parms, FOutPa
 	
 		if (!NetDriver) return false;
 
+#if !UE_VERSION_OLDER_THAN(5, 1, 0)
+		if (NetDriver->IsUsingIrisReplication())
+		{
+			static bool bWarned = false;
+			UE_CLOG(!bWarned, LogJoint, Warning, TEXT("%s: Use Player Controller As RPC Function Callspace is deprecated and doesn't work with Iris (%s is refused). Use SendMessageToServer."),
+				*GetClass()->GetName(), *Function->GetName());
+			bWarned = true;
+		}
+#endif
+
 		NetDriver->ProcessRemoteFunction(PC, Function, Parms, OutParms, Stack, this);
+
+		//Sent: not through the Joint actor too (before 2.14.0 it was, and dropped there with a warning).
+		return true;
 	}
 	
 	
