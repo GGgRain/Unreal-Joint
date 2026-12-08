@@ -741,6 +741,54 @@ void UJointNodeBase::MarkNodePendingByForce()
 	GetHostingJointInstance()->RequestMarkNodeAsPending(this);
 }
 
+FJointCatchUpRule UJointNodeBase::GetCatchUpRule_Implementation(const FJointCatchUpContext& Context) const
+{
+	return Context.Reason == EJointCatchUpReason::Restore && bUseRestoreRule ? RestoreRule : CatchUpRule;
+}
+
+UObject* UJointNodeBase::GetCatchUpChannelTarget_Implementation() const
+{
+	return nullptr;
+}
+
+FJointCatchUpRule UJointNodeBase::ResolveCatchUpRule(const FJointCatchUpContext& Context) const
+{
+	if (Context.Reason == EJointCatchUpReason::Restore && bOverrideRestoreRule) return RestoreRuleOverride;
+	if (bOverrideCatchUpRule) return CatchUpRuleOverride;
+	return GetCatchUpRule(Context);
+}
+
+bool UJointNodeBase::IsCatchingUp() const
+{
+	return GetCatchUpDecision() == EJointCatchUpDecision::Played;
+}
+
+FJointCatchUpContext UJointNodeBase::GetCatchUpContext() const
+{
+	const AJointActor* Actor = GetHostingJointInstance();
+	return Actor && IsCatchingUp() ? Actor->GetCatchUpContext() : FJointCatchUpContext();
+}
+
+EJointCatchUpDecision UJointNodeBase::GetCatchUpDecision() const
+{
+	const AJointActor* Actor = GetHostingJointInstance();
+	return Actor ? Actor->GetCatchUpDecision(this) : EJointCatchUpDecision::None;
+}
+
+void UJointNodeBase::MarkSkippedByCatchUp()
+{
+	if (IsNodePending()) return;
+
+	bIsNodePending = true;
+
+	if (OnJointNodeMarkedAsPendingDelegate.IsBound())
+	{
+		OnJointNodeMarkedAsPendingDelegate.Broadcast(this);
+	}
+
+	if (ParentNode) ParentNode->MarkNodePendingIfNeeded();
+}
+
 void UJointNodeBase::MarkNodePendingIfNeeded()
 {
 	if (CheckCanMarkNodeAsPending())

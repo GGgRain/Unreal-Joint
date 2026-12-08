@@ -521,3 +521,87 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Other")
 	int32 NotShown = 0;
 };
+
+/**
+ * Records the playback events of Joint actors for the debugger tests, by the node ids of the text format.
+ */
+UCLASS(Hidden)
+class UJointDebuggerTestTrace : public UObject
+{
+	GENERATED_BODY()
+
+public:
+
+	/** Node guid (digits with hyphens, lower case) to node id. */
+	TMap<FString, FString> Ids;
+
+	TArray<FString> Events;
+
+	/** The nodes that began as part of a catch-up, by id. */
+	TArray<FString> CaughtUp;
+
+	/** The reason of each catch-up begin, by id. */
+	TMap<FString, EJointCatchUpReason> Reasons;
+
+	bool bEnded = false;
+
+	void Watch(AJointActor* Actor)
+	{
+		if (!Actor) return;
+
+		Actor->OnJointNodeBeginPlayDelegate.AddDynamic(this, &UJointDebuggerTestTrace::OnBegin);
+		Actor->OnJointNodeEndPlayDelegate.AddDynamic(this, &UJointDebuggerTestTrace::OnEnd);
+		Actor->OnJointEndedDelegate.AddDynamic(this, &UJointDebuggerTestTrace::OnEnded);
+	}
+
+	FString Describe(const UJointNodeBase* Node) const
+	{
+		const FString* Id = Node ? Ids.Find(Node->GetNodeGuid().ToString(EGuidFormats::DigitsWithHyphens).ToLower()) : nullptr;
+		return Id ? *Id : GetNameSafe(Node);
+	}
+
+	bool Has(const FString& Event) const { return Events.Contains(Event); }
+
+	int32 IndexOf(const FString& Event) const { return Events.IndexOfByKey(Event); }
+
+	FString Joined() const { return FString::Join(Events, TEXT(" ")); }
+
+	UFUNCTION()
+	void OnBegin(AJointActor* Actor, UJointNodeBase* Node)
+	{
+		Events.Add(TEXT("begin:") + Describe(Node));
+		if (Node && Node->IsCatchingUp())
+		{
+			CaughtUp.Add(Describe(Node));
+			Reasons.Add(Describe(Node), Node->GetCatchUpContext().Reason);
+		}
+	}
+
+	UFUNCTION()
+	void OnEnd(AJointActor* Actor, UJointNodeBase* Node) { Events.Add(TEXT("end:") + Describe(Node)); }
+
+	UFUNCTION()
+	void OnEnded(AJointActor* Actor)
+	{
+		bEnded = true;
+		Events.Add(TEXT("ended"));
+	}
+};
+
+/**
+ * A fragment that waits: it never completes by itself, so its base node keeps playing. Has a SaveGame property.
+ */
+UCLASS(Hidden, HideDropdown, NotBlueprintable, Category = "Joint|Tests")
+class UJointScriptingTestFragment_Wait : public UJointFragment
+{
+	GENERATED_BODY()
+
+public:
+
+	UPROPERTY(EditAnywhere, SaveGame, Category = "Test")
+	int32 Counter = 0;
+
+	virtual void PostNodeBeginPlay_Implementation() override {}
+
+	virtual bool CheckCanMarkNodeAsPending_Implementation() override { return false; }
+};

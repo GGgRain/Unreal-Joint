@@ -6,6 +6,7 @@
 #include "AbilitySystemComponent.h"
 #include "GameFramework/Actor.h"
 #include "SharedType/JointSharedTypes.h"
+#include "SharedType/JointCatchUpTypes.h"
 #include "TimerManager.h"
 #include "JointActor.generated.h"
 
@@ -63,6 +64,17 @@ struct JOINT_API FJointPlaybackSnapshot
 
 	UPROPERTY()
 	uint32 Revision = 0;
+
+	/**
+	 * The recent node transitions, oldest first, at most UJointRuntimeSettings::MaxReplicatedPlaybackSteps of them.
+	 * Clients apply each transition they haven't applied, in order, so nodes that begin and end within one server frame play on clients too.
+	 */
+	UPROPERTY()
+	TArray<FJointPlaybackStep> Steps;
+
+	/** The transitions of a restore from a save, all of them. They are applied before Steps. */
+	UPROPERTY()
+	TArray<FJointPlaybackStep> RestoredSteps;
 };
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnJointStarted, AJointActor*, JointInstance);
@@ -283,7 +295,6 @@ private:
 	void PrepareRuntimeJointManager(UJointManager* SourceManager);
 	void TryApplyPlaybackSnapshot();
 	void ScheduleStartReadinessRetry();
-	void ApplyPlayingSnapshot();
 	void ApplyLocalEnd();
 	void CompleteEndJoint();
 	void DestroyAfterEndReplicationGrace();
@@ -292,6 +303,105 @@ private:
 	TObjectPtr<UJointManager> PreparedManagerSource;
 
 	uint32 LocallyAppliedPlaybackRevision = 0;
+
+public:
+
+	//Catch-up: applying node transitions late (missed transitions, a late join, a restore). See Docs/JointPlaybackCatchUpPlan.md.
+
+	/** The base node playing now was applied late: its nodes play as a catch-up. */
+	UFUNCTION(BlueprintPure, Category = "Joint Playback|Catch Up")
+	bool IsCatchingUp() const;
+
+	/** The context of the catch-up playing now. Reason None when the playing node is live. */
+	UFUNCTION(BlueprintPure, Category = "Joint Playback|Catch Up")
+	FJointCatchUpContext GetCatchUpContext() const;
+
+	/** What became of a node in the catch-up playing now. None when nothing is catching up. */
+	UFUNCTION(BlueprintPure, Category = "Joint Playback|Catch Up")
+	EJointCatchUpDecision GetCatchUpDecision(const UJointNodeBase* Node) const;
+
+	/**
+	 * Project-wide hook: adjust the rule a node resolved for a catch-up (its own override, else its class's). Default: the rule as it is.
+	 * Override it in a Joint actor class to apply rules of your own, ex) no sounds on restores.
+	 */
+	UFUNCTION(BlueprintNativeEvent, Category = "Joint Playback|Catch Up")
+	FJointCatchUpRule AdjustCatchUpRule(UJointNodeBase* Node, const FJointCatchUpContext& Context, const FJointCatchUpRule& Rule) const;
+
+	virtual FJointCatchUpRule AdjustCatchUpRule_Implementation(UJointNodeBase* Node, const FJointCatchUpContext& Context, const FJointCatchUpRule& Rule) const;
+
+	/**
+	 * Project-wide hook: which of the nodes of one channel and target play in a catch-up, as indices into Candidates (in play order).
+	 * Not called when the live node has the channel (none plays then). Default: the last one.
+	 */
+	UFUNCTION(BlueprintNativeEvent, Category = "Joint Playback|Catch Up")
+	TArray<int32> SelectCatchUpChannelWinners(FGameplayTag Channel, UObject* Target, const TArray<UJointNodeBase*>& Candidates) const;
+
+	virtual TArray<int32> SelectCatchUpChannelWinners_Implementation(FGameplayTag Channel, UObject* Target, const TArray<UJointNodeBase*>& Candidates) const;
+
+public:
+
+	//Save and restore. UJointSubsystem::CaptureJoint / RestoreJoint call these.
+
+	/** The playback can be saved now: authority, playing, not catching up, and no active node blocks saving (bBlocksSave). */
+	bool CanSavePlayback(FString* OutReason = nullptr) const;
+
+	/** Capture the playback: the transitions played so far, the playing node and the SaveGame properties of the nodes. */
+	bool CapturePlayback(FJointPlaybackSave& OutSave, FString& OutError) const;
+
+	/**
+	 * Restore a captured playback on this actor, whose Joint manager is set and not started: the saved transitions are applied as a catch-up
+	 * (EJointCatchUpReason::Restore), then the saved node plays from its beginning. Authority only.
+	 */
+	bool RestorePlayback(const FJointPlaybackSave& Save, const FJointRestoreOptions& Options, FString& OutError);
+
+private:
+
+	struct FPendingPlaybackStep
+	{
+		FJointPlaybackStep Step;
+		bool bLive = false;
+		bool bPlanned = false;
+		FJointCatchUpContext Context;
+		TMap<const UJointNodeBase*, EJointCatchUpDecision> Decisions;
+	};
+
+	/** Transitions received and not applied yet, oldest first. */
+	TArray<FPendingPlaybackStep> PendingSteps;
+
+	int32 LastQueuedStepIndex = INDEX_NONE;
+
+	/** This peer applied a transition already: a later catch-up is Missed, not LateJoin. */
+	bool bHasAppliedStep = false;
+
+	bool bPendingLocalEnd = false;
+
+	bool bAdvancingSteps = false;
+
+	/** The debugger halted the execution queue; transitions wait until it runs again. */
+	bool bExecutionHalted = false;
+
+	/** The context and the decisions of the step playing now. */
+	FJointCatchUpContext CurrentCatchUpContext;
+
+	TMap<const UJointNodeBase*, EJointCatchUpDecision> CurrentCatchUpDecisions;
+
+	/** Authority: every transition of this playback, for saves. */
+	TArray<FJointPlaybackStep> PlayedSteps;
+
+	int32 NextStepIndex = 0;
+
+	/** Client: the server's world time minus ours, from the actor's creation data. */
+	double ServerTimeOffset = 0.0;
+
+	bool bHasServerTimeOffset = false;
+
+	void AddPlaybackStep(const UJointNodeBase* Node);
+	void QueueNewSteps();
+	void AdvancePendingSteps();
+	void PlanPendingSteps();
+	void ApplyPendingStep(FPendingPlaybackStep& Step);
+	double GetEstimatedServerTime() const;
+	void CollectPlaybackNodes(TArray<UJointNodeBase*>& OutNodes) const;
 
 	FTimerHandle StartReadinessRetryHandle;
 	FTimerHandle DeferredEndJointHandle;

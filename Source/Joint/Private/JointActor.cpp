@@ -132,8 +132,11 @@ void AJointActor::ProcessExecutionQueue(bool bForceTakeHandle)
 	{
 		PopExecutionQueue();
 	}
-	
+
 	bIsProcessingExecutionQueue = false;
+
+	// Transitions that arrived while the queue was busy (or halted by the debugger) are applied once it has drained.
+	if (!bExecutionHalted) AdvancePendingSteps();
 }
 
 void AJointActor::EnqueueExecutionElement(const FJointActorExecutionElement& NewElement)
@@ -151,10 +154,13 @@ void AJointActor::PopExecutionQueue()
 	{
 		//If the debugger has breakpoint for this node, stop the execution here.
 		bIsProcessingExecutionQueue = false;
-			
+		bExecutionHalted = true;
+
 		return;
 	}
 #endif
+
+	bExecutionHalted = false;
 	
 #if DEBUG_ShowJointEvent_PopExecutionQueue
 	
@@ -400,8 +406,9 @@ void AJointActor::TryApplyPlaybackSnapshot()
 		return;
 	}
 
-	if (PlaybackSnapshot.State == EJointPlaybackState::Ended)
+	if (PlaybackSnapshot.State == EJointPlaybackState::Ended && !JointManager)
 	{
+		// Nothing can be played without the runtime graph.
 		ApplyLocalEnd();
 		LocallyAppliedPlaybackRevision = PlaybackSnapshot.Revision;
 		return;
@@ -418,32 +425,11 @@ void AJointActor::TryApplyPlaybackSnapshot()
 		GetWorld()->GetTimerManager().ClearTimer(StartReadinessRetryHandle);
 	}
 
-	if (!bIsJointStarted)
-	{
-		MarkAsStarted();
-		NotifyStartJoint();
-		OnJointStartedDelegate.Broadcast(this);
-		BeginManagerFragments();
-	}
-
-	ApplyPlayingSnapshot();
+	QueueNewSteps();
+	if (PlaybackSnapshot.State == EJointPlaybackState::Ended) bPendingLocalEnd = true;
 	LocallyAppliedPlaybackRevision = PlaybackSnapshot.Revision;
-}
 
-void AJointActor::ApplyPlayingSnapshot()
-{
-	if (PlayingJointNode)
-	{
-		ReleaseEventsFromPlayingJointNode_Implementation();
-		EndPlayPlayingJointNode_Implementation();
-	}
-
-	ResolvePlayingJointNode(PlaybackSnapshot.PlayingNodeGuid);
-	if (PlayingJointNode)
-	{
-		BindEventsOnPlayingJointNode_Implementation();
-		BeginPlayPlayingJointNode_Implementation();
-	}
+	AdvancePendingSteps();
 }
 
 void AJointActor::ApplyLocalEnd()
@@ -487,7 +473,8 @@ void AJointActor::OnNotifiedCurrentNodePending(UJointNodeBase* Node)
 
 void AJointActor::OnNotifiedCurrentNodeEnded(UJointNodeBase* Node)
 {
-	if (HasAuthority())
+	// A node played as a catch-up (a restore on the server) completes at once; the next transition is already known.
+	if (HasAuthority() && !IsCatchingUp())
 	{
 		PlayNextNode();
 	}
@@ -593,6 +580,7 @@ void AJointActor::StartJoint_Implementation()
 	if (JointManager == nullptr) return;
 
 	UJointNodeBase* InitialNode = PickUpNewNodeFrom(JointManager->StartNodes);
+	if (InitialNode) AddPlaybackStep(InitialNode);
 	PlaybackSnapshot.State = EJointPlaybackState::Playing;
 	PlaybackSnapshot.PlayingNodeGuid = InitialNode ? InitialNode->GetNodeGuid() : FGuid();
 	PlaybackSnapshot.JointServerStartTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
@@ -841,6 +829,7 @@ void AJointActor::PlayNextNode_Implementation()
 		EndJoint();
 	}else
 	{
+		AddPlaybackStep(NextNode);
 		PlaybackSnapshot.PlayingNodeGuid = NextNode->GetNodeGuid();
 		PlaybackSnapshot.NodeServerStartTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
 		MARK_PROPERTY_DIRTY_FROM_NAME(ThisClass, PlaybackSnapshot, this);
@@ -865,8 +854,19 @@ void AJointActor::RequestNodeBeginPlay(UJointNodeBase* InNode)
 {
 	//check if the node can be begun play.
 	if (!InNode) return;
-	
+
 	if (InNode->IsNodeBegunPlay()) return;
+
+	if (IsCatchingUp())
+	{
+		const EJointCatchUpDecision Decision = GetCatchUpDecision(InNode);
+		if (Decision == EJointCatchUpDecision::Skipped || Decision == EJointCatchUpDecision::Superseded)
+		{
+			// It doesn't play, but the nodes waiting for it (a sequence) go on.
+			InNode->MarkSkippedByCatchUp();
+			return;
+		}
+	}
 	
 	EnqueueExecutionElement(
 		FJointActorExecutionElement(
@@ -1008,6 +1008,12 @@ void AJointActor::ProcessPostNodeBeginPlay(UJointNodeBase* InNode)
 	if (!InNode->IsNodeBegunPlay()) return;
 
 	InNode->ProcessPostNodeBeginPlay();
+
+	// A node played as a catch-up doesn't wait for anything: a leaf completes at once, and its parents complete when their children have.
+	if (IsCatchingUp() && GetCatchUpDecision(InNode) == EJointCatchUpDecision::Played && InNode->SubNodes.IsEmpty())
+	{
+		RequestMarkNodeAsPending(InNode);
+	}
 }
 
 void AJointActor::ProcessPreNodeEndPlay(UJointNodeBase* InNode)
@@ -1207,8 +1213,8 @@ void AJointActor::OnSerializeNewActor(FOutBunch& OutBunch)
 		SourcePackage = Source->GetPackage()->GetName();
 	}
 
-	// Iris caps this data (net.Iris.SerializeNewActorMaxBunchSize). Flag, length, and at most two bytes per character.
-	const int64 RequiredBits = 1 + 32 + (SourcePackage.Len() + 1) * (FCString::IsPureAnsi(*SourcePackage) ? 8 : 16);
+	// Iris caps this data (net.Iris.SerializeNewActorMaxBunchSize). Flag, length, and at most two bytes per character; then the server's time.
+	const int64 RequiredBits = 1 + 32 + (SourcePackage.Len() + 1) * (FCString::IsPureAnsi(*SourcePackage) ? 8 : 16) + 1 + 64;
 	const bool bFits = RequiredBits <= OutBunch.GetMaxBits() - OutBunch.GetNumBits();
 	if (!SourcePackage.IsEmpty() && !bFits)
 	{
@@ -1222,6 +1228,15 @@ void AJointActor::OnSerializeNewActor(FOutBunch& OutBunch)
 	{
 		OutBunch << SourcePackage;
 	}
+
+	// The server's time when the client receives the actor: clients tell how old each transition is (catch-up age) without a synchronized clock.
+	uint8 bHasServerTime = OutBunch.GetMaxBits() - OutBunch.GetNumBits() >= 65 ? 1 : 0;
+	OutBunch.SerializeBits(&bHasServerTime, 1);
+	if (bHasServerTime)
+	{
+		double ServerTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+		OutBunch << ServerTime;
+	}
 }
 
 void AJointActor::OnActorChannelOpen(FInBunch& InBunch, UNetConnection* Connection)
@@ -1230,13 +1245,30 @@ void AJointActor::OnActorChannelOpen(FInBunch& InBunch, UNetConnection* Connecti
 
 	uint8 bHasSource = 0;
 	InBunch.SerializeBits(&bHasSource, 1);
-	if (!bHasSource || InBunch.IsError())
+	if (InBunch.IsError())
 	{
 		return;
 	}
 	FString SourcePackage;
-	InBunch << SourcePackage;
-	if (InBunch.IsError() || HasAuthority() || !FPackageName::IsValidLongPackageName(SourcePackage))
+	if (bHasSource)
+	{
+		InBunch << SourcePackage;
+	}
+
+	uint8 bHasServerTime = 0;
+	InBunch.SerializeBits(&bHasServerTime, 1);
+	if (bHasServerTime && !InBunch.IsError())
+	{
+		double ServerTime = 0.0;
+		InBunch << ServerTime;
+		if (!InBunch.IsError() && !HasAuthority() && GetWorld())
+		{
+			ServerTimeOffset = ServerTime - GetWorld()->GetTimeSeconds();
+			bHasServerTimeOffset = true;
+		}
+	}
+
+	if (!bHasSource || InBunch.IsError() || HasAuthority() || !FPackageName::IsValidLongPackageName(SourcePackage))
 	{
 		return;
 	}

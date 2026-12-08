@@ -28,6 +28,7 @@ public class Joint : ModuleRules
 				"SlateCore",
 				"UMG",
 				"ICU",
+				"NetCore", // PushModelMacros.h in JointNodeBase.h
 				
 				"GameplayAbilities",
 				// ... add other public dependencies that you statically link with here ...

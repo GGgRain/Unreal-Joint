@@ -11,7 +11,9 @@
 #include "GameplayTagAssetInterface.h"
 #include "GameplayTagContainer.h"
 #include "SharedType/JointBuildPreset.h"
+#include "SharedType/JointCatchUpTypes.h"
 
+#include "Net/Core/PushModel/PushModelMacros.h"
 #include "JointNodeBase.generated.h"
 
 
@@ -47,6 +49,10 @@ UCLASS(Abstract, Blueprintable, BlueprintType, Category = "Joint")
 class JOINT_API UJointNodeBase : public UObject, public IGameplayTagAssetInterface
 {
 	GENERATED_BODY()
+
+	// Blueprint fragments with replicated variables use the push model (the engine makes Blueprint variables push based); a replicated
+	// object without this has no push ID and fails a check when it is replicated with Iris. UHT adds it only for native replicated properties.
+	REPLICATED_BASE_CLASS(UJointNodeBase)
 
 public:
 	
@@ -707,6 +713,83 @@ private:
 	 */
 	UPROPERTY(EditDefaultsOnly, Category = "Networking|Advanced (Experimental)")
 	bool bUsePlayerControllerAsRPCFunctionCallspace = false;
+
+public:
+
+	//Catch-up: how this node plays when a peer applies it late (a client that missed it or joined late, a restore from a save).
+	//The rule of a node comes from, first match wins: the node's own override (this node in the graph), the class's logic (GetCatchUpRule), the class's rules below.
+	//The Joint actor can still adjust it for a whole project (AJointActor::AdjustCatchUpRule). See Docs/JointPlaybackCatchUpPlan.md.
+
+	/** The class's rule when this node is applied late. Play by default. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Networking|Catch Up")
+	FJointCatchUpRule CatchUpRule;
+
+	/** The class has its own rule for restores from a save. Otherwise a restore uses CatchUpRule, with the node infinitely old. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Networking|Catch Up", meta = (InlineEditConditionToggle))
+	bool bUseRestoreRule = false;
+
+	/** The class's rule for restores from a save. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Networking|Catch Up", meta = (EditCondition = "bUseRestoreRule"))
+	FJointCatchUpRule RestoreRule;
+
+	/** This node has its own rule, in place of its class's. */
+	UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Networking|Catch Up", meta = (InlineEditConditionToggle))
+	bool bOverrideCatchUpRule = false;
+
+	/** This node's rule when it is applied late, in place of its class's. */
+	UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Networking|Catch Up", meta = (EditCondition = "bOverrideCatchUpRule"))
+	FJointCatchUpRule CatchUpRuleOverride;
+
+	/** This node has its own rule for restores, in place of its class's. */
+	UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Networking|Catch Up", meta = (InlineEditConditionToggle))
+	bool bOverrideRestoreRule = false;
+
+	/** This node's rule for restores from a save, in place of its class's (and of its own catch-up rule). */
+	UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Networking|Catch Up", meta = (EditCondition = "bOverrideRestoreRule"))
+	FJointCatchUpRule RestoreRuleOverride;
+
+	/** While this node plays, the playback can't be saved (UJointSubsystem::CanSaveJoint), ex) a cutscene that must play whole. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Save")
+	bool bBlocksSave = false;
+
+	/**
+	 * The class's logic: the rule for this context. Override it to decide at run time, ex) a sequence plays when it would still be running.
+	 * Not called when this node has its own override. Default: RestoreRule on a restore when the class has one, else CatchUpRule.
+	 */
+	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "Networking|Catch Up")
+	FJointCatchUpRule GetCatchUpRule(const FJointCatchUpContext& Context) const;
+
+	virtual FJointCatchUpRule GetCatchUpRule_Implementation(const FJointCatchUpContext& Context) const;
+
+	/**
+	 * What the channel of this node is about, ex) the widget or the camera node it sets. Nodes of the same channel and the same target replace each other.
+	 * Default: none (the channel is the same for the whole Joint).
+	 */
+	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "Networking|Catch Up")
+	UObject* GetCatchUpChannelTarget() const;
+
+	virtual UObject* GetCatchUpChannelTarget_Implementation() const;
+
+	/** The rule of this node for the context: its own override, else the class's logic. */
+	FJointCatchUpRule ResolveCatchUpRule(const FJointCatchUpContext& Context) const;
+
+	/** This node is playing as part of a catch-up (it began late, and completes at once). */
+	UFUNCTION(BlueprintPure, Category = "Networking|Catch Up")
+	bool IsCatchingUp() const;
+
+	/** The context of the catch-up this node is playing in. Reason None when it plays live. */
+	UFUNCTION(BlueprintPure, Category = "Networking|Catch Up")
+	FJointCatchUpContext GetCatchUpContext() const;
+
+	/** What became of this node in the catch-up of the base node playing now: for listeners that draw nodes (a dialogue widget). */
+	UFUNCTION(BlueprintPure, Category = "Networking|Catch Up")
+	EJointCatchUpDecision GetCatchUpDecision() const;
+
+private:
+
+	/** A catch-up skipped this node: it is marked pending without playing, so the nodes that wait for it go on. */
+	void MarkSkippedByCatchUp();
+
 	
 public:
 	

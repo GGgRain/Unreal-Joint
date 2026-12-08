@@ -46,6 +46,33 @@ public:
 	 * @param OptionalJointInstanceSubclass A subclass of the Joint actor to create. If none specified, it will use AJointActor.
 	 * @return A new Joint actor that has been newly created.
 	 */
+	/**
+	 * Whether a Joint's playback can be saved now: authority, playing, not catching up, and no active node blocks saving (bBlocksSave).
+	 */
+	UFUNCTION(BlueprintPure, Category = "Joint|Save")
+	static bool CanSaveJoint(AJointActor* JointActor);
+
+	/**
+	 * Capture a Joint's playback for a save: the transitions played so far, the playing node and the SaveGame properties of its nodes.
+	 * Put the result in your own USaveGame. Gameplay results of the nodes belong to the game's save.
+	 * @return False when it can't be saved now (see CanSaveJoint); the reason is logged.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Joint|Save")
+	static bool CaptureJoint(AJointActor* JointActor, FJointPlaybackSave& OutSave);
+
+	/**
+	 * Play a saved playback again: spawns a Joint actor for the saved Joint manager, rebuilds the scene of the save by applying the saved transitions as a
+	 * catch-up (each node's restore rule decides what plays), then plays the saved node from its beginning. Authority only.
+	 * @return The Joint actor, or null when the save can't be restored (logged).
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Joint|Save", meta=(WorldContext="WorldContextObject"))
+	static AJointActor* RestoreJoint(
+		UObject* WorldContextObject,
+		const FJointPlaybackSave& Save,
+		const FJointRestoreOptions& Options,
+		TSubclassOf<AJointActor> OptionalJointInstanceSubclass
+	);
+
 	UFUNCTION(BlueprintCallable, Category = "Joint", meta=(WorldContext="WorldContextObject"))
 	static AJointActor* CreateJoint(
 	 	UObject* WorldContextObject,

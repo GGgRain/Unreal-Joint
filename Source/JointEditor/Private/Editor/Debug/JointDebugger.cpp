@@ -536,6 +536,10 @@ bool UJointDebugger::CheckWhetherToBreakExecution(AJointActor* Instance, const F
 {
 	// If bDebuggerEnabled is false, we do not break execution at all.
 	if (!UJointEditorSettings::Get()->bDebuggerEnabled) return false;
+
+	// Breakpoints are a feature of PIE sessions. Elsewhere (a commandlet, a test, a game world of the editor) a halt would never be resumed,
+	// and pausing would touch every game world and read a PIE session that doesn't exist.
+	if (!Instance || !Instance->GetWorld() || Instance->GetWorld()->WorldType != EWorldType::PIE || !IsPIESimulating()) return false;
 	
 	// We only break on BeginPlay execution types currently. (not sure if anything else makes sense)
 	if (Element.ExecutionType != EJointActorExecutionType::PreBeginPlay) return false;
@@ -573,11 +577,6 @@ bool UJointDebugger::CheckWhetherToBreakExecution(AJointActor* Instance, const F
 	// Check whether we have any debug data for the node that can cause the pause action.
 	if (FJointNodeDebugData* DebugData = GetDebugDataForInstanceFrom(DebugDataArr, NodeToCheckInOriginalAsset); DebugData != nullptr)
 	{
-		if (DebugData->bDisabled)
-		{
-			// This node is disabled, so notify that this node will not be played.
-			return true;
-		}
 		if (DebugData->bHasBreakpoint && DebugData->bIsBreakpointEnabled)
 		{
 			// Hit a breakpoint: always stop here.
