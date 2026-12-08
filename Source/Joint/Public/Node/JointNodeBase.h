@@ -724,7 +724,10 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Networking|Catch Up")
 	FJointCatchUpRule CatchUpRule;
 
-	/** The class has its own rule for restores from a save. Otherwise a restore uses CatchUpRule, with the node infinitely old. */
+	/**
+	 * The class has a rule for restores from a save. Otherwise a restore skips the node: a restore plays the saved nodes again on the server too,
+	 * so a node with gameplay results (items, quests) must not play unless its class says it may. Set it on nodes that rebuild the scene.
+	 */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Networking|Catch Up", meta = (InlineEditConditionToggle))
 	bool bUseRestoreRule = false;
 
@@ -736,7 +739,7 @@ public:
 	UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Networking|Catch Up", meta = (InlineEditConditionToggle))
 	bool bOverrideCatchUpRule = false;
 
-	/** This node's rule when it is applied late, in place of its class's. */
+	/** This node's rule when it is missed or joined late, in place of its class's. A restore doesn't use it: see RestoreRuleOverride. */
 	UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Networking|Catch Up", meta = (EditCondition = "bOverrideCatchUpRule"))
 	FJointCatchUpRule CatchUpRuleOverride;
 
@@ -744,7 +747,7 @@ public:
 	UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Networking|Catch Up", meta = (InlineEditConditionToggle))
 	bool bOverrideRestoreRule = false;
 
-	/** This node's rule for restores from a save, in place of its class's (and of its own catch-up rule). */
+	/** This node's rule for restores from a save, in place of its class's. */
 	UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Networking|Catch Up", meta = (EditCondition = "bOverrideRestoreRule"))
 	FJointCatchUpRule RestoreRuleOverride;
 
@@ -754,7 +757,7 @@ public:
 
 	/**
 	 * The class's logic: the rule for this context. Override it to decide at run time, ex) a sequence plays when it would still be running.
-	 * Not called when this node has its own override. Default: RestoreRule on a restore when the class has one, else CatchUpRule.
+	 * Not called when this node has its own override. Default: CatchUpRule; on a restore, RestoreRule when the class has one, else skip.
 	 */
 	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "Networking|Catch Up")
 	FJointCatchUpRule GetCatchUpRule(const FJointCatchUpContext& Context) const;

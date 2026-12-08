@@ -743,7 +743,13 @@ void UJointNodeBase::MarkNodePendingByForce()
 
 FJointCatchUpRule UJointNodeBase::GetCatchUpRule_Implementation(const FJointCatchUpContext& Context) const
 {
-	return Context.Reason == EJointCatchUpReason::Restore && bUseRestoreRule ? RestoreRule : CatchUpRule;
+	if (Context.Reason != EJointCatchUpReason::Restore) return CatchUpRule;
+	if (bUseRestoreRule) return RestoreRule;
+
+	// A restore plays the saved nodes again, on the server too: what doesn't say it may play again doesn't.
+	FJointCatchUpRule Skip;
+	Skip.Policy = EJointCatchUpPolicy::Skip;
+	return Skip;
 }
 
 UObject* UJointNodeBase::GetCatchUpChannelTarget_Implementation() const
@@ -753,8 +759,14 @@ UObject* UJointNodeBase::GetCatchUpChannelTarget_Implementation() const
 
 FJointCatchUpRule UJointNodeBase::ResolveCatchUpRule(const FJointCatchUpContext& Context) const
 {
-	if (Context.Reason == EJointCatchUpReason::Restore && bOverrideRestoreRule) return RestoreRuleOverride;
-	if (bOverrideCatchUpRule) return CatchUpRuleOverride;
+	if (Context.Reason == EJointCatchUpReason::Restore)
+	{
+		if (bOverrideRestoreRule) return RestoreRuleOverride;
+	}
+	else if (bOverrideCatchUpRule)
+	{
+		return CatchUpRuleOverride;
+	}
 	return GetCatchUpRule(Context);
 }
 

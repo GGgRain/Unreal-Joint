@@ -4,6 +4,9 @@
 
 UJN_Foundation::UJN_Foundation()
 {
+	// A foundation only holds its fragments: a restore plays it, and each fragment decides for itself.
+	bUseRestoreRule = true;
+
 #if WITH_EDITORONLY_DATA
 	EdNodeSetting.bDefaultIsNodeResizeable = true;
 #endif

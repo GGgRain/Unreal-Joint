@@ -71,6 +71,7 @@ namespace JointCatchUpTests
 				{ "id": "manager", "kind": "manager" },
 				{ "id": "a", "class": "/Script/Joint.JN_Foundation", "fragments": [
 					{ "id": "a.keep", "class": "{F}" },
+					{ "id": "a.reward", "class": "{F}" },
 					{ "id": "a.recent", "class": "{F}" },
 					{ "id": "a.skip", "class": "{F}", "fragments": [ { "id": "a.skip.child", "class": "{F}" } ] },
 					{ "id": "a.text", "class": "{F}" }
@@ -170,8 +171,20 @@ namespace JointCatchUpTests
 			{
 				Node->bOverrideCatchUpRule = true;
 				Node->CatchUpRuleOverride = InRule;
+				Node->bOverrideRestoreRule = true;
+				Node->RestoreRuleOverride = InRule;
 			}
 		};
+
+		Override(TEXT("a.keep"), Rule(EJointCatchUpPolicy::Play));
+		Override(TEXT("a.skip.child"), Rule(EJointCatchUpPolicy::Play));
+
+		//a.reward: its class says nothing about restores. Playing when missed must not make it play on a restore.
+		if (UJointNodeBase* Node = FindNode(Manager, Ids, TEXT("a.reward")))
+		{
+			Node->bOverrideCatchUpRule = true;
+			Node->CatchUpRuleOverride = Rule(EJointCatchUpPolicy::Play);
+		}
 
 		Override(TEXT("a.recent"), Rule(EJointCatchUpPolicy::PlayIfRecent));
 		Override(TEXT("a.skip"), Rule(EJointCatchUpPolicy::Skip));
@@ -281,6 +294,7 @@ bool FJointCatchUpRestorePoliciesTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("a, b and c play as a restore catch-up"), CaughtUp(TEXT("a")) && CaughtUp(TEXT("b")) && CaughtUp(TEXT("c")));
 		TestTrue(TEXT("The reason is Restore"), Trace->Reasons.FindRef(TEXT("a")) == EJointCatchUpReason::Restore);
 		TestTrue(TEXT("Play: a.keep plays"), CaughtUp(TEXT("a.keep")));
+		TestFalse(TEXT("No restore rule: a.reward doesn't play again, even with a catch-up rule that plays it"), Trace->Has(TEXT("begin:a.reward")));
 		TestFalse(TEXT("PlayIfRecent: a.recent doesn't play on a restore"), Trace->Has(TEXT("begin:a.recent")));
 		TestFalse(TEXT("Skip: a.skip doesn't play"), Trace->Has(TEXT("begin:a.skip")));
 		TestFalse(TEXT("Skip takes the sub nodes: a.skip.child doesn't play"), Trace->Has(TEXT("begin:a.skip.child")));

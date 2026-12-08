@@ -134,7 +134,7 @@ Loading a save is a catch-up from the start, by a peer that has seen nothing: th
 
 - **Capture**: `UJointSubsystem::CaptureJoint(AJointActor*)` returns `FJointPlaybackSave` (a USTRUCT the game puts in its own `USaveGame`): the source manager (soft path), the transitions played so far (node guids, in order), the node playing now, and the `SaveGame` properties of the nodes (`UPROPERTY(SaveGame)`, serialized the way `USaveGame` does).
 - **Restore**: `UJointSubsystem::RestoreJoint(World, Save, Options)` spawns the Joint actor, applies the saved transitions as a catch-up with the reason `Restore`, then plays the saved node from its beginning as the live node.
-- **Policies, unchanged**: a restore counts every saved transition as infinitely old. `Play` nodes rebuild what later nodes need (widgets, cameras, participants); channels leave only the last state (the text on screen, the view target, the locator mode); `PlayIfRecent` (sounds, voice, montages) and `Skip` (choices, commands, waits) don't play. The scene of the save point is rebuilt from the graph, with no code at the save point.
+- **Only what says so plays again**: a restore skips every node whose class (or whose own override) has no restore rule, because it plays the saved nodes on the server too: a node that gives an item must not give it again at every load. The nodes that rebuild a scene have a restore rule: `JN_Foundation`, and in Joint Native the flow, data, widget and camera fragments. Their channels leave only the last state (the text on screen, the view target, the locator mode). Sounds, voices, montages, choices, commands, waits and level sequences have none.
 - **Context**: `FJointCatchUpContext::Reason` (`Missed`, `LateJoin`, `Restore`) lets a node play differently on restore, ex) a level sequence that ended before the save jumps to its last frame (`Restore`) instead of playing again.
 - **Networking**: restore runs on the server. Clients receive the restored Joint as late joiners, with the same history, so they rebuild the same scene.
 
@@ -146,6 +146,11 @@ Loading a save is a catch-up from the start, by a peer that has seen nothing: th
 ### Changed graphs
 
 A save made before the graph was edited: transitions whose node no longer exists are skipped with a warning; when the saved live node is gone, `Options.FallbackNode` or the end. Stable node guids from the text format keep most saves valid.
+
+### What still plays again
+
+- The saved node itself: it begins again, live, with all its fragments. Give results in a node of their own before a node that waits, or set `bBlocksSave`.
+- Manager fragments: they begin when the Joint starts, and a restored Joint starts too.
 
 ### Not Joint's to restore
 
@@ -162,6 +167,7 @@ With headless playback (see [JointHeadlessPlaybackPlan.md](JointHeadlessPlayback
 
 ## 6. Decisions (2026-12-08)
 
+- A restore skips by default (changed later the same day): a forgotten rule leaves out a visual, instead of repeating a gameplay result.
 - A restore has its own rule, per class and per node: some nodes must play on a restore whatever they do when missed, and the reason in the context can't replace a rule set in the graph.
 - `DF_SpawnLevelSequence`: its own per-client delivery is replaced by catch-up.
 - `DF_SendEventTagToParticipants`: Skip by default (closer to a command); cosmetic uses override it per node.
@@ -182,7 +188,7 @@ On `UJointNodeBase` (Networking > Catch Up):
 | Reading | `IsCatchingUp()`, `GetCatchUpContext()`, `GetCatchUpDecision()` |
 | Save | `bBlocksSave`; `UPROPERTY(SaveGame)` properties are saved and restored |
 
-Resolution: on a restore, the node's restore override, then its catch-up override; otherwise the class's `GetCatchUpRule` (by default its `RestoreRule` on a restore when it has one, else `CatchUpRule`). Then `AJointActor::AdjustCatchUpRule`.
+Resolution: the node's override (on a restore its restore override, otherwise its catch-up override; neither stands in for the other), then the class's `GetCatchUpRule` (by default `CatchUpRule`; on a restore its `RestoreRule` when it has one, else skip). Then `AJointActor::AdjustCatchUpRule`.
 
 On `AJointActor`: `IsCatchingUp()`, `GetCatchUpContext()`, `GetCatchUpDecision(Node)` for listeners; project hooks `AdjustCatchUpRule` and `SelectCatchUpChannelWinners` (BlueprintNativeEvent, in a Joint actor subclass); `CanSavePlayback`, `CapturePlayback`, `RestorePlayback`.
 
