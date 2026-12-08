@@ -139,3 +139,7 @@ bool UVolt_ASM_InterpColor::IsActive()
 	return false;
 }
 
+void UVolt_ASM_InterpColor::GetVariableTypes(TArray<TSubclassOf<UVoltVariableBase>>& OutTypes) const
+{
+	OutTypes.AddUnique(UVoltVar_ColorAndOpacity::StaticClass());
+}

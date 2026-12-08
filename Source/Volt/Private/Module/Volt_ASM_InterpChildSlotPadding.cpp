@@ -153,3 +153,8 @@ bool UVolt_ASM_InterpChildSlotPadding::IsActive()
 
 	return false;
 }
+
+void UVolt_ASM_InterpChildSlotPadding::GetVariableTypes(TArray<TSubclassOf<UVoltVariableBase>>& OutTypes) const
+{
+	OutTypes.AddUnique(UVoltVar_ChildSlotPadding::StaticClass());
+}

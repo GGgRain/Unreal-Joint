@@ -91,3 +91,11 @@ bool UVolt_ASM_Sequence::IsActive()
 {
 	return Modules.Num() > CurrentlyPlayingModuleIdx;
 }
+
+void UVolt_ASM_Sequence::GetVariableTypes(TArray<TSubclassOf<UVoltVariableBase>>& OutTypes) const
+{
+	for (const UVoltModuleItem* Module : Modules)
+	{
+		if (Module) Module->GetVariableTypes(OutTypes);
+	}
+}

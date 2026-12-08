@@ -29,6 +29,8 @@ public:
 	virtual bool CheckSupportWidget(TWeakPtr<SWidget> Slate) override;
 	
 	virtual void ApplyVariable(UVoltVariableBase* Variable, TWeakPtr<SWidget> SlateToApply) override;
+
+	virtual bool CaptureVariable(UVoltVariableBase* Variable, TWeakPtr<SWidget> SlateToRead) override;
 	
 };
 
@@ -46,6 +48,8 @@ public:
 	virtual bool CheckSupportWidget(TWeakPtr<SWidget> Slate) override;
 	
 	virtual void ApplyVariable(UVoltVariableBase* Variable, TWeakPtr<SWidget> SlateToApply) override;
+
+	virtual bool CaptureVariable(UVoltVariableBase* Variable, TWeakPtr<SWidget> SlateToRead) override;
 };
 
 
@@ -63,6 +67,8 @@ public:
 	virtual bool CheckSupportWidget(TWeakPtr<SWidget> Slate) override;
 	
 	virtual void ApplyVariable(UVoltVariableBase* Variable, TWeakPtr<SWidget> SlateToApply) override;
+
+	virtual bool CaptureVariable(UVoltVariableBase* Variable, TWeakPtr<SWidget> SlateToRead) override;
 };
 
 /**
@@ -79,6 +85,8 @@ public:
 	virtual bool CheckSupportWidget(TWeakPtr<SWidget> Slate) override;
 	
 	virtual void ApplyVariable(UVoltVariableBase* Variable, TWeakPtr<SWidget> SlateToApply) override;
+
+	virtual bool CaptureVariable(UVoltVariableBase* Variable, TWeakPtr<SWidget> SlateToRead) override;
 	
 };
 
@@ -96,6 +104,8 @@ public:
 	virtual bool CheckSupportWidget(TWeakPtr<SWidget> Slate) override;
 	
 	virtual void ApplyVariable(UVoltVariableBase* Variable, TWeakPtr<SWidget> SlateToApply) override;
+
+	virtual bool CaptureVariable(UVoltVariableBase* Variable, TWeakPtr<SWidget> SlateToRead) override;
 	
 };
 
@@ -113,6 +123,8 @@ public:
 	virtual bool CheckSupportWidget(TWeakPtr<SWidget> Slate) override;
 	
 	virtual void ApplyVariable(UVoltVariableBase* Variable, TWeakPtr<SWidget> SlateToApply) override;
+
+	virtual bool CaptureVariable(UVoltVariableBase* Variable, TWeakPtr<SWidget> SlateToRead) override;
 	
 };
 

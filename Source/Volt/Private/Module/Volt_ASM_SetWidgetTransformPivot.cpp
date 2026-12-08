@@ -32,3 +32,8 @@ bool UVolt_ASM_SetWidgetTransformPivot::IsActive()
 {
 	return !bEverUpdated;
 }
+
+void UVolt_ASM_SetWidgetTransformPivot::GetVariableTypes(TArray<TSubclassOf<UVoltVariableBase>>& OutTypes) const
+{
+	OutTypes.AddUnique(UVoltVar_WidgetTransformPivot::StaticClass());
+}

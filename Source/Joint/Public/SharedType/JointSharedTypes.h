@@ -106,6 +106,14 @@ public:
 public:
 	UPROPERTY(EditAnywhere, Category = "Data")
 	FName PropertyName;
+
+	/**
+	 * Always show the property on the graph node as an editable row (pinned). Otherwise, in the summary display (Joint editor settings,
+	 * Simple Display Style), the node shows the property only when it differs from its default, as a chip, and every property in the
+	 * tray that opens under the node. A pin or unpin on a node overrides this for that node.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Data")
+	bool bAlwaysShowOnNode = false;
 };
 
 

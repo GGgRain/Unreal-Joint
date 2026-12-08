@@ -30,6 +30,9 @@ class IToolTip;
 class IMenu;
 class UEdGraph;
 
+class SJointGraphNodeBase;
+class SJointPropertyRows;
+
 class SJointGraphPanel : public SGraphPanel
 {
 public:
@@ -97,6 +100,68 @@ public:
 	virtual FReply OnMouseMove(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 	
 	virtual int32 OnPaint( const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled ) const override;
+
+public:
+
+	//The trays of the property rows' summary display (SJointPropertyRows): shown by the tray layer over the panel (SJointPropertyTrayLayer).
+
+	/** The layer that shows the trays (a panel without one shows none). */
+	void SetPropertyTrayLayer(const TSharedRef<class SJointPropertyTrayLayer>& Layer) { PropertyTrayLayer = Layer; }
+	const TArray<TWeakPtr<SJointPropertyRows>>& GetOpenPropertyTrays() const { return OpenPropertyTrays; }
+
+	/** A point of the graph in the panel's local space, as the panel places its nodes (the view offset and the zoom). */
+	FVector2D GraphToPanelPoint(const FVector2D& GraphPoint) const { return FVector2D(GraphCoordToPanelCoord(GraphPoint)); }
+
+	/** A tray opened: shown until it is removed. */
+	void AddOpenPropertyTray(const TSharedRef<SJointPropertyRows>& Rows);
+	void RemoveOpenPropertyTray(const TSharedRef<SJointPropertyRows>& Rows);
+
+	/**
+	 * The mouse entered or left a node widget. Of the hovered nodes with a summary display, the innermost (a fragment in a node) opens
+	 * its tray: the hovered node of the smallest size.
+	 */
+	void NotifyNodeHovered(const TSharedRef<SJointGraphNodeBase>& Node, bool bHovered);
+
+	/**
+	 * A drag started (a node, a fragment, a pan, a marquee): close every tray at once, and open none until the mouse moves again with
+	 * no button down.
+	 */
+	void SuppressPropertyTrays();
+	bool ArePropertyTraysSuppressed() const { return bPropertyTraysSuppressed; }
+
+	/**
+	 * The mouse buttons were released (a click or the end of a drag). After a click, the node it selected alone keeps its tray open;
+	 * after a drag, no tray opens until the mouse enters a node again, and the dragged selection keeps none open.
+	 */
+	void ReleasePropertyTrays();
+
+	virtual FReply OnMouseButtonUp(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
+
+private:
+
+	/** The node selected alone keeps its tray open. */
+	void HandleSelectionChanged(const FGraphPanelSelectionSet& NewSelection);
+
+	TWeakPtr<class SJointPropertyTrayLayer> PropertyTrayLayer;
+
+	TArray<TWeakPtr<SJointPropertyRows>> OpenPropertyTrays;
+	TArray<TWeakPtr<SJointGraphNodeBase>> HoveredNodes;
+	TWeakPtr<SJointPropertyRows> HoveredPropertyRows;
+	TWeakPtr<SJointPropertyRows> SelectedPropertyRows;
+	bool bPropertyTraysSuppressed = false;
+
+	/** A node selected alone while a button was down: its tray opens on the release, unless it was a drag. */
+	TWeakPtr<SJointPropertyRows> PendingSelectedPropertyRows;
+	bool bSelectionPending = false;
+
+	/** The nodes hovered when a drag ended: they open no tray until the mouse leaves them and enters again. */
+	TArray<TWeakPtr<SJointGraphNodeBase>> HoverBlockedNodes;
+
+	/** Open the tray of the innermost hovered node (not a blocked one), and close the one it replaces. */
+	void UpdateHoveredPropertyRows();
+
+	/** The selection change event given to the panel, called before the trays are told. */
+	SGraphEditor::FOnSelectionChanged OuterSelectionChanged;
 
 
 public:

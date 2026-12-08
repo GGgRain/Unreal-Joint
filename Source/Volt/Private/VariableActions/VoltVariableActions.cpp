@@ -9,6 +9,8 @@
 #include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/Layout/SWrapBox.h"
 #include "Widgets/Layout/SBox.h"
+#include "Widgets/Layout/SBorder.h"
+#include "Misc/EngineVersionComparison.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Widgets/Input/SButton.h"
 
@@ -178,7 +180,7 @@ void UVoltVarAction_ForegroundColor::ApplyVariable(UVoltVariableBase* Variable, 
 
 	if (!Variable) return;
 
-	UVoltVar_BackgroundColor* CastedVar = Cast<UVoltVar_BackgroundColor>(Variable);
+	UVoltVar_ForegroundColor* CastedVar = Cast<UVoltVar_ForegroundColor>(Variable);
 
 	if (!CastedVar) return;
 	
@@ -202,6 +204,124 @@ void UVoltVarAction_ForegroundColor::ApplyVariable(UVoltVariableBase* Variable, 
 	}
 
 	
+}
+
+//Capture: the slate's current value as the variable's start (see UVoltVariableActionBase::CaptureVariable).
+
+namespace VoltVariableCapture
+{
+	/** An image's color and opacity: its getter is protected, reached through a member pointer taken in a derived class. */
+	struct FImageColorAccess : public SImage
+	{
+		static FSlateColor Get(const SImage& Image)
+		{
+			TSlateAttributeRef<FSlateColor> (SImage::*Getter)() const = &FImageColorAccess::GetColorAndOpacityAttribute;
+			return (Image.*Getter)().Get();
+		}
+	};
+
+	/** A border's background color: its getter is protected before 5.1, reached the same way. */
+	struct FBorderColorAccess : public SBorder
+	{
+		static FSlateColor Get(const SBorder& Border)
+		{
+			FSlateColor (SBorder::*Getter)() const = &FBorderColorAccess::GetBorderBackgroundColor;
+			return (Border.*Getter)();
+		}
+	};
+
+	/** A color the slate states (not one that follows the foreground or another style color). */
+	bool GetSpecifiedColor(const FSlateColor& Color, FLinearColor& OutColor)
+	{
+		if (!Color.IsColorSpecified()) return false;
+		OutColor = Color.GetSpecifiedColor();
+		return true;
+	}
+}
+
+bool UVoltVarAction_Opacity::CaptureVariable(UVoltVariableBase* Variable, TWeakPtr<SWidget> SlateToRead)
+{
+	UVoltVar_Opacity* CastedVar = Cast<UVoltVar_Opacity>(Variable);
+	if (!CastedVar || !SlateToRead.IsValid()) return false;
+
+	CastedVar->Value = SlateToRead.Pin()->GetRenderOpacity();
+	return true;
+}
+
+bool UVoltVarAction_WidgetTransform::CaptureVariable(UVoltVariableBase* Variable, TWeakPtr<SWidget> SlateToRead)
+{
+	UVoltVar_WidgetTransform* CastedVar = Cast<UVoltVar_WidgetTransform>(Variable);
+	if (!CastedVar || !SlateToRead.IsValid()) return false;
+
+	const TOptional<FSlateRenderTransform>& RenderTransform = SlateToRead.Pin()->GetRenderTransform();
+	if (!RenderTransform.IsSet())
+	{
+		CastedVar->Value = FWidgetTransform();
+		return true;
+	}
+
+	//Back to translation, scale and angle (no shear: a sheared transform is read as the nearest one without).
+	//The matrix is the scale then the rotation: [Sx*cos, Sx*sin; -Sy*sin, Sy*cos].
+	float A = 1.f, B = 0.f, C = 0.f, D = 1.f;
+	RenderTransform->GetMatrix().GetMatrix(A, B, C, D);
+	const float ScaleX = FMath::Sqrt(A * A + B * B);
+	const float ScaleY = ScaleX > 1.e-6f ? (A * D - B * C) / ScaleX : FMath::Sqrt(C * C + D * D);
+	const float Angle = ScaleX > 1.e-6f ? FMath::RadiansToDegrees(FMath::Atan2(B, A)) : 0.f;
+	const FVector2D Translation(RenderTransform->GetTranslation());
+	CastedVar->Value = FWidgetTransform(Translation, FVector2D(ScaleX, ScaleY), FVector2D::ZeroVector, Angle);
+	return true;
+}
+
+bool UVoltVarAction_WidgetTransformPivot::CaptureVariable(UVoltVariableBase* Variable, TWeakPtr<SWidget> SlateToRead)
+{
+	UVoltVar_WidgetTransformPivot* CastedVar = Cast<UVoltVar_WidgetTransformPivot>(Variable);
+	if (!CastedVar || !SlateToRead.IsValid()) return false;
+
+	CastedVar->Value = FVector2D(SlateToRead.Pin()->GetRenderTransformPivot());
+	return true;
+}
+
+bool UVoltVarAction_ColorAndOpacity::CaptureVariable(UVoltVariableBase* Variable, TWeakPtr<SWidget> SlateToRead)
+{
+	UVoltVar_ColorAndOpacity* CastedVar = Cast<UVoltVar_ColorAndOpacity>(Variable);
+	const TSharedPtr<SWidget> Slate = SlateToRead.Pin();
+	if (!CastedVar || !Slate.IsValid()) return false;
+
+	const FName SlateType = Slate->GetType();
+	if (SlateType == "SImage") return VoltVariableCapture::GetSpecifiedColor(VoltVariableCapture::FImageColorAccess::Get(*StaticCastSharedPtr<SImage>(Slate)), CastedVar->Value);
+#if !UE_VERSION_OLDER_THAN(5, 1, 0)
+	//Before 5.1 a text block's color is private: it keeps the variable's default.
+	if (SlateType == "STextBlock") return VoltVariableCapture::GetSpecifiedColor(StaticCastSharedPtr<STextBlock>(Slate)->GetColorAndOpacity(), CastedVar->Value);
+#endif
+	if (SlateType == "SBorder")
+	{
+		CastedVar->Value = StaticCastSharedPtr<SBorder>(Slate)->GetColorAndOpacity();
+		return true;
+	}
+	return false;
+}
+
+bool UVoltVarAction_BackgroundColor::CaptureVariable(UVoltVariableBase* Variable, TWeakPtr<SWidget> SlateToRead)
+{
+	UVoltVar_BackgroundColor* CastedVar = Cast<UVoltVar_BackgroundColor>(Variable);
+	const TSharedPtr<SWidget> Slate = SlateToRead.Pin();
+	if (!CastedVar || !Slate.IsValid()) return false;
+
+	//An SButton is an SBorder.
+	const FName SlateType = Slate->GetType();
+	if (SlateType == "SBorder" || SlateType == "SButton") return VoltVariableCapture::GetSpecifiedColor(VoltVariableCapture::FBorderColorAccess::Get(*StaticCastSharedPtr<SBorder>(Slate)), CastedVar->Value);
+	return false;
+}
+
+bool UVoltVarAction_ForegroundColor::CaptureVariable(UVoltVariableBase* Variable, TWeakPtr<SWidget> SlateToRead)
+{
+	UVoltVar_ForegroundColor* CastedVar = Cast<UVoltVar_ForegroundColor>(Variable);
+	const TSharedPtr<SWidget> Slate = SlateToRead.Pin();
+	if (!CastedVar || !Slate.IsValid()) return false;
+
+	const FName SlateType = Slate->GetType();
+	if (SlateType == "SBorder" || SlateType == "SButton") return VoltVariableCapture::GetSpecifiedColor(Slate->GetForegroundColor(), CastedVar->Value);
+	return false;
 }
 
 bool UVoltVarAction_ChildSlotPadding::CheckSupportWidget(TWeakPtr<SWidget> Slate)

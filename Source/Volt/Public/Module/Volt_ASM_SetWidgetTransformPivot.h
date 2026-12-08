@@ -27,6 +27,8 @@ public:
 
 	virtual void ModifySlateVariable(const float DeltaTime, const TScriptInterface<IVoltInterface>& Volt) override;
 
+	virtual void GetVariableTypes(TArray<TSubclassOf<UVoltVariableBase>>& OutTypes) const override;
+
 	virtual bool IsActive() override;
 	
 public:

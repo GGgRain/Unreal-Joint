@@ -309,6 +309,15 @@ public:
 	 * Only the slates assigned on this array will be processed correctly as sub node slates.
 	 */
 	TArray< TSharedPtr<SGraphNode> > SubNodes;
+
+	/** The property rows of the Simple Property Display section, if it shows them (UJointEditorSettings::bUsePropertyRowsForSimpleDisplay). */
+	TSharedPtr<class SJointPropertyRows> GetPropertyRows() const { return PropertyRows.Pin(); }
+
+private:
+
+	TWeakPtr<class SJointPropertyRows> PropertyRows;
+
+public:
 	
 public:
 
@@ -559,6 +568,9 @@ public:
 	virtual void OnMouseEnter( const FGeometry& MyGeometry, const FPointerEvent& MouseEvent ) override;
 	
 	virtual void OnMouseLeave( const FPointerEvent& MouseEvent ) override;
+
+	/** Tell the Joint graph panel that the mouse entered or left this node (the property rows' tray). */
+	void NotifyPanelOfHover(bool bHovered);
 
 	virtual FReply OnMouseButtonUp( const FGeometry& SenderGeometry, const FPointerEvent& MouseEvent ) override;
 

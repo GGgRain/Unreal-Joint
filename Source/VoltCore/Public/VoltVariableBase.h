@@ -57,6 +57,12 @@ public:
 	 */
 	void ApplyVariable(const TWeakPtr<SWidget>& SlateToApply);
 
+	/**
+	 * Read the slate's current value into this variable, with the first action that supports the slate and can read it.
+	 * Called once, when the variable is made for the slate (UVoltVariableCollection::FindOrAddVariable).
+	 */
+	void CaptureVariable(const TWeakPtr<SWidget>& SlateToRead);
+
 public:
 
 	/**

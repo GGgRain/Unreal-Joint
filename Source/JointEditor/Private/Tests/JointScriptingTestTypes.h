@@ -523,7 +523,7 @@ public:
 	UJointScriptingTestSimpleDisplayNode()
 	{
 #if WITH_EDITORONLY_DATA
-		for (const TCHAR* Name : {TEXT("Line"), TEXT("Speaker"), TEXT("Count"), TEXT("Weight"), TEXT("bEnabled"), TEXT("Tint"), TEXT("Choice"), TEXT("Numbers"), TEXT("Entry"), TEXT("Texture"), TEXT("bWaitUntilAllPlayersSkip")})
+		for (const TCHAR* Name : {TEXT("Line"), TEXT("Speaker"), TEXT("Count"), TEXT("Weight"), TEXT("bEnabled"), TEXT("Tint"), TEXT("Choice"), TEXT("Numbers"), TEXT("Entry"), TEXT("Texture"), TEXT("bWaitUntilAllPlayersSkip"), TEXT("Target")})
 		{
 			EdNodeSetting.PropertyDataForSimpleDisplayOnGraphNode.Add(FJointGraphNodePropertyData(Name));
 		}
@@ -564,6 +564,10 @@ public:
 	/** A long name. */
 	UPROPERTY(EditAnywhere, Category = "Settings")
 	bool bWaitUntilAllPlayersSkip = false;
+
+	/** A node pointer: its customization shows a picker. */
+	UPROPERTY(EditAnywhere, Category = "Settings")
+	FJointNodePointer Target;
 
 	/** Not listed: not shown on the graph node. */
 	UPROPERTY(EditAnywhere, Category = "Other")

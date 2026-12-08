@@ -153,6 +153,14 @@ public:
 	UPROPERTY()
 	TSet<FString> SimpleDisplayExpansionStates;
 
+	/**
+	 * The properties pinned (true) or unpinned (false) on this node in the summary display, over the class's choice
+	 * (FJointGraphNodePropertyData::bAlwaysShowOnNode). A pinned property is an editable row on the node. Like the layout above, a
+	 * change doesn't mark the asset dirty: it is saved with the asset.
+	 */
+	UPROPERTY()
+	TMap<FName, bool> SimpleDisplayPinOverrides;
+
 public:
 	TWeakPtr<FJointEditorToolkit> OptionalToolkit;
 

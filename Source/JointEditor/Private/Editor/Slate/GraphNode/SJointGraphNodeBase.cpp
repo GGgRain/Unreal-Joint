@@ -41,6 +41,7 @@
 #include "GraphNode/SJointGraphNodeSubNodeBase.h"
 #include "GraphNode/SJointDetailsView.h"
 #include "GraphNode/SJointPropertyRows.h"
+#include "EditorWidget/SJointGraphPanel.h"
 
 
 #include "JointAdvancedWidgets.h"
@@ -156,10 +157,12 @@ TSharedRef<SWidget> SJointGraphNodeBase::PopulateSimpleDisplayForProperties()
 			{
 				if (UJointEditorSettings::Get()->bUsePropertyRowsForSimpleDisplay)
 				{
-					return SNew(SJointPropertyRows)
+					const TSharedRef<SJointPropertyRows> Rows = SNew(SJointPropertyRows)
 						.OwnerGraphNode(SharedThis(this))
 						.Object(InNodeInstance)
 						.PropertyData(InGraphNode->GetEdNodeSetting().PropertyDataForSimpleDisplayOnGraphNode);
+					PropertyRows = Rows;
+					return Rows;
 				}
 
 				//Don't populate again - really bad for the performance.
@@ -219,6 +222,9 @@ TSharedRef<SWidget> SJointGraphNodeBase::PopulateSimpleDisplaySection()
 
 void SJointGraphNodeBase::OnVisibilityChangeModeForSimpleDisplayPropertyEnter()
 {
+	//The property rows show every row in the mode (not the summary).
+	if (const TSharedPtr<SJointPropertyRows> Rows = PropertyRows.Pin()) Rows->RequestRefresh();
+
 	// if the details view is not valid or has no property data, do nothing.
 	if (!JointDetailsViewBox || !JointDetailsView || JointDetailsView->PropertyData.IsEmpty()) return;
 	
@@ -233,6 +239,8 @@ void SJointGraphNodeBase::OnVisibilityChangeModeForSimpleDisplayPropertyEnter()
 
 void SJointGraphNodeBase::OnVisibilityChangeModeForSimpleDisplayPropertyExit()
 {
+	if (const TSharedPtr<SJointPropertyRows> Rows = PropertyRows.Pin()) Rows->RequestRefresh();
+
 	// release the size override to allow auto-sizing again.
 	//Each may be missing: the section of property rows (SJointPropertyRows) has no details view, and a node widget made again
 	//keeps the box but not the details view pointer.
@@ -1142,6 +1150,9 @@ FReply SJointGraphNodeBase::OnMouseMove(const FGeometry& SenderGeometry, const F
 
 				OnDragStarted();
 
+				//No property rows' tray during the drag.
+				if (Panel->GetType() == TEXT("SJointGraphPanel")) StaticCastSharedRef<SJointGraphPanel>(Panel)->SuppressPropertyTrays();
+
 				return FReply::Handled().BeginDragDrop(DragOperation_GraphNode);
 			}
 		}
@@ -1260,6 +1271,7 @@ FReply SJointGraphNodeBase::OnMouseMove(const FGeometry& SenderGeometry, const F
 void SJointGraphNodeBase::OnMouseEnter(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
 {
 	SGraphNodeResizable::OnMouseEnter(MyGeometry, MouseEvent);
+	NotifyPanelOfHover(true);
 }
 
 void SJointGraphNodeBase::OnMouseLeave(const FPointerEvent& MouseEvent)
@@ -1267,11 +1279,26 @@ void SJointGraphNodeBase::OnMouseLeave(const FPointerEvent& MouseEvent)
 	ResetDragMousePos();
 
 	SGraphNodeResizable::OnMouseLeave(MouseEvent);
+	NotifyPanelOfHover(false);
+}
+
+void SJointGraphNodeBase::NotifyPanelOfHover(const bool bHovered)
+{
+	//The panel opens the tray of the property rows' summary display of the innermost hovered node.
+	const TSharedPtr<SGraphPanel> Panel = GetOwnerPanel();
+	if (Panel.IsValid() && Panel->GetType() == TEXT("SJointGraphPanel"))
+	{
+		StaticCastSharedPtr<SJointGraphPanel>(Panel)->NotifyNodeHovered(StaticCastSharedRef<SJointGraphNodeBase>(AsShared()), bHovered);
+	}
 }
 
 FReply SJointGraphNodeBase::OnMouseButtonUp(const FGeometry& SenderGeometry, const FPointerEvent& MouseEvent)
 {
 	ResetDragMousePos();
+
+	//The panel may not get the release (this node takes it): the property rows' trays follow it.
+	const TSharedPtr<SGraphPanel> Panel = GetOwnerPanel();
+	if (Panel.IsValid() && Panel->GetType() == TEXT("SJointGraphPanel")) StaticCastSharedPtr<SJointGraphPanel>(Panel)->ReleasePropertyTrays();
 
 	return SGraphNodeResizable::OnMouseButtonUp(SenderGeometry, MouseEvent);
 }

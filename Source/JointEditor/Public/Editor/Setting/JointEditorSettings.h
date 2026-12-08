@@ -107,6 +107,20 @@ namespace JointEditorDefaultSettings
 };
 
 
+/** How the property rows of the Simple Property Display show on a graph node (with Use Property Rows For Simple Display). */
+UENUM()
+enum class EJointSimpleDisplayStyle : uint8
+{
+	/** Every listed property as an editable row, under its category. */
+	Rows,
+	/**
+	 * The node shows the pinned properties as editable rows, and the others that differ from their default as chips. Hovering the
+	 * node opens a tray under it with every property; a chip opens it at its property, and the tray stays open while the node is the
+	 * only one selected.
+	 */
+	Summary
+};
+
 UCLASS(config = JointEditorSettings, defaultconfig)
 class JOINTEDITOR_API UJointEditorSettings : public UDeveloperSettings
 {
@@ -132,6 +146,14 @@ public:
 	 */
 	UPROPERTY(EditAnywhere, config, Category = "Experimental", meta = (DisplayName = "Use Property Rows For Simple Display (Experimental)"))
 	bool bUsePropertyRowsForSimpleDisplay = true;
+
+	/**
+	 * How the property rows show on a node: all as rows, or a summary (pinned rows, chips for the values that differ from their
+	 * default, and a tray of every property under the node while it is hovered). Takes effect for the node widgets made after the
+	 * change (open the graph again).
+	 */
+	UPROPERTY(EditAnywhere, config, Category = "Experimental", meta = (DisplayName = "Simple Display Style (Experimental)", EditCondition = "bUsePropertyRowsForSimpleDisplay"))
+	EJointSimpleDisplayStyle SimpleDisplayStyle = EJointSimpleDisplayStyle::Summary;
 
 	/** 
 	 * LOD retainer Period for the SimplePropertyDisplay.
