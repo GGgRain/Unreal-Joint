@@ -171,7 +171,10 @@ namespace JointCatalogExporterHelpers
 			TEXT("A connector has one pin: 'In' when ed.Direction is EGPD_Input, 'Out' when it is EGPD_Output.")));
 
 		Kinds->SetObjectField(JointTextNodeKind::Composite, MakeKind({},
-			TEXT("Pins follow the tunnels of its sub graph. Copy them from an exported document.")));
+			TEXT("Its pins are its 'pins' ({\"in\": [names], \"out\": [names]}), and its sub graph is 'graph'. A new composite node makes its graph with an entry and an exit tunnel node.")));
+
+		Kinds->SetObjectField(JointTextNodeKind::Tunnel, MakeKind({},
+			TEXT("The entry ('tunnel': 'entry') or exit ('tunnel': 'exit') of a sub graph. The entry's outputs are the composite node's 'in' pins, the exit's inputs its 'out' pins. Made and removed with the composite node.")));
 
 		return Kinds;
 	}
@@ -641,6 +644,16 @@ FString FJointCatalogExporter::GetTextSchema()
 				"guid": { "type": "string", "description": "Node instance guid. Optional - derived from the asset and the id when missing." },
 				"edClass": { "type": "string", "description": "Editor node class path. Only when it differs from the default editor class of the node class." },
 				"graph": { "type": "string", "description": "Sub graph id of a 'composite' node." },
+				"tunnel": { "enum": ["entry", "exit"], "description": "The side of its sub graph a 'tunnel' node is." },
+				"pins": {
+					"type": "object",
+					"additionalProperties": false,
+					"description": "The pins of a 'composite' node, by direction. Its tunnel nodes have the same pins.",
+					"properties": {
+						"in": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+						"out": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+					}
+				},
 				"comment": { "type": "string" },
 				"props": { "type": "object", "description": "Node instance properties that differ from the class defaults." },
 				"ed": { "type": "object", "description": "Editor node properties that differ from the editor class defaults." },

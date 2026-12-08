@@ -7,6 +7,7 @@
 #include "Editor/TransBuffer.h"
 #include "JointEdGraph.h"
 #include "JointEdGraphNode.h"
+#include "JointEdGraphNode_Composite.h"
 #include "JointEdGraphNode_Connector.h"
 #include "JointEdGraphNode_Reroute.h"
 #include "JointEdGraphSchemaActions.h"
@@ -19,6 +20,7 @@
 #include "Dom/JsonValue.h"
 #include "Editor/Layout/JointGraphArranger.h"
 #include "Editor/Script/JointScriptingLibrary.h"
+#include "Editor/Text/JointPinNames.h"
 #include "Editor/Text/JointPropertyCodec.h"
 #include "Editor/Text/JointTextWriter.h"
 #include "Internationalization/TextNamespaceUtil.h"
@@ -166,6 +168,24 @@ namespace JointTextApplierHelpers
 		/** Nodes created without a size: fitted to their content before the nodes are placed. */
 		TArray<FString> NodesToFit;
 
+		/** The composite node of each sub graph of the document. */
+		TMap<FString, FString> CompositeOfGraph;
+
+		/** The sub graphs the document gives another id, by their new id. Their composite nodes are kept. */
+		TMap<FString, UJointEdGraph*> GraphRenames;
+
+		/** The current id of a renamed graph -> its id in the document. */
+		TMap<FString, FString> CurrentGraphToDocument;
+
+		/** The sub graphs the document adds. Each is made with its composite node, with its entry and exit tunnel nodes. */
+		TSet<FString> NewGraphs;
+
+		/** The tunnel nodes of the new graphs: "<graph>|entry" or "<graph>|exit" -> text id. */
+		TMap<FString, FString> NewTunnels;
+
+		/** The sub graphs removed with their composite nodes (and the graphs in them). Their nodes go with them. */
+		TSet<const UEdGraph*> RemovedGraphs;
+
 		FApplier(UJointManager* InManager, const FJointTextDocument& InDocument, const FJointTextApplyOptions& InOptions)
 			: Manager(InManager)
 			, Document(InDocument)
@@ -255,18 +275,109 @@ namespace JointTextApplierHelpers
 			for (const TPair<FString, UEdGraphNode*>& Pair : CurrentNodesById) CurrentIdByNode.Add(Pair.Value, Pair.Key);
 			for (const FJointTextGraph& Graph : CurrentDocument.Graphs) IndexNodes(Graph.Nodes, Graph.Id, FString(), CurrentInfoById, nullptr);
 
-			for (const FJointTextGraph& Graph : Document.Graphs)
-			{
-				if (!GraphsById.Contains(Graph.Id))
-				{
-					Result.ErrorCode = EJointScriptErrorCode::InvalidInput;
-					Error(FString::Printf(TEXT("Graph [%s] does not exist. Creating sub graphs is not supported yet."), *Graph.Id));
-				}
+			PrepareGraphs();
 
-				IndexNodes(Graph.Nodes, Graph.Id, FString(), TextInfoById, &TextOrder);
-			}
+			for (const FJointTextGraph& Graph : Document.Graphs) IndexNodes(Graph.Nodes, Graph.Id, FString(), TextInfoById, &TextOrder);
 
 			return !HasErrors();
+		}
+
+		static bool IsValidGraphId(const FString& Id)
+		{
+			return !Id.IsEmpty() && Id != JointTextFormat::RootGraphId && FName::IsValidXName(Id, INVALID_OBJECTNAME_CHARACTERS);
+		}
+
+		/**
+		 * Which sub graphs of the document are kept, renamed or added. A sub graph is identified by its composite node:
+		 * a kept composite node keeps its graph (under the id the document gives it), a new composite node makes a new graph.
+		 */
+		void PrepareGraphs()
+		{
+			TMap<FString, FString> CurrentCompositeOfGraph;
+
+			for (const FJointTextGraph& Graph : CurrentDocument.Graphs)
+			{
+				for (const FJointTextNode& Node : Graph.Nodes)
+				{
+					if (Node.Kind == JointTextNodeKind::Composite && !Node.Graph.IsEmpty()) CurrentCompositeOfGraph.Add(Node.Graph, Node.Id);
+				}
+			}
+
+			for (const FJointTextGraph& Graph : Document.Graphs)
+			{
+				for (const FJointTextNode& Node : Graph.Nodes)
+				{
+					if (Node.Kind == JointTextNodeKind::Composite && !Node.Graph.IsEmpty()) CompositeOfGraph.Add(Node.Graph, Node.Id);
+				}
+			}
+
+			auto Fail = [this](const FString& Message)
+			{
+				Result.ErrorCode = EJointScriptErrorCode::InvalidInput;
+				Error(Message);
+			};
+
+			//A kept composite node whose graph has another id in the document: the graph is renamed.
+			for (const TPair<FString, FString>& Pair : CompositeOfGraph)
+			{
+				const UJointEdGraphNode_Composite* Existing = Cast<UJointEdGraphNode_Composite>(CurrentNodesById.FindRef(Pair.Value));
+				if (!Existing || !Existing->BoundGraph || Existing->BoundGraph->GetName() == Pair.Key) continue;
+
+				if (!IsValidGraphId(Pair.Key))
+				{
+					Fail(FString::Printf(TEXT("[%s] graph id [%s] is not a valid object name."), *Pair.Value, *Pair.Key));
+				}
+				else if (GraphsById.Contains(Pair.Key))
+				{
+					Fail(FString::Printf(TEXT("[%s] renames its graph [%s] to [%s], but [%s] is the graph of another composite node. Rename one at a time."),
+						*Pair.Value, *Existing->BoundGraph->GetName(), *Pair.Key, *Pair.Key));
+				}
+				else
+				{
+					GraphRenames.Add(Pair.Key, Cast<UJointEdGraph>(Existing->BoundGraph));
+					CurrentGraphToDocument.Add(Existing->BoundGraph->GetName(), Pair.Key);
+				}
+			}
+
+			for (const TPair<FString, UJointEdGraph*>& Pair : GraphRenames) GraphsById.Add(Pair.Key, Pair.Value);
+
+			for (const FJointTextGraph& Graph : Document.Graphs)
+			{
+				if (Graph.Id == JointTextFormat::RootGraphId) continue;
+
+				const FString CompositeId = CompositeOfGraph.FindRef(Graph.Id);
+
+				if (GraphsById.Contains(Graph.Id))
+				{
+					//An existing graph belongs to its composite node. Another composite node can't take it.
+					const FString* CurrentComposite = CurrentCompositeOfGraph.Find(Graph.Id);
+					if (!GraphRenames.Contains(Graph.Id) && CurrentComposite && *CurrentComposite != CompositeId)
+					{
+						Fail(FString::Printf(TEXT("Graph [%s] is the graph of [%s], not of [%s]. Give the graph of [%s] another id."), *Graph.Id, **CurrentComposite, *CompositeId, *CompositeId));
+					}
+					continue;
+				}
+
+				if (Cast<UJointEdGraphNode_Composite>(CurrentNodesById.FindRef(CompositeId)))
+				{
+					Fail(FString::Printf(TEXT("Graph [%s] does not exist."), *Graph.Id));
+				}
+				else if (!IsValidGraphId(Graph.Id))
+				{
+					Fail(FString::Printf(TEXT("Graph id [%s] is not a valid object name."), *Graph.Id));
+				}
+				else
+				{
+					NewGraphs.Add(Graph.Id);
+				}
+			}
+		}
+
+		/** The id a graph of the current state has in the document. */
+		FString ToDocumentGraphId(const FString& CurrentGraphId) const
+		{
+			const FString* Renamed = CurrentGraphToDocument.Find(CurrentGraphId);
+			return Renamed ? *Renamed : CurrentGraphId;
 		}
 
 		//------------------------------------------------------------------------------------------------------------
@@ -379,7 +490,7 @@ namespace JointTextApplierHelpers
 					const FString CurrentId = CurrentIdByNode.FindRef(Existing);
 					const FNodeInfo* CurrentInfo = CurrentInfoById.Find(CurrentId);
 
-					if (CurrentInfo && CurrentInfo->GraphId != Info.GraphId)
+					if (CurrentInfo && ToDocumentGraphId(CurrentInfo->GraphId) != Info.GraphId)
 					{
 						Result.ErrorCode = EJointScriptErrorCode::InvalidInput;
 						Error(FString::Printf(TEXT("[%s] is in graph [%s], but the document puts it in [%s]. Moving nodes between graphs is not supported yet."), *Id, *CurrentInfo->GraphId, *Info.GraphId));
@@ -390,6 +501,13 @@ namespace JointTextApplierHelpers
 					{
 						Result.ErrorCode = EJointScriptErrorCode::InvalidInput;
 						Error(FString::Printf(TEXT("[%s] can't change between a top level node and a fragment. Remove it and add a new node instead."), *Id));
+						continue;
+					}
+
+					if (CurrentInfo && Node.Kind == JointTextNodeKind::Tunnel && !Node.Tunnel.IsEmpty() && Node.Tunnel != CurrentInfo->Node->Tunnel)
+					{
+						Result.ErrorCode = EJointScriptErrorCode::InvalidInput;
+						Error(FString::Printf(TEXT("[%s] is the %s tunnel of its graph. A tunnel node can't change sides."), *Id, *CurrentInfo->Node->Tunnel));
 						continue;
 					}
 
@@ -414,11 +532,43 @@ namespace JointTextApplierHelpers
 					continue;
 				}
 
-				if (Node.Kind != JointTextNodeKind::Node && Node.Kind != JointTextNodeKind::Comment
+				if (Node.Kind == JointTextNodeKind::Tunnel)
+				{
+					//The tunnel nodes of a new graph are made with its composite node: the document names them.
+					if (!NewGraphs.Contains(Info.GraphId))
+					{
+						Result.ErrorCode = EJointScriptErrorCode::InvalidInput;
+						Error(FString::Printf(TEXT("[%s] a tunnel node is made with the composite node of its graph. It can't be added to graph [%s]."), *Id, *Info.GraphId));
+					}
+					else if (Node.Tunnel.IsEmpty())
+					{
+						Result.ErrorCode = EJointScriptErrorCode::InvalidInput;
+						Error(FString::Printf(TEXT("[%s] a new tunnel node needs [tunnel]: [%s] or [%s]."), *Id, JointTextTunnel::Entry, JointTextTunnel::Exit));
+					}
+					else if (const FString* Other = NewTunnels.Find(Info.GraphId + TEXT("|") + Node.Tunnel))
+					{
+						Result.ErrorCode = EJointScriptErrorCode::InvalidInput;
+						Error(FString::Printf(TEXT("[%s] graph [%s] has one %s tunnel, and it is [%s]."), *Id, *Info.GraphId, *Node.Tunnel, **Other));
+					}
+					else
+					{
+						NewTunnels.Add(Info.GraphId + TEXT("|") + Node.Tunnel, Id);
+					}
+					continue;
+				}
+
+				if (Node.Kind != JointTextNodeKind::Node && Node.Kind != JointTextNodeKind::Comment && Node.Kind != JointTextNodeKind::Composite
 					&& Node.Kind != JointTextNodeKind::Reroute && Node.Kind != JointTextNodeKind::Connector)
 				{
 					Result.ErrorCode = EJointScriptErrorCode::InvalidInput;
 					Error(FString::Printf(TEXT("[%s] creating a [%s] node is not supported yet."), *Id, *Node.Kind));
+					continue;
+				}
+
+				if (!Info.ParentId.IsEmpty() && Node.Kind != JointTextNodeKind::Node)
+				{
+					Result.ErrorCode = EJointScriptErrorCode::InvalidInput;
+					Error(FString::Printf(TEXT("[%s] a [%s] node can't be a fragment."), *Id, *Node.Kind));
 					continue;
 				}
 
@@ -443,23 +593,45 @@ namespace JointTextApplierHelpers
 				Operation->SetStringField(TEXT("kind"), Node.Kind);
 				if (!Node.Class.IsEmpty()) Operation->SetStringField(TEXT("class"), Node.Class);
 				Operation->SetStringField(Info.ParentId.IsEmpty() ? TEXT("graph") : TEXT("parent"), Info.ParentId.IsEmpty() ? Info.GraphId : Info.ParentId);
+				if (Node.Kind == JointTextNodeKind::Composite) Operation->SetStringField(TEXT("subGraph"), Node.Graph);
+			}
+
+			//A composite node the document doesn't have is removed with its graph, and everything in it.
+			for (const TPair<FString, UEdGraphNode*>& Pair : CurrentNodesById)
+			{
+				UJointEdGraphNode_Composite* Composite = Cast<UJointEdGraphNode_Composite>(Pair.Value);
+				if (ClaimedNodes.Contains(Pair.Value) || !Composite || !Composite->BoundGraph) continue;
+
+				RemovedGraphs.Add(Composite->BoundGraph);
+				if (UJointEdGraph* BoundGraph = Cast<UJointEdGraph>(Composite->BoundGraph))
+				{
+					for (const UJointEdGraph* SubGraph : BoundGraph->GetAllSubGraphsRecursively()) RemovedGraphs.Add(SubGraph);
+				}
 			}
 
 			for (const TPair<FString, UEdGraphNode*>& Pair : CurrentNodesById)
 			{
-				if (ClaimedNodes.Contains(Pair.Value)) continue;
+				if (ClaimedNodes.Contains(Pair.Value) || RemovedGraphs.Contains(Pair.Value->GetGraph())) continue;
 
 				const FString Kind = FJointTextWriter::GetNodeKind(Pair.Value);
 
-				if (Kind == JointTextNodeKind::Manager || Kind == JointTextNodeKind::Tunnel || Kind == JointTextNodeKind::Composite)
+				if (Kind == JointTextNodeKind::Manager || Kind == JointTextNodeKind::Tunnel)
 				{
 					Result.ErrorCode = EJointScriptErrorCode::InvalidInput;
-					Error(FString::Printf(TEXT("[%s] the document must keep the [%s] node. Removing it is not supported."), *Pair.Key, *Kind));
+					Error(Kind == JointTextNodeKind::Tunnel
+						? FString::Printf(TEXT("[%s] the document must keep the tunnel node. It is removed with the composite node of its graph."), *Pair.Key)
+						: FString::Printf(TEXT("[%s] the document must keep the manager node."), *Pair.Key));
 					continue;
 				}
 
 				NodesToRemove.Add(Pair.Value);
-				AddOperation(TEXT("remove"), Pair.Key)->SetStringField(TEXT("kind"), Kind);
+				const TSharedRef<FJsonObject> Operation = AddOperation(TEXT("remove"), Pair.Key);
+				Operation->SetStringField(TEXT("kind"), Kind);
+
+				if (const UJointEdGraphNode_Composite* Composite = Cast<UJointEdGraphNode_Composite>(Pair.Value); Composite && Composite->BoundGraph)
+				{
+					Operation->SetStringField(TEXT("subGraph"), Composite->BoundGraph->GetName());
+				}
 			}
 		}
 
@@ -545,6 +717,8 @@ namespace JointTextApplierHelpers
 				if (Node.Ed.IsValid() && !JsonObjectEquals(Node.Ed, Current.Ed)) ChangedFields.Add(MakeShared<FJsonValueString>(TEXT("ed")));
 				if (Node.Comment != Current.Comment) ChangedFields.Add(MakeShared<FJsonValueString>(TEXT("comment")));
 				if (!LayoutEquals(Node.Layout, Current.Layout)) ChangedFields.Add(MakeShared<FJsonValueString>(TEXT("layout")));
+				if (Node.Pins.IsSet() && (!Current.Pins.IsSet() || Node.Pins.GetValue() != Current.Pins.GetValue())) ChangedFields.Add(MakeShared<FJsonValueString>(TEXT("pins")));
+				if (Node.Kind == JointTextNodeKind::Composite && Node.Graph != Current.Graph) ChangedFields.Add(MakeShared<FJsonValueString>(TEXT("graph")));
 
 				if (ChangedFields.Num() > 0) AddOperation(TEXT("update"), Id)->SetArrayField(TEXT("fields"), ChangedFields);
 
@@ -659,12 +833,106 @@ namespace JointTextApplierHelpers
 			return FVector2D::ZeroVector;
 		}
 
+		/** Give the sub graphs the ids the document gives them. */
+		bool RenameGraphs()
+		{
+			for (const TPair<FString, UJointEdGraph*>& Pair : GraphRenames)
+			{
+				UJointEdGraph* Graph = Pair.Value;
+
+				if (!Graph->Rename(*Pair.Key, Graph->GetOuter(), REN_Test))
+				{
+					Error(FString::Printf(TEXT("Graph [%s] can't be renamed to [%s]: the name is taken."), *Graph->GetName(), *Pair.Key));
+					return false;
+				}
+
+				Graph->Modify();
+				Graph->Rename(*Pair.Key, Graph->GetOuter(), REN_DontCreateRedirectors);
+			}
+
+			return true;
+		}
+
+		/**
+		 * The graph a new composite node made: named as the document says, and registered with its tunnel nodes.
+		 */
+		bool BindNewGraph(const FString& Id, UJointEdGraphNode_Composite* Composite)
+		{
+			const FString& GraphId = TextInfoById[Id].Node->Graph;
+			UJointEdGraph* SubGraph = Cast<UJointEdGraph>(Composite->BoundGraph);
+
+			if (!SubGraph)
+			{
+				Error(FString::Printf(TEXT("[%s] the composite node made no graph."), *Id));
+				return false;
+			}
+
+			if (SubGraph->GetName() != GraphId)
+			{
+				if (!SubGraph->Rename(*GraphId, SubGraph->GetOuter(), REN_Test))
+				{
+					Error(FString::Printf(TEXT("[%s] graph id [%s] is taken by another object of the Joint manager."), *Id, *GraphId));
+					return false;
+				}
+
+				SubGraph->Rename(*GraphId, SubGraph->GetOuter(), REN_DontCreateRedirectors);
+			}
+
+			GraphsById.Add(GraphId, SubGraph);
+
+			auto BindTunnel = [this, &GraphId](const TCHAR* Side, UEdGraphNode* Tunnel)
+			{
+				const FString* TunnelId = NewTunnels.Find(GraphId + TEXT("|") + Side);
+				if (!TunnelId || !Tunnel) return;
+
+				NodesById.Add(*TunnelId, Tunnel);
+				GetInitialPosition(*TextInfoById[*TunnelId].Node);
+			};
+
+			BindTunnel(JointTextTunnel::Entry, Composite->GetInputSink());
+			BindTunnel(JointTextTunnel::Exit, Composite->GetOutputSource());
+			return true;
+		}
+
+		/** Create the top level nodes. A node of a new graph waits for the composite node that makes its graph. */
 		bool CreateTopLevelNodes()
 		{
+			TArray<FString> Pending;
 			for (const FString& Id : NodesToCreate)
 			{
+				if (TextInfoById[Id].ParentId.IsEmpty()) Pending.Add(Id);
+			}
+
+			while (!Pending.IsEmpty())
+			{
+				const int32 PendingCount = Pending.Num();
+
+				for (int32 Index = 0; Index < Pending.Num();)
+				{
+					if (!GraphsById.Contains(TextInfoById[Pending[Index]].GraphId))
+					{
+						++Index;
+						continue;
+					}
+
+					if (!CreateTopLevelNode(Pending[Index])) return false;
+					Pending.RemoveAt(Index);
+				}
+
+				if (Pending.Num() == PendingCount)
+				{
+					Error(FString::Printf(TEXT("[%s] is in graph [%s], which no composite node makes."), *Pending[0], *TextInfoById[Pending[0]].GraphId));
+					return false;
+				}
+			}
+
+			return true;
+		}
+
+		bool CreateTopLevelNode(const FString& Id)
+		{
+			{
 				const FNodeInfo& Info = TextInfoById[Id];
-				if (!Info.ParentId.IsEmpty()) continue;
 
 				const FJointTextNode& Node = *Info.Node;
 				UJointEdGraph* Graph = GraphsById.FindRef(Info.GraphId);
@@ -688,6 +956,12 @@ namespace JointTextApplierHelpers
 				else if (Node.Kind == JointTextNodeKind::Connector)
 				{
 					Created = FJointSchemaAction_NewNode::SpawnNode<UJointEdGraphNode_Connector>(Graph, nullptr, Position, false);
+				}
+				else if (Node.Kind == JointTextNodeKind::Composite)
+				{
+					UJointEdGraphNode_Composite* Composite = FJointSchemaAction_NewNode::SpawnNode<UJointEdGraphNode_Composite>(Graph, nullptr, Position, false);
+					if (Composite && !BindNewGraph(Id, Composite)) return false;
+					Created = Composite;
 				}
 
 				if (!Created)
@@ -798,6 +1072,12 @@ namespace JointTextApplierHelpers
 					Error(FString::Printf(TEXT("[%s] can't be removed."), *CurrentIdByNode.FindRef(Node)));
 					return false;
 				}
+			}
+
+			//The graphs of the removed composite nodes went with them.
+			for (auto It = GraphsById.CreateIterator(); It; ++It)
+			{
+				if (RemovedGraphs.Contains(It.Value())) It.RemoveCurrent();
 			}
 
 			return true;
@@ -936,6 +1216,12 @@ namespace JointTextApplierHelpers
 					FJointPropertyCodec::ImportObjectDelta(EdNode, Node.Ed, &FJointTextWriter::IsEdProperty, ImportContext);
 				}
 
+				if (UJointEdGraphNode_Composite* Composite = Cast<UJointEdGraphNode_Composite>(EdNode);
+					Composite && Node.Pins.IsSet() && (!Current || !Current->Pins.IsSet() || Current->Pins.GetValue() != Node.Pins.GetValue()))
+				{
+					SetCompositePins(Composite, Node.Pins.GetValue());
+				}
+
 				if (EdNode->NodeComment != Node.Comment)
 				{
 					EdNode->Modify();
@@ -967,6 +1253,39 @@ namespace JointTextApplierHelpers
 			return !ImportContext.HasErrors();
 		}
 
+		/**
+		 * Set the pins of a composite node. Pins it keeps (same name and direction) keep their links; its tunnel nodes follow.
+		 */
+		static void SetCompositePins(UJointEdGraphNode_Composite* Composite, const FJointTextPins& Pins)
+		{
+			TArray<FJointEdPinData> NewPinData;
+
+			auto AddPin = [&Composite, &NewPinData](const FString& Name, const EEdGraphPinDirection Direction)
+			{
+				const FName PinName(*Name);
+
+				if (const FJointEdPinData* Existing = Composite->PinData.FindByPredicate([&PinName, Direction](const FJointEdPinData& Data) { return Data.PinName == PinName && Data.Direction == Direction; }))
+				{
+					NewPinData.Add(*Existing);
+					return;
+				}
+
+				FJointEdPinDataSetting Setting;
+				Setting.bAlwaysDisplayNameText = true;
+				NewPinData.Add(FJointEdPinData(PinName, Direction, Setting));
+			};
+
+			for (const FString& Name : Pins.In) AddPin(Name, EGPD_Input);
+			for (const FString& Name : Pins.Out) AddPin(Name, EGPD_Output);
+
+			Composite->Modify();
+			if (UJointEdGraphNode_Tunnel* Entry = Composite->GetInputSink()) Entry->Modify();
+			if (UJointEdGraphNode_Tunnel* Exit = Composite->GetOutputSource()) Exit->Modify();
+
+			Composite->PinData = NewPinData;
+			Composite->UpdatePins();
+		}
+
 		void RefreshGraphs()
 		{
 			for (const TPair<FString, UJointEdGraph*>& Pair : GraphsById)
@@ -980,64 +1299,12 @@ namespace JointTextApplierHelpers
 			}
 		}
 
-		static TArray<UEdGraphPin*, TInlineAllocator<4>> FindPins(UEdGraphNode* Node, const FName& PinName, const EEdGraphPinDirection Direction)
-		{
-			TArray<UEdGraphPin*, TInlineAllocator<4>> Pins;
-			if (UJointEdGraphNode* JointEdNode = Cast<UJointEdGraphNode>(Node))
-			{
-				//A fragment's pins are implemented on its top-level parent.
-				UJointEdGraphNode* Top = JointEdNode->GetParentmostNode();
-				for (const FJointEdPinData& Data : JointEdNode->GetPinDataFromThis())
-				{
-					if (Data.PinName != PinName || Data.Direction != Direction) continue;
-
-					for (UEdGraphPin* Pin : Top->Pins)
-					{
-						if (Pin && Pin->PinId == Data.ImplementedPinId)
-						{
-							Pins.Add(Pin);
-							break;
-						}
-					}
-				}
-				if (!Pins.IsEmpty()) return Pins;
-			}
-
-			for (UEdGraphPin* Pin : Node->Pins)
-			{
-				if (Pin && Pin->PinName == PinName && Pin->Direction == Direction) Pins.Add(Pin);
-			}
-			return Pins;
-		}
-
 		UEdGraphPin* ResolvePin(const FString& NodeId, const FString& PinText, const EEdGraphPinDirection Direction)
 		{
-			UEdGraphNode* Node = NodesById.FindRef(NodeId);
-			if (!Node) return nullptr;
-
-			const auto LiteralPins = FindPins(Node, FName(*PinText), Direction);
-			int32 IndexMarker = INDEX_NONE;
-			if (PinText.FindLastChar(TEXT('#'), IndexMarker))
-			{
-				const FString IndexText = PinText.Mid(IndexMarker + 1);
-				int32 Index = INDEX_NONE;
-				if (LexTryParseString(Index, *IndexText) && Index >= 0)
-				{
-					const auto IndexedPins = FindPins(Node, FName(*PinText.Left(IndexMarker)), Direction);
-					if (IndexedPins.IsValidIndex(Index))
-					{
-						if (LiteralPins.IsEmpty()) return IndexedPins[Index];
-
-						//A literal "Pin#0" only collides with the encoded index of repeated "Pin" names.
-						if (IndexedPins.Num() > 1)
-						{
-							Error(FString::Printf(TEXT("Node [%s] has an ambiguous link endpoint [%s]."), *NodeId, *PinText));
-							return nullptr;
-						}
-					}
-				}
-			}
-			return LiteralPins.Num() == 1 ? LiteralPins[0] : nullptr;
+			FString PinError;
+			UEdGraphPin* Pin = FJointPinNames::ResolvePin(NodesById.FindRef(NodeId), PinText, Direction, &PinError);
+			if (!Pin && !PinError.IsEmpty()) Error(FString::Printf(TEXT("Node [%s]: %s"), *NodeId, *PinError));
+			return Pin;
 		}
 
 		bool ApplyLinks()
@@ -1172,6 +1439,8 @@ namespace JointTextApplierHelpers
 			if (Node.Kind == JointTextNodeKind::Comment) return UEdGraphNode_Comment::StaticClass();
 			if (Node.Kind == JointTextNodeKind::Reroute) return UJointEdGraphNode_Reroute::StaticClass();
 			if (Node.Kind == JointTextNodeKind::Connector) return UJointEdGraphNode_Connector::StaticClass();
+			if (Node.Kind == JointTextNodeKind::Composite) return UJointEdGraphNode_Composite::StaticClass();
+			if (Node.Kind == JointTextNodeKind::Tunnel) return UJointEdGraphNode_Tunnel::StaticClass();
 
 			if (UClass* NodeClass = NodeClasses.FindRef(Id))
 			{
@@ -1302,7 +1571,7 @@ namespace JointTextApplierHelpers
 
 			NodesById = MatchedNodes;
 
-			if (!(CreateTopLevelNodes() && BuildFragmentTrees() && RemoveNodes() && AssignGuidsAndIds() && ApplyProperties())) return false;
+			if (!(RenameGraphs() && CreateTopLevelNodes() && BuildFragmentTrees() && RemoveNodes() && AssignGuidsAndIds() && ApplyProperties())) return false;
 
 			RefreshGraphs();
 

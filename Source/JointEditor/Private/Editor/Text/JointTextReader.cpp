@@ -108,7 +108,7 @@ namespace JointTextReaderHelpers
 		void ReadNode(const FJsonObject& Object, FJointTextNode& OutNode, const FString& ParentPath)
 		{
 			static const TSet<FString> KnownFields = {
-				TEXT("id"), TEXT("kind"), TEXT("class"), TEXT("guid"), TEXT("edClass"), TEXT("graph"),
+				TEXT("id"), TEXT("kind"), TEXT("class"), TEXT("guid"), TEXT("edClass"), TEXT("graph"), TEXT("tunnel"), TEXT("pins"),
 				TEXT("comment"), TEXT("props"), TEXT("ed"), TEXT("layout"), TEXT("fragments")
 			};
 
@@ -137,6 +137,47 @@ namespace JointTextReaderHelpers
 			ReadString(Object, TEXT("class"), OutNode.Class, Path, false);
 			ReadString(Object, TEXT("edClass"), OutNode.EdClass, Path, false);
 			ReadString(Object, TEXT("graph"), OutNode.Graph, Path, false);
+
+			if (!OutNode.Graph.IsEmpty() && OutNode.Kind != JointTextNodeKind::Composite) Error(Path, TEXT("only a composite node has a [graph]."));
+			if (OutNode.Kind == JointTextNodeKind::Composite && OutNode.Graph.IsEmpty()) Error(Path, TEXT("a composite node needs [graph], the id of its sub graph."));
+
+			if (ReadString(Object, TEXT("tunnel"), OutNode.Tunnel, Path, false))
+			{
+				if (OutNode.Kind != JointTextNodeKind::Tunnel) Error(Path, TEXT("only a tunnel node has [tunnel]."));
+				else if (OutNode.Tunnel != JointTextTunnel::Entry && OutNode.Tunnel != JointTextTunnel::Exit) Error(Path, FString::Printf(TEXT("[tunnel] is [%s] or [%s], not [%s]."), JointTextTunnel::Entry, JointTextTunnel::Exit, *OutNode.Tunnel));
+			}
+
+			if (const TSharedPtr<FJsonObject> PinsObject = ReadObject(Object, TEXT("pins"), Path))
+			{
+				const FString PinsPath = Path + TEXT("/pins");
+				CheckKnownFields(*PinsObject, {TEXT("in"), TEXT("out")}, PinsPath);
+
+				if (OutNode.Kind != JointTextNodeKind::Composite) Error(Path, TEXT("only a composite node has [pins]. The pins of the other nodes come from their classes and properties."));
+
+				FJointTextPins Pins;
+				auto ReadNames = [&](const TCHAR* Field, TArray<FString>& OutNames)
+				{
+					const TArray<TSharedPtr<FJsonValue>>* Values = ReadArray(*PinsObject, Field, PinsPath);
+					if (!Values) return;
+
+					for (const TSharedPtr<FJsonValue>& Value : *Values)
+					{
+						FString Name;
+						if (!Value->TryGetString(Name) || Name.IsEmpty() || Name.Contains(TEXT("#")))
+						{
+							Error(PinsPath, FString::Printf(TEXT("[%s] must be pin names: non-empty strings without '#'."), Field));
+							continue;
+						}
+
+						if (OutNames.Contains(Name)) Error(PinsPath, FString::Printf(TEXT("pin [%s] is in [%s] twice."), *Name, Field));
+						OutNames.Add(Name);
+					}
+				};
+
+				ReadNames(TEXT("in"), Pins.In);
+				ReadNames(TEXT("out"), Pins.Out);
+				OutNode.Pins = Pins;
+			}
 			ReadString(Object, TEXT("comment"), OutNode.Comment, Path, false);
 
 			FString GuidText;
@@ -286,6 +327,8 @@ bool FJointTextReader::Read(const FString& Text, FJointTextDocument& OutDocument
 		}
 
 		//Link end points and the composite graphs can only be checked once every node and graph is read.
+		TMap<FString, FString> CompositeOfGraph;
+
 		for (const FJointTextGraph& Graph : OutDocument.Graphs)
 		{
 			for (const FJointTextLink& Link : Graph.Links)
@@ -303,9 +346,26 @@ bool FJointTextReader::Read(const FString& Text, FJointTextDocument& OutDocument
 			{
 				for (const FJointTextNode& Node : Nodes)
 				{
-					if (Node.Kind == JointTextNodeKind::Composite && !GraphIds.Contains(Node.Graph))
+					if (Node.Kind == JointTextNodeKind::Composite && !Node.Graph.IsEmpty())
 					{
-						Reader.Error(TEXT("graphs/") + Graph.Id + TEXT("/") + Node.Id, FString::Printf(TEXT("composite node refers to an unknown graph [%s]."), *Node.Graph));
+						const FString NodePath = TEXT("graphs/") + Graph.Id + TEXT("/") + Node.Id;
+
+						if (!GraphIds.Contains(Node.Graph))
+						{
+							Reader.Error(NodePath, FString::Printf(TEXT("composite node refers to an unknown graph [%s]."), *Node.Graph));
+						}
+						else if (Node.Graph == JointTextFormat::RootGraphId || Node.Graph == Graph.Id)
+						{
+							Reader.Error(NodePath, FString::Printf(TEXT("a composite node can't refer to the graph [%s]."), *Node.Graph));
+						}
+						else if (const FString* Other = CompositeOfGraph.Find(Node.Graph))
+						{
+							Reader.Error(NodePath, FString::Printf(TEXT("the graph [%s] is already the graph of [%s]. A graph has one composite node."), *Node.Graph, **Other));
+						}
+						else
+						{
+							CompositeOfGraph.Add(Node.Graph, Node.Id);
+						}
 					}
 
 					CheckCompositeGraphs(Node.Fragments);
@@ -313,6 +373,14 @@ bool FJointTextReader::Read(const FString& Text, FJointTextDocument& OutDocument
 			};
 
 			CheckCompositeGraphs(Graph.Nodes);
+		}
+
+		for (const FJointTextGraph& Graph : OutDocument.Graphs)
+		{
+			if (Graph.Id != JointTextFormat::RootGraphId && !Graph.Id.IsEmpty() && !CompositeOfGraph.Contains(Graph.Id))
+			{
+				Reader.Error(TEXT("graphs/") + Graph.Id, TEXT("no composite node refers to this graph. A sub graph is the graph of one composite node."));
+			}
 		}
 	}
 

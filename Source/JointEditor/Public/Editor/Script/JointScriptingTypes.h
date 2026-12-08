@@ -7,6 +7,7 @@
 #include "Editor/FileLink/JointFileRoots.h"
 #include "JointScriptingTypes.generated.h"
 
+class UEdGraphNode;
 class UJointFileFormat;
 class UJointManager;
 
@@ -299,4 +300,73 @@ public:
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
 	TSoftClassPtr<UJointFileFormat> Format;
+};
+
+/**
+ * A pin a pin is linked to: the node it belongs to and its name (FJointScriptPin).
+ */
+USTRUCT(BlueprintType)
+struct JOINTEDITOR_API FJointScriptPinLink
+{
+	GENERATED_BODY()
+
+public:
+
+	/** The node the linked pin belongs to (a fragment when the pin comes from one). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	TObjectPtr<UEdGraphNode> Node = nullptr;
+
+	/** The name of the linked pin. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	FString Pin;
+};
+
+/**
+ * A pin of a node, named as the text format names it.
+ */
+USTRUCT(BlueprintType)
+struct JOINTEDITOR_API FJointScriptPin
+{
+	GENERATED_BODY()
+
+public:
+
+	/** The pin's name, with "#index" when the name repeats on the node for the direction ("Out", "Option#1"). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	FString Name;
+
+	/** An output pin; else an input pin. Links go from an output pin to an input pin. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	bool bIsOutput = false;
+
+	/** The pins it is linked to. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	TArray<FJointScriptPinLink> Links;
+};
+
+/**
+ * A node class that nodes were saved with and that can't be loaded: removed, renamed or moved without a redirect.
+ */
+USTRUCT(BlueprintType)
+struct JOINTEDITOR_API FJointMissingNodeClass
+{
+	GENERATED_BODY()
+
+public:
+
+	/** The class's name, ex) JN_OldLine, or BP_Line_C for a Blueprint. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	FString ClassName;
+
+	/** Its package, ex) /Script/MyModule, or /Game/Nodes/BP_Line for a Blueprint. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	FString PackageName;
+
+	/** The Joint managers with nodes of the class (package names). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	TArray<FString> Managers;
+
+	/** How many nodes. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	int32 NodeCount = 0;
 };

@@ -8,7 +8,9 @@
 #include "Editor/Script/JointScriptingTypes.h"
 #include "JointScriptingLibrary.generated.h"
 
+class UEdGraphNode;
 class UJointManager;
+class UJointNodeBase;
 
 /**
  * The Joint scripting operations: Joint managers, joint-text documents, files and their links.
@@ -155,8 +157,61 @@ public:
 	/**
 	 * The saved Joint managers linked to the file, or every linked one when File is empty, from the asset registry (without loading them).
 	 */
-	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Link")
-	static TArray<FJointLinkedManager> FindLinkedManagers(const FString& File);
+		UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Link")
+		static TArray<FJointLinkedManager> FindLinkedManagers(const FString& File);
+
+	public:
+
+		//Pins and links of the nodes of a graph. The pins are named as the text format names them.
+
+		/**
+		 * The pins of a node, with the pins they are linked to. A fragment's pins are its own (the graph shows them on its top level node), and a
+		 * top level node's pins don't include its fragments' pins.
+		 */
+		UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Graph")
+		static TArray<FJointScriptPin> GetNodePins(UEdGraphNode* Node);
+
+		/**
+		 * Link an output pin of a node to an input pin of another node of the same graph. The graph's rules decide, as in the graph editor
+		 * (ex, an input pin that takes one link loses its other link). Already linked is a success.
+		 * @param FromPin, ToPin Pin names as GetNodePins gives them ("Out", "Option#1"). A pin of a fragment is linked with the fragment as the node.
+		 */
+		UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Graph")
+		static FJointScriptResult LinkNodes(UEdGraphNode* From, const FString& FromPin, UEdGraphNode* To, const FString& ToPin);
+
+		/** Break the link from an output pin to an input pin. Not linked is a success. */
+		UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Graph")
+		static FJointScriptResult UnlinkNodes(UEdGraphNode* From, const FString& FromPin, UEdGraphNode* To, const FString& ToPin);
+
+	public:
+
+		//Node classes that can't be loaded, and replacing node classes.
+
+		/**
+		 * The node classes that nodes were saved with and that can't be loaded: a class removed, renamed or moved without a redirect.
+		 * Loads every Joint manager of the project, or only Manager when it is given.
+		 */
+		UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Node Classes")
+		static TArray<FJointMissingNodeClass> GetMissingNodeClasses(UJointManager* Manager = nullptr);
+
+		/**
+		 * Redirect a node class to another class for the whole project (Joint editor settings > Joint Class Name Redirects), so nodes saved with it load
+		 * with the new class and keep the values of the properties of the same names. For a class that was renamed or moved.
+		 * The redirect works for the Joint managers loaded after it: restart the editor, or run the commandlet again, to load the others with it.
+		 * @param OldClass The class the nodes were saved with: PackageName.ClassName (/Script/MyModule.JN_OldLine, /Game/Nodes/BP_Line.BP_Line_C), or a class name for every package.
+		 */
+		UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Node Classes")
+		static FJointScriptResult RedirectNodeClass(const FString& OldClass, TSubclassOf<UJointNodeBase> NewClass);
+
+		/**
+		 * Give the nodes of a class in a Joint manager another class, now. Each node gets a new node instance of NewClass with the values of the properties
+		 * the two classes share, and keeps its guid, its links and its fragments. Nodes whose class can't be loaded are matched by the class name; their values
+		 * can't be read, so they get the defaults of NewClass and a new guid (a redirect keeps both: RedirectNodeClass).
+		 * The Joint manager is compiled and not saved.
+		 * @param OldClass A class path or name (/Script/Joint.JN_Foundation, JN_Foundation), or the name of a class that can't be loaded (GetMissingNodeClasses).
+		 */
+		UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Node Classes")
+		static FJointScriptResult ReplaceNodeClass(UJointManager* Manager, const FString& OldClass, TSubclassOf<UJointNodeBase> NewClass);
 
 public:
 

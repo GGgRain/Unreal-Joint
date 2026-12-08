@@ -42,6 +42,22 @@ namespace JointTextDocumentHelpers
 		if (Node.Guid.IsValid()) Object->SetStringField(TEXT("guid"), Node.Guid.ToString(EGuidFormats::DigitsWithHyphens));
 		if (!Node.EdClass.IsEmpty()) Object->SetStringField(TEXT("edClass"), Node.EdClass);
 		if (!Node.Graph.IsEmpty()) Object->SetStringField(TEXT("graph"), Node.Graph);
+		if (!Node.Tunnel.IsEmpty()) Object->SetStringField(TEXT("tunnel"), Node.Tunnel);
+
+		if (Node.Pins.IsSet())
+		{
+			auto ToValues = [](const TArray<FString>& Names)
+			{
+				TArray<TSharedPtr<FJsonValue>> Values;
+				for (const FString& Name : Names) Values.Add(MakeShared<FJsonValueString>(Name));
+				return Values;
+			};
+
+			TSharedRef<FJsonObject> Pins = MakeShared<FJsonObject>();
+			Pins->SetArrayField(TEXT("in"), ToValues(Node.Pins->In));
+			Pins->SetArrayField(TEXT("out"), ToValues(Node.Pins->Out));
+			Object->SetObjectField(TEXT("pins"), Pins);
+		}
 		if (!Node.Comment.IsEmpty()) Object->SetStringField(TEXT("comment"), Node.Comment);
 		if (HasValues(Node.Props)) Object->SetObjectField(TEXT("props"), Node.Props);
 		if (HasValues(Node.Ed)) Object->SetObjectField(TEXT("ed"), Node.Ed);

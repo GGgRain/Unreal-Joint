@@ -37,6 +37,23 @@ namespace JointTextNodeKind
 	constexpr const TCHAR* Unknown = TEXT("unknown");		// Editor node type the text format doesn't know. Kept for reporting.
 }
 
+/** Which side of its sub graph a tunnel node is. */
+namespace JointTextTunnel
+{
+	constexpr const TCHAR* Entry = TEXT("entry");	// Its outputs are the inputs of the composite node.
+	constexpr const TCHAR* Exit = TEXT("exit");	// Its inputs are the outputs of the composite node.
+}
+
+/** The pins of a composite node, by direction, in order. Its tunnel nodes have the same pins, the other way around. */
+struct FJointTextPins
+{
+	TArray<FString> In;
+	TArray<FString> Out;
+
+	bool operator==(const FJointTextPins& Other) const { return In == Other.In && Out == Other.Out; }
+	bool operator!=(const FJointTextPins& Other) const { return !(*this == Other); }
+};
+
 struct FJointTextLayout
 {
 	double X = 0;
@@ -72,6 +89,12 @@ struct FJointTextNode
 
 	/** Id of the sub graph. Only for the 'composite' kind. */
 	FString Graph;
+
+	/** The pins of a 'composite' node. Unset for the other kinds. */
+	TOptional<FJointTextPins> Pins;
+
+	/** JointTextTunnel::Entry or Exit. Only for the 'tunnel' kind. */
+	FString Tunnel;
 
 	TArray<FJointTextNode> Fragments;
 

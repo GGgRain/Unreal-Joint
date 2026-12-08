@@ -34,7 +34,7 @@ ROOT_GRAPH_ID = "root"
 
 DOCUMENT_FIELDS = {"format", "version", "asset", "props", "graphs"}
 GRAPH_FIELDS = {"id", "nodes", "links"}
-NODE_FIELDS = {"id", "kind", "class", "guid", "edClass", "graph", "comment", "props", "ed", "layout", "fragments"}
+NODE_FIELDS = {"id", "kind", "class", "guid", "edClass", "graph", "tunnel", "pins", "comment", "props", "ed", "layout", "fragments"}
 LINK_FIELDS = {"from", "fromPin", "to", "toPin"}
 LAYOUT_FIELDS = {"x", "y", "w", "h"}
 KINDS = {"node", "manager", "connector", "reroute", "composite", "tunnel", "comment", "unknown"}
@@ -293,6 +293,7 @@ class Validator:
         self.catalog = catalog
         self.report = report
         self.node_ids = {}
+        self.composite_of_graph = {}
 
     # --- values -------------------------------------------------------------------------------------------------------
 
@@ -529,7 +530,7 @@ class Validator:
             self.report.error(path, "unknown kind [%s]." % kind)
             return
 
-        for field in ("class", "guid", "edClass", "graph", "comment"):
+        for field in ("class", "guid", "edClass", "graph", "tunnel", "comment"):
             if field in node and not isinstance(node[field], str):
                 self.report.error(path, "field [%s] must be a string." % field)
 
@@ -582,6 +583,24 @@ class Validator:
 
         if kind == "composite" and not node.get("graph"):
             self.report.error(path, "a composite node needs [graph].")
+        if "graph" in node and kind != "composite":
+            self.report.error(path, "only a composite node has [graph].")
+        if "tunnel" in node and (kind != "tunnel" or node["tunnel"] not in ("entry", "exit")):
+            self.report.error(path, "[tunnel] is [entry] or [exit], on a tunnel node.")
+        pins = node.get("pins")
+        if pins is not None:
+            if kind != "composite":
+                self.report.error(path, "only a composite node has [pins].")
+            elif not isinstance(pins, dict):
+                self.report.error(path, "field [pins] must be an object with the arrays [in] and [out].")
+            else:
+                self.check_fields(pins, {"in", "out"}, path + "/pins")
+                for side in ("in", "out"):
+                    names = pins.get(side, [])
+                    if not isinstance(names, list) or not all(isinstance(name, str) and name and "#" not in name for name in names):
+                        self.report.error(path + "/pins", "[%s] must be pin names: non-empty strings without '#'." % side)
+                    elif len(set(names)) != len(names):
+                        self.report.error(path + "/pins", "a pin name repeats in [%s]." % side)
 
         fragments = node.get("fragments")
         if fragments is not None:
@@ -605,6 +624,17 @@ class Validator:
             pins = entry.get("pins") if entry else None
         elif kind in ("manager", "reroute", "connector"):
             pins = self.catalog.node_kinds.get(kind, {}).get("pins")
+        elif kind == "composite":
+            declared = node.get("pins") if isinstance(node.get("pins"), dict) else {}
+            return {(name, "input") for name in declared.get("in", [])} | {(name, "output") for name in declared.get("out", [])}
+        elif kind == "tunnel":
+            composite = self.composite_of_graph.get(info["graph"])
+            declared = composite.get("pins") if composite and isinstance(composite.get("pins"), dict) else None
+            if declared is None or node.get("tunnel") not in ("entry", "exit"):
+                return None
+            if node["tunnel"] == "entry":
+                return {(name, "output") for name in declared.get("in", [])}
+            return {(name, "input") for name in declared.get("out", [])}
         else:
             pins = None
         if pins is None:
@@ -667,6 +697,13 @@ class Validator:
             return
 
         graph_ids = set()
+        self.composite_of_graph = {}
+        for graph in graphs:
+            for node in (graph.get("nodes") or []) if isinstance(graph, dict) and isinstance(graph.get("nodes"), list) else []:
+                if isinstance(node, dict) and node.get("kind") == "composite" and isinstance(node.get("graph"), str):
+                    if node["graph"] in self.composite_of_graph:
+                        self.report.error("graphs/%s/%s" % (graph.get("id"), node.get("id")), "the graph [%s] already has a composite node." % node["graph"])
+                    self.composite_of_graph[node["graph"]] = node
         for index, graph in enumerate(graphs):
             if not isinstance(graph, dict):
                 self.report.error("graphs", "graphs must be objects.")
@@ -681,6 +718,8 @@ class Validator:
             if index == 0 and graph_id != ROOT_GRAPH_ID:
                 self.report.error("graphs/" + graph_id, "the first graph must be the root graph [%s]." % ROOT_GRAPH_ID)
             self.check_fields(graph, GRAPH_FIELDS, "graphs/" + graph_id)
+            if graph_id != ROOT_GRAPH_ID and graph_id not in self.composite_of_graph:
+                self.report.error("graphs/" + graph_id, "no composite node refers to this graph.")
             self.collect_ids(graph.get("nodes"), graph_id, "graphs/" + graph_id)
 
         if "props" in document:

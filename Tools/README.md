@@ -134,6 +134,23 @@ A batch file is a JSON array of steps. `{"$ref": "<as>"}` is the return value of
 - The commandlet directly: `-run=JointScript -call=<function> -argsfile=<file.json>`, `-batch=<file.json>`, `-list[=<text>]`, `-nosave`, `-continue`, `-report=<file.json>`.
   `-args=<json>` works too, but command lines often drop the quotes of JSON: prefer a file.
 
+Functions for graph edits that a document is too large for, and for node classes (all reached by `-call`, `js.call`, C++ and Blueprint):
+
+| Function | Does |
+|---|---|
+| `GetNodePins(Node)` | The pins of a node with the pins they are linked to, named as documents name them (`Out`, `Option#1`). A fragment's pins are its own. |
+| `LinkNodes(From, FromPin, To, ToPin)`, `UnlinkNodes(...)` | Link or unlink an output pin and an input pin of the same graph, by pin name. The graph's rules decide, as in the editor. Already linked (or not linked) is a success. |
+| `GetMissingNodeClasses([Manager])` | The node classes that nodes were saved with and that can't be loaded (removed, renamed or moved), with the managers and the node count. Loads every manager when none is given. |
+| `RedirectNodeClass(OldClass, NewClass)` | A project redirect (Joint editor settings) for a renamed or moved class: the nodes keep their values and guids. Managers already loaded need a restart (or a new commandlet run). |
+| `ReplaceNodeClass(Manager, OldClass, NewClass)` | Give the nodes of a class in one manager another class now: shared property values, guid, links and fragments are kept. Nodes of a class that can't be loaded get the defaults and a new guid. |
+
+```json
+[
+  {"call": "GetMissingNodeClasses", "as": "missing"},
+  {"call": "RedirectNodeClass", "args": {"OldClass": "/Script/MyModule.JN_OldLine", "NewClass": "JN_Line"}}
+]
+```
+
 In Python: `js.call("AddBaseNode", TargetJointManager="/Game/X/JM_A", NodeClass="JN_Foundation", NodePosition={"X": 0, "Y": 0})` returns the outputs as a dict (nothing is saved:
 `js.save(...)`), and `js.callable_functions()` lists the functions.
 

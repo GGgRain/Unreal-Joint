@@ -14,6 +14,7 @@
 #include "JointEdGraphNode_Tunnel.h"
 #include "JointEdUtils.h"
 #include "JointManager.h"
+#include "Editor/Text/JointPinNames.h"
 #include "Editor/Text/JointPropertyCodec.h"
 #include "Node/JointFragment.h"
 #include "Node/JointNodeBase.h"
@@ -39,6 +40,9 @@ namespace JointTextWriterHelpers
 			TEXT("OutputSourceNode"),
 			TEXT("InputSinkNode"),
 			TEXT("ConnectedNodes"),
+			//The side of a tunnel is written as "tunnel".
+			TEXT("bCanHaveInputs"),
+			TEXT("bCanHaveOutputs"),
 		};
 
 		return Excluded;
@@ -209,6 +213,17 @@ namespace JointTextWriterHelpers
 				if (const UJointEdGraphNode_Composite* Composite = Cast<UJointEdGraphNode_Composite>(JointEdNode))
 				{
 					Node.Graph = Composite->BoundGraph ? Composite->BoundGraph->GetName() : FString();
+
+					FJointTextPins Pins;
+					for (const FJointEdPinData& Data : Composite->PinData)
+					{
+						(Data.Direction == EGPD_Input ? Pins.In : Pins.Out).Add(Data.PinName.ToString());
+					}
+					Node.Pins = Pins;
+				}
+				else if (const UJointEdGraphNode_Tunnel* Tunnel = Cast<UJointEdGraphNode_Tunnel>(JointEdNode))
+				{
+					Node.Tunnel = Tunnel->bCanHaveOutputs ? JointTextTunnel::Entry : JointTextTunnel::Exit;
 				}
 
 				for (UJointEdGraphNode* SubNode : JointEdNode->SubNodes)
@@ -239,60 +254,14 @@ namespace JointTextWriterHelpers
 			return Node;
 		}
 
-		/**
-		 * Pins of the fragments are replicated on their parent-most node. Resolve the node the pin data belongs to, and its pin name.
-		 * Pin names that appear more than once on the same node and direction get a '#index' suffix.
-		 */
+		/** The node the pin belongs to (a fragment when the pin comes from one), and the pin's name (FJointPinNames). */
 		bool ResolvePin(const UEdGraphPin* Pin, FString& OutNodeId, FString& OutPinName) const
 		{
-			UEdGraphNode* PinOwner = Pin->GetOwningNode();
-			UEdGraphNode* DataOwner = PinOwner;
-
-			if (UJointEdGraphNode* JointEdNode = Cast<UJointEdGraphNode>(PinOwner))
-			{
-				TArray<UJointEdGraphNode*> Candidates = {JointEdNode};
-				Candidates.Append(JointEdNode->GetAllSubNodesInHierarchy());
-
-				for (UJointEdGraphNode* Candidate : Candidates)
-				{
-					if (Candidate && Candidate->CheckPinIsOriginatedFromThis(Pin))
-					{
-						DataOwner = Candidate;
-						break;
-					}
-				}
-			}
-
-			const FString* NodeId = EdNodeIds.Find(DataOwner);
+			const FString* NodeId = EdNodeIds.Find(FJointPinNames::GetDataOwner(Pin));
 			if (!NodeId) return false;
 
 			OutNodeId = *NodeId;
-			OutPinName = Pin->PinName.ToString();
-
-			int32 SameNameCount = 0;
-			int32 PinIndex = 0;
-
-			if (UJointEdGraphNode* JointDataOwner = Cast<UJointEdGraphNode>(DataOwner); JointDataOwner && JointDataOwner->CheckPinIsOriginatedFromThis(Pin))
-			{
-				for (const FJointEdPinData& Data : JointDataOwner->GetPinDataFromThis())
-				{
-					if (Data.PinName != Pin->PinName || Data.Direction != Pin->Direction) continue;
-					if (Data.ImplementedPinId == Pin->PinId) PinIndex = SameNameCount;
-					++SameNameCount;
-				}
-			}
-			else
-			{
-				for (const UEdGraphPin* OtherPin : PinOwner->Pins)
-				{
-					if (!OtherPin || OtherPin->PinName != Pin->PinName || OtherPin->Direction != Pin->Direction) continue;
-					if (OtherPin == Pin) PinIndex = SameNameCount;
-					++SameNameCount;
-				}
-			}
-
-			if (SameNameCount > 1) OutPinName += FString::Printf(TEXT("#%d"), PinIndex);
-
+			OutPinName = FJointPinNames::GetPinName(Pin);
 			return true;
 		}
 

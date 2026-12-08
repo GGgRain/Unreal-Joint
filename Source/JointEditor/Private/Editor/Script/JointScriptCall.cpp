@@ -353,7 +353,15 @@ TSharedPtr<FJsonValue> FJointScriptCall::ToJson(const FProperty* Property, const
 		return MakeShared<FJsonValueArray>(Values);
 	}
 
-	return FJsonObjectConverter::UPropertyToJsonValue(const_cast<FProperty*>(Property), ValuePtr);
+	//Objects in structs and containers are written as objects too, so they can be passed back.
+	const FJsonObjectConverter::CustomExportCallback ExportObjects = FJsonObjectConverter::CustomExportCallback::CreateLambda([](FProperty* InnerProperty, const void* InnerValue) -> TSharedPtr<FJsonValue>
+	{
+		const FObjectProperty* InnerObject = CastField<FObjectProperty>(InnerProperty);
+		if (!InnerObject || InnerProperty->IsA<FClassProperty>()) return nullptr;
+		return WriteObject(InnerObject->GetObjectPropertyValue(InnerValue));
+	});
+
+	return FJsonObjectConverter::UPropertyToJsonValue(const_cast<FProperty*>(Property), ValuePtr, 0, 0, &ExportObjects);
 }
 
 bool FJointScriptCall::FromJson(const FProperty* Property, void* ValuePtr, const TSharedPtr<FJsonValue>& Value, FString& OutError)

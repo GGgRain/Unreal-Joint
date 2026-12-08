@@ -57,6 +57,8 @@ Exit codes: 0 = success, 1 = invalid input, drift or format change, 2 = apply, c
 - Keep `id`, `guid` and the text `key` values that are already there. They keep references and translations working. To change a line, change only `$text`.
 - Remove a node from the document to delete it. Reorder `fragments` to change the order they begin in and which one answers first in the next node selection. The fragments of a node begin together, not one after another (see [How a graph plays](#5-how-a-graph-plays)). To play them one after another, put them under a fragment that sequences its fragments, ex) Joint Native's `DF_Sequence`.
 - Don't write values that are equal to the class default. Remove a property to reset it.
+- Sub graphs: add a `composite` node with `graph` and `pins`, and its graph with the `entry` and `exit` tunnel nodes (see [Sub graphs](JointTextFormat.md#sub-graphs)). Remove the composite node to remove its graph.
+- For a single link, or a class that was renamed or removed, call a function by name instead of editing the document: `LinkNodes`, `UnlinkNodes`, `GetNodePins`, `GetMissingNodeClasses`, `RedirectNodeClass`, `ReplaceNodeClass` ([Tools/README.md](../Tools/README.md#calls-by-name-every-function-of-the-scripting-libraries)).
 - Before you finish, check that everything is in sync: `JointScript.ps1 -Op status -Linked` (or `-Path <file>`).
 
 ## 4. Common mistakes

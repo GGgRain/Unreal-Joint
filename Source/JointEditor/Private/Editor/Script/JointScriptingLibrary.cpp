@@ -10,11 +10,14 @@
 #include "JointEdGraph.h"
 #include "JointEdGraphNode.h"
 #include "JointEdUtils.h"
+#include "JointEditorFunctionLibrary.h"
+#include "JointEditorSettings.h"
 #include "JointManager.h"
 #include "JointManagerFactory.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Dom/JsonObject.h"
 #include "Editor/Text/JointCatalogExporter.h"
+#include "Editor/Text/JointPinNames.h"
 #include "Editor/Text/JointPropertyCodec.h"
 #include "Editor/Text/JointTextApplier.h"
 #include "Editor/Text/JointTextDocument.h"
@@ -27,7 +30,10 @@
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
+#include "Node/JointFragment.h"
 #include "Node/JointNodeBase.h"
+#include "ScopedTransaction.h"
+#include "UObject/CoreRedirects.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "UObject/Package.h"
@@ -950,6 +956,357 @@ TArray<FJointLinkedManager> UJointScriptingLibrary::FindLinkedManagers(const FSt
 
 	Linked.Sort([](const FJointLinkedManager& A, const FJointLinkedManager& B) { return A.Asset < B.Asset; });
 	return Linked;
+}
+
+namespace JointScriptingLibraryGraphHelpers
+{
+	FString DescribeNode(const UEdGraphNode* Node)
+	{
+		if (!Node) return TEXT("None");
+
+		const UJointEdGraphNode* JointEdNode = Cast<UJointEdGraphNode>(Node);
+		const UJointNodeBase* Instance = JointEdNode ? JointEdNode->GetCastedNodeInstance() : nullptr;
+		return Instance ? FString::Printf(TEXT("%s (%s)"), *Instance->GetClass()->GetName(), *Instance->GetNodeGuid().ToString(EGuidFormats::DigitsWithHyphens)) : Node->GetName();
+	}
+
+	FString DescribePins(UEdGraphNode* Node, const EEdGraphPinDirection Direction)
+	{
+		TArray<FString> Names;
+		for (UEdGraphPin* Pin : FJointPinNames::GetPins(Node))
+		{
+			if (Pin->Direction == Direction) Names.Add(FJointPinNames::GetPinName(Pin));
+		}
+		return Names.IsEmpty() ? FString(TEXT("none")) : FString::Join(Names, TEXT(", "));
+	}
+
+	/** The output pin From.FromPin and the input pin To.ToPin of the same graph, or a failure that says why not. */
+	bool ResolveLinkPins(UEdGraphNode* From, const FString& FromPin, UEdGraphNode* To, const FString& ToPin, UEdGraphPin*& OutFrom, UEdGraphPin*& OutTo, FJointScriptResult& OutFailure)
+	{
+		if (!From || !To)
+		{
+			OutFailure = FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, TEXT("Both nodes are needed."));
+			return false;
+		}
+
+		auto Resolve = [&OutFailure](UEdGraphNode* Node, const FString& PinName, const EEdGraphPinDirection Direction) -> UEdGraphPin*
+		{
+			FString Error;
+			if (UEdGraphPin* Pin = FJointPinNames::ResolvePin(Node, PinName, Direction, &Error)) return Pin;
+
+			const TCHAR* Side = Direction == EGPD_Output ? TEXT("output") : TEXT("input");
+			OutFailure = FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, Error.IsEmpty()
+				? FString::Printf(TEXT("[%s] has no %s pin [%s]. Its %s pins: %s."), *DescribeNode(Node), Side, *PinName, Side, *DescribePins(Node, Direction))
+				: FString::Printf(TEXT("[%s]: %s"), *DescribeNode(Node), *Error));
+			return nullptr;
+		};
+
+		OutFrom = Resolve(From, FromPin, EGPD_Output);
+		if (!OutFrom) return false;
+
+		OutTo = Resolve(To, ToPin, EGPD_Input);
+		if (!OutTo) return false;
+
+		if (OutFrom->GetOwningNode()->GetGraph() != OutTo->GetOwningNode()->GetGraph())
+		{
+			OutFailure = FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, FString::Printf(TEXT("[%s] and [%s] are in different graphs. Links stay in a graph: link through the tunnel nodes of a sub graph."),
+				*DescribeNode(From), *DescribeNode(To)));
+			return false;
+		}
+
+		return true;
+	}
+
+	UJointManager* GetManager(const UEdGraphNode* Node)
+	{
+		const UJointEdGraph* Graph = Node ? Cast<UJointEdGraph>(Node->GetGraph()) : nullptr;
+		return Graph ? Graph->GetJointManager() : nullptr;
+	}
+
+	/** Every Joint editor node of the Joint manager, the fragments included. */
+	TArray<UJointEdGraphNode*> GetAllNodes(UJointManager* Manager)
+	{
+		TArray<UJointEdGraphNode*> Nodes;
+		for (UJointEdGraph* Graph : UJointEdGraph::GetAllGraphsFrom(Manager))
+		{
+			if (!Graph) continue;
+
+			for (UEdGraphNode* EdNode : Graph->Nodes)
+			{
+				UJointEdGraphNode* JointEdNode = Cast<UJointEdGraphNode>(EdNode);
+				if (!JointEdNode) continue;
+
+				Nodes.Add(JointEdNode);
+				Nodes.Append(JointEdNode->GetAllSubNodesInHierarchy());
+			}
+		}
+		return Nodes;
+	}
+
+	/** A node saved with a node class that can't be loaded. */
+	bool HasMissingClass(UJointEdGraphNode* Node)
+	{
+		return Node && !Node->GetCastedNodeInstance() && !Node->NodeClassData.GetClassName().IsEmpty() && !Node->NodeClassData.GetClass(true);
+	}
+}
+
+TArray<FJointScriptPin> UJointScriptingLibrary::GetNodePins(UEdGraphNode* Node)
+{
+	TArray<FJointScriptPin> Pins;
+
+	for (UEdGraphPin* Pin : FJointPinNames::GetPins(Node))
+	{
+		FJointScriptPin& Entry = Pins.AddDefaulted_GetRef();
+		Entry.Name = FJointPinNames::GetPinName(Pin);
+		Entry.bIsOutput = Pin->Direction == EGPD_Output;
+
+		for (const UEdGraphPin* Linked : Pin->LinkedTo)
+		{
+			if (!Linked) continue;
+
+			FJointScriptPinLink& Link = Entry.Links.AddDefaulted_GetRef();
+			Link.Node = FJointPinNames::GetDataOwner(Linked);
+			Link.Pin = FJointPinNames::GetPinName(Linked);
+		}
+	}
+
+	return Pins;
+}
+
+FJointScriptResult UJointScriptingLibrary::LinkNodes(UEdGraphNode* From, const FString& FromPin, UEdGraphNode* To, const FString& ToPin)
+{
+	using namespace JointScriptingLibraryGraphHelpers;
+
+	UEdGraphPin* OutputPin = nullptr;
+	UEdGraphPin* InputPin = nullptr;
+	FJointScriptResult Failure;
+	if (!ResolveLinkPins(From, FromPin, To, ToPin, OutputPin, InputPin, Failure)) return Failure;
+
+	const FString Description = FString::Printf(TEXT("%s.%s -> %s.%s"), *DescribeNode(From), *FromPin, *DescribeNode(To), *ToPin);
+	FJointScriptResult Result = FJointScriptResult::Success();
+	Result.Manager = GetManager(From);
+
+	if (OutputPin->LinkedTo.Contains(InputPin))
+	{
+		Result.Message = FString::Printf(TEXT("Already linked: %s."), *Description);
+		return Result;
+	}
+
+	const FScopedTransaction Transaction(NSLOCTEXT("JointScripting", "LinkNodes", "Link Joint Nodes"));
+
+	if (!UJointEditorFunctionLibrary::TryMakeConnectionBetweenPins(OutputPin, InputPin) || !OutputPin->LinkedTo.Contains(InputPin))
+	{
+		return FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, FString::Printf(TEXT("The graph doesn't allow the link %s."), *Description));
+	}
+
+	if (Result.Manager) Result.Manager->MarkPackageDirty();
+	Result.Message = FString::Printf(TEXT("Linked %s."), *Description);
+	return Result;
+}
+
+FJointScriptResult UJointScriptingLibrary::UnlinkNodes(UEdGraphNode* From, const FString& FromPin, UEdGraphNode* To, const FString& ToPin)
+{
+	using namespace JointScriptingLibraryGraphHelpers;
+
+	UEdGraphPin* OutputPin = nullptr;
+	UEdGraphPin* InputPin = nullptr;
+	FJointScriptResult Failure;
+	if (!ResolveLinkPins(From, FromPin, To, ToPin, OutputPin, InputPin, Failure)) return Failure;
+
+	const FString Description = FString::Printf(TEXT("%s.%s -> %s.%s"), *DescribeNode(From), *FromPin, *DescribeNode(To), *ToPin);
+	FJointScriptResult Result = FJointScriptResult::Success();
+	Result.Manager = GetManager(From);
+
+	if (!OutputPin->LinkedTo.Contains(InputPin))
+	{
+		Result.Message = FString::Printf(TEXT("Not linked: %s."), *Description);
+		return Result;
+	}
+
+	const FScopedTransaction Transaction(NSLOCTEXT("JointScripting", "UnlinkNodes", "Unlink Joint Nodes"));
+
+	OutputPin->GetOwningNode()->Modify();
+	InputPin->GetOwningNode()->Modify();
+	OutputPin->BreakLinkTo(InputPin);
+	OutputPin->GetOwningNode()->NodeConnectionListChanged();
+	InputPin->GetOwningNode()->NodeConnectionListChanged();
+
+	if (Result.Manager) Result.Manager->MarkPackageDirty();
+	Result.Message = FString::Printf(TEXT("Unlinked %s."), *Description);
+	return Result;
+}
+
+TArray<FJointMissingNodeClass> UJointScriptingLibrary::GetMissingNodeClasses(UJointManager* Manager)
+{
+	using namespace JointScriptingLibraryGraphHelpers;
+
+	TArray<UJointManager*> Managers;
+
+	if (Manager)
+	{
+		Managers.Add(Manager);
+	}
+	else
+	{
+		IAssetRegistry& AssetRegistry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
+		if (IsRunningCommandlet()) AssetRegistry.SearchAllAssets(true);
+		AssetRegistry.WaitForCompletion();
+
+		TArray<FAssetData> AssetDatas;
+		FJointEdUtils::GetAssetOfType<UJointManager>(AssetDatas, true);
+
+		for (const FAssetData& AssetData : AssetDatas)
+		{
+			if (UJointManager* Loaded = Cast<UJointManager>(AssetData.GetAsset())) Managers.Add(Loaded);
+		}
+	}
+
+	TArray<FJointMissingNodeClass> Missing;
+
+	for (UJointManager* Each : Managers)
+	{
+		for (UJointEdGraphNode* Node : GetAllNodes(Each))
+		{
+			if (!HasMissingClass(Node)) continue;
+
+			const FString ClassName = Node->NodeClassData.GetClassName();
+			const FString PackageName = Node->NodeClassData.GetPackageName();
+
+			FJointMissingNodeClass* Entry = Missing.FindByPredicate([&](const FJointMissingNodeClass& Other) { return Other.ClassName == ClassName && Other.PackageName == PackageName; });
+			if (!Entry)
+			{
+				Entry = &Missing.AddDefaulted_GetRef();
+				Entry->ClassName = ClassName;
+				Entry->PackageName = PackageName;
+			}
+
+			++Entry->NodeCount;
+			Entry->Managers.AddUnique(Each->GetPackage()->GetName());
+		}
+	}
+
+	return Missing;
+}
+
+FJointScriptResult UJointScriptingLibrary::RedirectNodeClass(const FString& OldClass, TSubclassOf<UJointNodeBase> NewClass)
+{
+	if (!NewClass) return FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, TEXT("The new class is needed."));
+
+	FString PackageName;
+	FString ClassName = OldClass.TrimStartAndEnd();
+	if (ClassName.Contains(TEXT(".")))
+	{
+		ClassName.Split(TEXT("."), &PackageName, &ClassName, ESearchCase::CaseSensitive, ESearchDir::FromEnd);
+	}
+
+	if (ClassName.IsEmpty() || !FName::IsValidXName(ClassName, INVALID_OBJECTNAME_CHARACTERS))
+	{
+		return FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, FString::Printf(TEXT("[%s] is not a class name or path."), *OldClass));
+	}
+
+	if (NewClass->GetName() == ClassName && (PackageName.IsEmpty() || NewClass->GetOutermost()->GetName() == PackageName))
+	{
+		return FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, TEXT("The old and the new class are the same."));
+	}
+
+	UJointEditorSettings* Settings = UJointEditorSettings::Get();
+	if (!Settings) return FJointScriptResult::Failure(EJointScriptErrorCode::Environment, TEXT("The Joint editor settings are not available."));
+
+	const FCoreRedirectObjectName OldName(FName(*ClassName), NAME_None, PackageName.IsEmpty() ? NAME_None : FName(*PackageName));
+	const FCoreRedirectObjectName NewName(NewClass);
+
+	Settings->AddCoreRedirect(FJointCoreRedirect(OldName, NewName));
+
+	//Packages loaded from now on use it.
+	TArray<FCoreRedirect> Redirects = {FCoreRedirect(ECoreRedirectFlags::Type_Class, OldName, NewName)};
+	FCoreRedirects::AddRedirectList(Redirects, TEXT("JointCoreRedirect"));
+
+	return FJointScriptResult::Success(FString::Printf(TEXT("Redirected node class [%s] to [%s] (Joint editor settings). Joint managers loaded from now on use it; restart the editor, or run the commandlet again, for the ones already loaded."),
+		*OldClass, *NewClass->GetPathName()));
+}
+
+FJointScriptResult UJointScriptingLibrary::ReplaceNodeClass(UJointManager* Manager, const FString& OldClass, TSubclassOf<UJointNodeBase> NewClass)
+{
+	using namespace JointScriptingLibraryGraphHelpers;
+
+	if (!Manager) return JointScriptingLibraryHelpers::NullManager();
+	if (!NewClass || NewClass->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated))
+	{
+		return FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, TEXT("The new class must be a concrete Joint node class."));
+	}
+
+	const FString Old = OldClass.TrimStartAndEnd();
+	auto Matches = [&Old](UJointEdGraphNode* Node)
+	{
+		if (const UJointNodeBase* Instance = Node->GetCastedNodeInstance())
+		{
+			const UClass* Class = Instance->GetClass();
+			return Class->GetPathName() == Old || Class->GetName() == Old || (Old.StartsWith(TEXT("U")) && Class->GetName() == Old.Mid(1));
+		}
+
+		return HasMissingClass(Node) && (Node->NodeClassData.GetClassName() == Old || Node->NodeClassData.GetPackageName() + TEXT(".") + Node->NodeClassData.GetClassName() == Old);
+	};
+
+	TArray<UJointEdGraphNode*> Nodes;
+	for (UJointEdGraphNode* Node : GetAllNodes(Manager))
+	{
+		if (Matches(Node)) Nodes.Add(Node);
+	}
+
+	if (Nodes.IsEmpty())
+	{
+		FJointScriptResult Result = FJointScriptResult::Success(FString::Printf(TEXT("No node of class [%s] in [%s]."), *Old, *Manager->GetPathName()));
+		Result.Manager = Manager;
+		return Result;
+	}
+
+	//Check every node first: nothing changes when one can't take the class.
+	const bool bIsFragmentClass = NewClass->IsChildOf(UJointFragment::StaticClass());
+	for (UJointEdGraphNode* Node : Nodes)
+	{
+		const bool bIsFragment = Node->ParentNode != nullptr;
+		if (bIsFragment != bIsFragmentClass)
+		{
+			return FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, FString::Printf(TEXT("[%s] is a %s, and [%s] is not a %s class."),
+				*DescribeNode(Node), bIsFragment ? TEXT("fragment") : TEXT("top level node"), *NewClass->GetName(), bIsFragment ? TEXT("fragment") : TEXT("base node")));
+		}
+
+		if (!Node->CanReplaceNodeClass() || !Node->CanPerformReplaceNodeClassTo(NewClass))
+		{
+			return FJointScriptResult::Failure(EJointScriptErrorCode::InvalidInput, FString::Printf(TEXT("The editor node of [%s] (%s) doesn't take the class [%s]."),
+				*DescribeNode(Node), *Node->GetClass()->GetName(), *NewClass->GetName()));
+		}
+	}
+
+	int32 LostValues = 0;
+	{
+		const FScopedTransaction Transaction(NSLOCTEXT("JointScripting", "ReplaceNodeClass", "Replace Joint Node Class"));
+		Manager->Modify();
+
+		for (UJointEdGraphNode* Node : Nodes)
+		{
+			Node->Modify();
+			if (!Node->GetCastedNodeInstance()) ++LostValues;
+
+			Node->ReplaceNodeClassTo(NewClass);
+			Node->UpdateNodeClassData();
+
+			//A node whose class couldn't be loaded had no guid to copy.
+			if (const UJointNodeBase* Instance = Node->GetCastedNodeInstance(); Instance && !Instance->GetNodeGuid().IsValid()) Node->SetNodeInstanceGuid(FGuid::NewGuid());
+		}
+
+		for (UJointEdGraph* Graph : UJointEdGraph::GetAllGraphsFrom(Manager))
+		{
+			if (Graph) Graph->NotifyGraphChanged();
+		}
+
+		Manager->MarkPackageDirty();
+	}
+
+	FJointScriptResult Result = Compile(Manager);
+	const FString Replaced = FString::Printf(TEXT("Replaced the class of %d node(s) of [%s] with [%s]%s."), Nodes.Num(), *Manager->GetPathName(), *NewClass->GetName(),
+		LostValues > 0 ? *FString::Printf(TEXT(" (%d had a class that can't be loaded: they have the defaults of the new class and new guids)"), LostValues) : TEXT(""));
+	Result.Message = Replaced + TEXT(" ") + Result.Message;
+	return Result;
 }
 
 TArray<FJointFileRootInfo> UJointScriptingLibrary::GetFileRoots()

@@ -28,7 +28,7 @@ The JSON schema of the structure is `JointScripts/_schema/joint-text.schema.json
 | `version` | yes | Always `1`. |
 | `asset` | yes | Package path of the Joint manager. Applying a document to another asset is refused, unless the apply allows it. |
 | `props` | no | Properties of the Joint manager that differ from the class defaults. |
-| `graphs` | yes | The root graph (`"id": "root"`) first, then the sub graphs of the composite nodes. |
+| `graphs` | yes | The root graph (`"id": "root"`) first, then the sub graphs of the composite nodes (see [Sub graphs](#sub-graphs)). |
 
 An unknown field anywhere in the structure is an error, so a typo can't be silently ignored.
 
@@ -49,7 +49,9 @@ An unknown field anywhere in the structure is an error, so a typo can't be silen
 | `class` | Node instance class path, ex) `/Script/Joint.JN_Foundation` or `/Game/Nodes/DF_Foo.DF_Foo_C`. Required for `node`. |
 | `guid` | Node instance guid. When missing, it is derived from the asset and the id (MD5 of `"<asset>\|<id>"`), so the same document always makes the same guid. |
 | `edClass` | Editor node class. Written only when it differs from the class's default editor node. Changing it on an existing node is not applied (warning). |
-| `graph` | Sub graph id of a `composite` node. |
+| `graph` | Sub graph id of a `composite` node. Required on a composite node, and only on it. |
+| `tunnel` | `entry` or `exit`: the side of its sub graph a `tunnel` node is. |
+| `pins` | The pins of a `composite` node: `{ "in": [names], "out": [names] }`. |
 | `comment` | The node comment, or the text of a `comment` node. |
 | `props` | Node instance properties that differ from the class defaults (see [Values](#values)). |
 | `ed` | Editor node properties that differ from the editor class defaults, ex) `"SlateDetailLevel"`, or `"Direction"` of a connector. Like `layout`, a missing `ed` keeps the node's current values; `"ed": {}` resets them to the defaults. |
@@ -64,7 +66,7 @@ Node kinds:
 | `node` | A Joint node or fragment, with a `class`. A top level node must be a base node class, and an entry of `fragments` must be a fragment class (the catalog's `kind`). |
 | `reroute`, `connector` | Editor-only routing nodes. A connector has one pin that depends on `ed.Direction`. |
 | `comment` | A comment box. |
-| `composite`, `tunnel` | A sub graph and its entry and exit nodes. They can be changed, but not created or removed by text yet. |
+| `composite`, `tunnel` | A node that holds a sub graph, and the entry and exit nodes of that sub graph (see [Sub graphs](#sub-graphs)). |
 | `unknown` | An editor node the format doesn't know. It is kept as it is. |
 
 ## Links
@@ -78,6 +80,37 @@ Node kinds:
 - When a node has several pins with the same name and direction, `#index` is appended in their order, ex) `Option#0`, `Option#1`.
 - Default pins: a foundation node has `In` and `Out`, and the manager has `Start`. The catalog lists the pins each class has when it is placed (`classes[].pins`, `nodeKinds`). Nodes can add pins from their properties. A foundation node hides `Out` when a fragment provides outputs.
 - Links are applied after the nodes, and a link to a missing pin fails the whole apply (it is reverted).
+
+## Sub graphs
+
+A `composite` node holds a sub graph: the graph whose `id` is its `graph`. The sub graph has two `tunnel` nodes, its `entry` and its `exit`.
+The composite node's `pins` are the pins of both sides: an `in` pin is an input of the composite node and an output of the entry, and an `out` pin is an input of the exit and an output of the composite node.
+
+```json
+{ "id": "branch", "kind": "composite", "graph": "Branch", "pins": { "in": ["In"], "out": ["Done", "Fail"] } }
+```
+
+```json
+{
+  "id": "Branch",
+  "nodes": [
+    { "id": "branch.entry", "kind": "tunnel", "tunnel": "entry" },
+    { "id": "branch.exit", "kind": "tunnel", "tunnel": "exit" },
+    { "id": "inside", "class": "/Script/Joint.JN_Foundation" }
+  ],
+  "links": [
+    { "from": "branch.entry", "fromPin": "In", "to": "inside", "toPin": "In" },
+    { "from": "inside", "fromPin": "Out", "to": "branch.exit", "toPin": "Done" }
+  ]
+}
+```
+
+- Every graph but `root` is the sub graph of exactly one composite node. A composite node can't refer to `root` or to the graph it is in. Sub graphs can hold composite nodes.
+- Pin names are not empty, have no `#`, and don't repeat on a side.
+- A new composite node makes its sub graph with its entry and exit. The document lists them with the ids it wants them to have (one tunnel per side). A tunnel can't be added to a graph that already exists, or removed from one.
+- Removing a composite node removes its sub graph and every node in it.
+- Changing a composite node's `graph` to an id that is not in the asset renames its sub graph (the graph's `id` changes with it). Two graphs can't swap names in one apply.
+- Changing `pins` adds and removes the pins of the composite node and its tunnels. Pins that keep their name keep their links.
 
 ## Values
 
