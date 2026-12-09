@@ -64,7 +64,7 @@ Node kinds:
 |---|---|
 | `manager` | The entry node of the root graph. Exactly one, with `"id": "manager"`. Its fragments are the manager fragments. It has no `class` or `props`; the manager's properties are in the document's `props`. |
 | `node` | A Joint node or fragment, with a `class`. A top level node must be a base node class, and an entry of `fragments` must be a fragment class (the catalog's `kind`). |
-| `reroute`, `connector` | Editor-only routing nodes. A connector has one pin that depends on `ed.Direction`. |
+| `reroute`, `connector` | Editor-only routing nodes. Connectors jump across the graph (see [Connectors](#connectors)). |
 | `comment` | A comment box. |
 | `composite`, `tunnel` | A node that holds a sub graph, and the entry and exit nodes of that sub graph (see [Sub graphs](#sub-graphs)). |
 | `unknown` | An editor node the format doesn't know. It is kept as it is. |
@@ -78,8 +78,27 @@ Node kinds:
 - `from` is the node that owns the output pin, and `to` is the node that owns the input pin. Both are in the same graph.
 - When the pin is provided by a fragment, the link names the fragment's id. The editor shows the pin on the top level node, but it still belongs to the fragment.
 - When a node has several pins with the same name and direction, `#index` is appended in their order, ex) `Option#0`, `Option#1`.
-- Default pins: a foundation node has `In` and `Out`, and the manager has `Start`. The catalog lists the pins each class has when it is placed (`classes[].pins`, `nodeKinds`). Nodes can add pins from their properties. A foundation node hides `Out` when a fragment provides outputs.
+- Default pins: a foundation node has `In` and `Out`, and the manager has `Start`. The catalog lists the pins each class has when it is placed (`classes[].pins`, `nodeKinds`). Nodes can add pins from their properties. A foundation node hides `Out` when a fragment provides outputs (ex, a select's `Out`, a branch's `True`); with `"ed": { "bMakeOutputPinAlways": true }` it keeps `Out` as well, for the way out when no fragment answers.
 - Links are applied after the nodes, and a link to a missing pin fails the whole apply (it is reverted).
+
+## Connectors
+
+Connectors replace a long wire with a jump. An output connector and the input connectors that share its `ed.ConnectorGuid` work as one wire: a link into any of the input connectors leads to the node the output connector links to.
+
+```json
+{ "id": "hub", "kind": "connector", "ed": { "ConnectorGuid": "6A1F2C3D-0000-4000-8000-00000000A001", "ConnectorName": "Hub" } },
+{ "id": "hub.from.end", "kind": "connector", "ed": { "Direction": "EGPD_Input", "ConnectorGuid": "6A1F2C3D-0000-4000-8000-00000000A001" } }
+```
+
+```json
+{ "from": "end", "fromPin": "Out", "to": "hub.from.end", "toPin": "In" },
+{ "from": "hub", "fromPin": "Out", "to": "start", "toPin": "In" }
+```
+
+- The output connector has no `Direction` (it is the default) and one `Out` pin. An input connector has `"Direction": "EGPD_Input"` and one `In` pin.
+- Give each output connector a new guid of your own; any unique guid works. Its input connectors repeat it. Several input connectors can share one output connector.
+- `ConnectorName` is the label the graph editor shows on the output connector and its inputs. It is cosmetic.
+- Connectors are loops' usual way back: the last node of a loop links to an input connector, and the output connector links to the first node.
 
 ## Sub graphs
 
@@ -134,7 +153,11 @@ A property that is missing from `props` keeps, or goes back to, its class defaul
 | TMap | object for string-like keys, else an array of `{ "key": ..., "value": ... }` |
 | anything else | `{ "$export": "<Unreal export text>" }`, which also works for every type above |
 
-Only properties with an edit specifier (`EditAnywhere`, `EditDefaultsOnly`, `EditInstanceOnly`) appear in documents, except `EditConst`, `Transient` and `Deprecated` ones. A `VisibleAnywhere` property is never written. That suits connection-derived properties, which links describe.
+Documents have the properties that the details panel lets you edit on a node: those with `EditAnywhere` or `EditInstanceOnly` (in Blueprint, variables that are Instance Editable), except `EditConst` (Read Only), `Transient` and `Deprecated` ones.
+
+- A `VisibleAnywhere` property is never written. That suits connection-derived properties, which links describe.
+- A property edited on the class only (`EditDefaultsOnly`, or a Blueprint variable that is not Instance Editable) is not written either: a node can't have its own value. Documents written before Joint 2.14 may still have such values. They are ignored with a warning; remove them. The catalog lists these properties in `classDefaultOnly`.
+- Some older classes fill an editable property from their links. The links win: after the apply, the property has the nodes of the links, whatever the document says, and the apply warns about it. Write the link, and leave the property out.
 
 A node pointer (`FJointNodePointer`) can accept only some exact classes. The catalog lists them in `allowedClasses` and `disallowedClasses`.
 

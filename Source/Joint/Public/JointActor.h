@@ -199,6 +199,14 @@ private:
 	 */
 	UPROPERTY(Transient)
 	bool bIsProcessingExecutionQueue = false;
+
+	/**
+	 * Where EnqueueExecutionElement puts an element while an element of the queue is processed: right after the elements that one has
+	 * queued already, ahead of the elements that were waiting before it. INDEX_NONE (no element is processed): at the end.
+	 * This keeps the order of the calls the queue stands for: a node's sub nodes begin (and end) depth first, as a call of each would,
+	 * ex) b[f1[f1a, f1b], f2[f2a]] begins b f1 f1a f1b f2 f2a.
+	 */
+	int32 ExecutionInsertIndex = INDEX_NONE;
 	
 private:
 	

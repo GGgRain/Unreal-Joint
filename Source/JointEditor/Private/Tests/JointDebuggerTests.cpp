@@ -448,6 +448,54 @@ bool FJointDebuggerOutsidePIETest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointPlaybackBeginOrderTest, "Joint.Editor.Playback.FragmentBeginOrder", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+/**
+ * The order in which the fragments of a base node begin by default, without a fragment that sequences its fragments:
+ * depth first, as in 2.11 where each begin was a call. The begin requests go through the actor's execution queue, and what an element
+ * queues runs before the elements that were waiting (AJointActor::ExecutionInsertIndex), so the queue keeps that order.
+ */
+bool FJointPlaybackBeginOrderTest::RunTest(const FString& Parameters)
+{
+	using namespace JointDebuggerTests;
+
+	const FString Fragment = UJointScriptingTestFragment::StaticClass()->GetPathName();
+	UJointManager* Manager = CreateManager(TEXT("JM_FragmentBeginOrder"));
+	const FString Document = FString::Printf(TEXT(R"JSON({ "format": "joint-text", "version": 1, "asset": "%s", "graphs": [{ "id": "root", "nodes": [
+		{ "id": "manager", "kind": "manager" },
+		{ "id": "b", "class": "/Script/Joint.JN_Foundation", "fragments": [
+			{ "id": "f1", "class": "%s", "fragments": [ { "id": "f1a", "class": "%s" }, { "id": "f1b", "class": "%s" } ] },
+			{ "id": "f2", "class": "%s", "fragments": [ { "id": "f2a", "class": "%s" } ] }
+		] }
+	], "links": [ { "from": "manager", "fromPin": "Start", "to": "b", "toPin": "In" } ] }] })JSON"),
+		*Manager->GetPackage()->GetName(), *Fragment, *Fragment, *Fragment, *Fragment, *Fragment);
+
+	const FJointScriptResult Applied = UJointScriptingLibrary::ApplyText(Manager, Document, FJointApplyOptions());
+	if (!TestTrue(TEXT("The document is applied: ") + Applied.Message, Applied.bSucceeded)) { DestroyManager(Manager); return false; }
+
+	{
+		FStandaloneWorld World;
+		AJointActor* Actor = World.Play(Manager);
+		if (!TestNotNull(TEXT("A Joint actor"), Actor)) { DestroyManager(Manager); return false; }
+
+		UJointDebuggerTestTrace* Trace = MakeTrace(Manager, Actor);
+		Actor->StartJoint();
+
+		TArray<FString> Begins;
+		for (const FString& Event : Trace->Events) if (Event.StartsWith(TEXT("begin:"))) Begins.Add(Event.RightChop(6));
+
+		const FString Order = FString::Join(Begins, TEXT(" "));
+		AddInfo(TEXT("Begin order: ") + Order);
+		AddInfo(TEXT("Events: ") + FString::Join(Trace->Events, TEXT(" ")));
+		TestEqual(TEXT("Depth first: a fragment's own fragments begin before its next sibling"), Order, FString(TEXT("b f1 f1a f1b f2 f2a")));
+
+		ReleaseTrace(Trace);
+	}
+
+	DestroyManager(Manager);
+	return true;
+}
+
 #if JOINT_WITH_NET_TEST_WORLDS
 namespace JointDebuggerTests
 {

@@ -50,7 +50,8 @@ Link an asset when its document should be the source of truth: `JointScript.ps1 
 
 - Give every node an `id` that is unique in the document. `guid` and `layout` can be left out: guids are derived from the asset and the id, and nodes without a layout are placed automatically.
 - A text value can be a plain string: `"Text": "Hello"`. The apply gives it a text key, and keeps that key when only the source string changes later.
-- `props` only lists the values that differ from the class defaults.
+- `props` only lists the values that differ from the class defaults. `describe` shows each default after `=` (the catalog's `default`).
+- `describe` shows the whole class and property comments: the catalog's `description` is their first line, `details` the whole comment when it has more. What a node does while it plays is usually after the first line.
 - A link names the node that owns the pin. For a pin that a fragment provides, that is the fragment's id. `describe` and the catalog list the pins a node has when it is placed. Some nodes add pins from their properties.
 - A node pointer property can accept only some exact classes. `describe` shows this as `accepts only`.
 - The manager node `{"id": "manager", "kind": "manager"}` must stay in the root graph. The Joint manager's own properties go in the document's `props`.

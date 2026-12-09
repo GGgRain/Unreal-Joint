@@ -45,6 +45,8 @@ public:
 
 	void Error(const FString& Message) { Messages.Emplace(EJointScriptMessageSeverity::Error, Message); }
 
+	void Warning(const FString& Message) { Messages.Emplace(EJointScriptMessageSeverity::Warning, Message); }
+
 	bool HasErrors() const { return Messages.ContainsByPredicate([](const FJointScriptMessage& Msg) { return Msg.Severity == EJointScriptMessageSeverity::Error; }); }
 };
 
@@ -67,8 +69,16 @@ public:
 	/**
 	 * Whether the property is an authored, editable value of a node instance or an instanced sub object.
 	 * VisibleAnywhere properties are excluded because Joint derives them from the graph (ex, NextNode, SubNodes, NodeGuid).
+	 * Properties that are edited on the class only (EditDefaultsOnly, or Blueprint variables that are not Instance Editable) are excluded,
+	 * as the details panel of a node hides them.
 	 */
 	static bool IsEditableInstanceProperty(const FProperty* Property);
+
+	/**
+	 * Whether the property is edited on the class only (EditDefaultsOnly, or a Blueprint variable that is not Instance Editable).
+	 * Documents written before Joint 2.14 may still have them: the import ignores them with a warning.
+	 */
+	static bool IsClassDefaultOnlyProperty(const FProperty* Property);
 
 	/**
 	 * Write the properties of Object that pass the filter and differ from Baseline. Baseline must be of the same class or a parent class.

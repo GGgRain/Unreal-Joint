@@ -357,4 +357,36 @@ bool FJointScriptingCatalogPinsTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointScriptingCatalogDetailsTest, "Joint.Editor.Scripting.CatalogDescribesDetails", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+/**
+ * The catalog gives the first line of a class or property comment as "description", and the whole comment as "details" when it has more:
+ * what a node does while it plays is often written after the first line, and the editor's node description shows all of it.
+ */
+bool FJointScriptingCatalogDetailsTest::RunTest(const FString& Parameters)
+{
+	const TSharedRef<FJsonObject> Entry = FJointCatalogExporter::DescribeNodeClass(UJointScriptingTestFragment_Properties::StaticClass());
+
+	TestEqual(TEXT("Class description: the first line"), Entry->GetStringField(TEXT("description")), FString(TEXT("Holds one property of each main encoding of the text format.")));
+	FString Details;
+	TestTrue(TEXT("Class details"), Entry->TryGetStringField(TEXT("details"), Details));
+	TestTrue(TEXT("Class details: the whole comment"), Details.StartsWith(TEXT("Holds one property")) && Details.EndsWith(TEXT("It is pending as soon as it begins.")));
+
+	const TSharedPtr<FJsonObject>* IntValue = nullptr;
+	for (const TSharedPtr<FJsonValue>& Property : Entry->GetArrayField(TEXT("properties")))
+	{
+		if (Property->AsObject()->GetStringField(TEXT("name")) == TEXT("IntValue")) IntValue = &Property->AsObject();
+	}
+	if (!TestNotNull(TEXT("IntValue in the catalog"), IntValue)) return false;
+
+	TestEqual(TEXT("Property description: the first line"), (*IntValue)->GetStringField(TEXT("description")), FString(TEXT("A whole number.")));
+	FString PropertyDetails;
+	TestTrue(TEXT("Property details: the whole comment"), (*IntValue)->TryGetStringField(TEXT("details"), PropertyDetails) && PropertyDetails.EndsWith(TEXT("Read when the node begins.")));
+
+	const TSharedRef<FJsonObject> OneLine = FJointCatalogExporter::DescribeNodeClass(UJointScriptingTestFragment_EditableLinks::StaticClass());
+	TestFalse(TEXT("No details when the comment is one line"), OneLine->HasField(TEXT("details")));
+
+	return true;
+}
+
 #endif

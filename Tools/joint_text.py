@@ -7,7 +7,7 @@ Commands:
   validate FILE...        Check documents against the text format and the catalog (classes, properties, value types, references, pins).
   format FILE... [--check] Rewrite documents in the canonical form the editor writes (tabs, LF). --check only reports the files that differ.
   classes [--kind K] [--filter TEXT]   List the node classes of the catalog.
-  describe CLASS          Show a node class: its properties, value types and default pins. CLASS is a path, a class name or a part of it.
+  describe CLASS          Show a node class: its properties, value types, class defaults (= value) and default pins. CLASS is a path, a class name or a part of it.
   new ASSET [--out FILE]  Print (or write) an empty document for a new Joint manager, ex) /Game/Narrative/JM_Greeting
 
 The catalog is JointScripts/_schema/joint-catalog.json, written by the editor (-run=JointScript -op=catalog).
@@ -446,7 +446,7 @@ class Validator:
         if disallowed and node_class in disallowed:
             self.report.error(path + ".Node", "this node pointer doesn't accept [%s]." % node_class)
 
-    def check_properties(self, properties, values, path, owner):
+    def check_properties(self, properties, values, path, owner, class_default_only=()):
         if values is None:
             return
         if not isinstance(values, dict):
@@ -457,6 +457,9 @@ class Validator:
             if name.startswith("$"):
                 continue
             prop = by_name.get(name)
+            if prop is None and name in class_default_only:
+                self.report.warning("%s.%s" % (path, name), "%s edits [%s] on the class only (not Instance Editable): the value is ignored. Remove it." % (owner, name))
+                continue
             if prop is None:
                 close = difflib.get_close_matches(name, list(by_name), n=1, cutoff=0.6)
                 hint = " Did you mean [%s]?" % close[0] if close else ""
@@ -576,7 +579,7 @@ class Validator:
                         self.report.error(path, "[%s] is not a fragment class. Only fragments can be attached." % class_path)
                     if not is_fragment and entry.get("kind") == "fragment":
                         self.report.error(path, "[%s] is a fragment class. Attach it under a node's [fragments]." % class_path)
-                    self.check_properties(entry.get("properties", []), node.get("props"), path + "/props", class_path.rsplit(".", 1)[-1])
+                    self.check_properties(entry.get("properties", []), node.get("props"), path + "/props", class_path.rsplit(".", 1)[-1], entry.get("classDefaultOnly", ()))
         elif "props" in node:
             hint = " Put the Joint manager properties in the document's [props]." if kind == "manager" else ""
             self.report.error(path, "a [%s] node has no node instance properties.%s" % (kind, hint))
@@ -854,8 +857,9 @@ def command_describe(args):
             print(json.dumps(entry, indent=2, ensure_ascii=False))
             continue
         print("%s  (%s%s)" % (entry["class"], entry.get("kind"), ", abstract" if entry.get("abstract") else ""))
-        if entry.get("description"):
-            print("  %s" % entry["description"])
+        # "details" is the whole class comment (what the node does while it plays is often after the first line), "description" its first line.
+        for text_line in (entry.get("details") or entry.get("description") or "").splitlines():
+            print("  %s" % text_line.rstrip())
         if entry.get("edClass"):
             print("  editor node: %s" % entry["edClass"])
         if "pins" in entry:
@@ -870,9 +874,21 @@ def command_describe(args):
                 line += "  (accepts only: %s)" % ", ".join(path.rsplit(".", 1)[-1] for path in prop["allowedClasses"])
             if prop.get("disallowedClasses"):
                 line += "  (refuses: %s)" % ", ".join(path.rsplit(".", 1)[-1] for path in prop["disallowedClasses"])
+            if "default" in prop:
+                default = json.dumps(prop["default"], ensure_ascii=False)
+                line += "  = %s" % (default if len(default) <= 60 else default[:57] + "...")
             if prop.get("description"):
                 line += "  - %s" % prop["description"]
             print(line)
+            # The rest of a property comment, under its line.
+            details = prop.get("details", "").splitlines()
+            if details and details[0].strip() == prop.get("description", "").strip():
+                details = details[1:]
+            for text_line in details:
+                if text_line.strip():
+                    print("        %s" % text_line.strip())
+        if entry.get("classDefaultOnly"):
+            print("  edited on the class only (not in documents): %s" % ", ".join(entry["classDefaultOnly"]))
         print()
     return EXIT_SUCCESS
 

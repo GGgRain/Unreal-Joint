@@ -31,6 +31,11 @@ public:
 	static TArray<TSharedPtr<FJsonValue>> DescribeDefaultPins(UClass* NodeClass);
 
 	/**
+	 * The catalog entry of one node class (an item of "classes"): description and details, pins, properties, class defaults.
+	 */
+	static TSharedRef<FJsonObject> DescribeNodeClass(UClass* NodeClass);
+
+	/**
 	 * Pins of the node kinds without a node class (manager, reroute, connector, composite). The catalog's "nodeKinds".
 	 */
 	static TSharedRef<FJsonObject> DescribeNodeKinds();

@@ -502,6 +502,13 @@ bool FJointPropertyCodec::IsEditableInstanceProperty(const FProperty* Property)
 {
 	return Property
 		&& Property->HasAnyPropertyFlags(CPF_Edit)
+		&& !Property->HasAnyPropertyFlags(CPF_DisableEditOnInstance | CPF_EditConst | CPF_Transient | CPF_Deprecated);
+}
+
+bool FJointPropertyCodec::IsClassDefaultOnlyProperty(const FProperty* Property)
+{
+	return Property
+		&& Property->HasAllPropertyFlags(CPF_Edit | CPF_DisableEditOnInstance)
 		&& !Property->HasAnyPropertyFlags(CPF_EditConst | CPF_Transient | CPF_Deprecated);
 }
 
@@ -668,16 +675,16 @@ namespace JointPropertyCodecImportHelpers
 				CurrentKey = FTextInspector::GetKey(CurrentText).Get(FString());
 			}
 
+			const bool bKeyFromDocument = !Key.IsEmpty();
+			const FString DerivedKey = FJointPropertyCodec::MakeDeterministicGuid(Context.AssetPath + TEXT("|") + Context.CurrentNodeId + TEXT("|") + Path).ToString(EGuidFormats::Digits);
+
 			if (Key.IsEmpty() && !CurrentKey.IsEmpty())
 			{
 				Key = CurrentKey;
 				if (Namespace.IsEmpty()) Namespace = CurrentNamespace;
 			}
 
-			if (Key.IsEmpty())
-			{
-				Key = FJointPropertyCodec::MakeDeterministicGuid(Context.AssetPath + TEXT("|") + Context.CurrentNodeId + TEXT("|") + Path).ToString(EGuidFormats::Digits);
-			}
+			if (Key.IsEmpty()) Key = DerivedKey;
 
 			UPackage* Package = Owner ? Owner->GetPackage() : nullptr;
 			const FString PackageNamespace = Package && !Context.bSkipTextIdRules ? TextNamespaceUtil::EnsurePackageNamespace(Package) : FString();
@@ -699,6 +706,21 @@ namespace JointPropertyCodecImportHelpers
 			FString StableNamespace;
 			FString StableKey;
 			FJointEdUtils::JointText_StaticStableTextIdWithObj(Owner, EditAction, Source, ProposedNamespace, Key, StableNamespace, StableKey);
+
+			//A key the property had but the document didn't name can be shared with other texts, ex) the key of a class default text
+			//that every new node starts with. A new source can't keep it: the text gets the key derived from its place instead.
+			if ((StableKey != Key || StableNamespace != ProposedNamespace) && !bKeyFromDocument && Key != DerivedKey)
+			{
+				Key = DerivedKey;
+				const FString DerivedNamespace = TextNamespaceUtil::BuildFullNamespace(Namespace, PackageNamespace, true);
+				FJointEdUtils::JointText_StaticStableTextIdWithObj(Owner, IEditableTextProperty::ETextPropertyEditAction::EditedKey, Source, DerivedNamespace, Key, StableNamespace, StableKey);
+
+				if (StableKey == Key && StableNamespace == DerivedNamespace)
+				{
+					OutText = FText::ChangeKey(FTextKey(StableNamespace), FTextKey(StableKey), FText::FromString(Source));
+					return true;
+				}
+			}
 
 			if (StableKey != Key || StableNamespace != ProposedNamespace)
 			{
@@ -1254,9 +1276,20 @@ namespace JointPropertyCodecImportHelpers
 			{
 				const FProperty* Property = *It;
 
-				if (!Filter(Property)) continue;
-
 				const FString Path = PathPrefix.IsEmpty() ? Property->GetName() : PathPrefix + TEXT(".") + Property->GetName();
+
+				if (!Filter(Property))
+				{
+					//Older documents may have values of properties that are edited on the class only. The value is not applied, and not an error.
+					if (FJointPropertyCodec::IsClassDefaultOnlyProperty(Property) && Json.HasField(Property->GetName()))
+					{
+						ConsumedKeys.Add(Property->GetName());
+						Context.Warning(FString::Printf(TEXT("[%s] %s: ignored. The property is edited on the class only (not Instance Editable), so a node can't have its own value. Remove it from the document."), *Context.CurrentNodeId, *Path));
+					}
+
+					continue;
+				}
+
 				ImportOrResetProperty(Property, Object, Baseline, Json, Object, Path, ConsumedKeys);
 			}
 

@@ -810,4 +810,201 @@ bool FJointTextApplyReferenceReplacementTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointTextApplyClassDefaultOnlyTest, "Joint.Editor.Scripting.Apply.ClassDefaultOnlyProperties", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+/**
+ * Properties edited on the class only (EditDefaultsOnly, Blueprint variables that are not Instance Editable) are not part of the text, as the details panel
+ * of a node hides them. An older document that sets one applies with a warning, and the value is not applied.
+ */
+bool FJointTextApplyClassDefaultOnlyTest::RunTest(const FString& Parameters)
+{
+	using namespace JointTextApplyTests;
+
+	const FProperty* DefaultsOnly = UJointScriptingTestFragment_Properties::StaticClass()->FindPropertyByName(TEXT("DefaultsOnlyValue"));
+	TestFalse(TEXT("Not an editable instance property"), FJointPropertyCodec::IsEditableInstanceProperty(DefaultsOnly));
+	TestTrue(TEXT("A class default only property"), FJointPropertyCodec::IsClassDefaultOnlyProperty(DefaultsOnly));
+	TestFalse(TEXT("An EditAnywhere property is not class default only"),
+		FJointPropertyCodec::IsClassDefaultOnlyProperty(UJointScriptingTestFragment_Properties::StaticClass()->FindPropertyByName(TEXT("IntValue"))));
+
+	UJointManager* Manager = CreateManager(TEXT("JM_ClassDefaultOnly"));
+	const FString Document = FString::Printf(TEXT(R"JSON({
+		"format": "joint-text", "version": 1, "asset": "%s",
+		"graphs": [{ "id": "root", "nodes": [
+			{ "id": "manager", "kind": "manager" },
+			{ "id": "greet", "class": "%s", "fragments": [ { "id": "greet.line", "class": "%s", "props": { "IntValue": 3, "DefaultsOnlyValue": 9 } } ] }
+		] }]
+	})JSON"), *Manager->GetPackage()->GetName(), *UJN_Foundation::StaticClass()->GetPathName(), *UJointScriptingTestFragment_Properties::StaticClass()->GetPathName());
+
+	FString Plan;
+	const FJointScriptResult Result = ApplyText(Manager, Document, FJointTextApplyOptions(), Plan);
+	if (!TestTrue(TEXT("Apply succeeds: ") + DescribeMessages(Result), Result.bSucceeded)) { DestroyManager(Manager); return false; }
+
+	TestEqual(TEXT("One warning names the property"), Result.Messages.FilterByPredicate([](const FJointScriptMessage& Message)
+	{
+		return Message.Severity == EJointScriptMessageSeverity::Warning && Message.Message.Contains(TEXT("DefaultsOnlyValue"));
+	}).Num(), 1);
+
+	for (UJointNodeBase* Node : Manager->Nodes)
+	{
+		for (UJointNodeBase* SubNode : Node ? Node->SubNodes : TArray<TObjectPtr<UJointNodeBase>>())
+		{
+			if (const UJointScriptingTestFragment_Properties* Fragment = Cast<UJointScriptingTestFragment_Properties>(SubNode))
+			{
+				TestEqual(TEXT("The editable value is applied"), Fragment->IntValue, 3);
+				TestEqual(TEXT("The class default only value is not applied"), Fragment->DefaultsOnlyValue, 0);
+			}
+		}
+	}
+
+	TestFalse(TEXT("Exports don't write it"), Export(Manager).Contains(TEXT("DefaultsOnlyValue")));
+
+	DestroyManager(Manager);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointTextApplyLinkDerivedPropertiesTest, "Joint.Editor.Scripting.Apply.LinkDerivedProperties", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+/**
+ * A node that fills an editable property from its links: the links win over the value in the document, and the apply warns about it,
+ * both when the document writes a different value and when it writes only the links (exports would write the value again).
+ */
+bool FJointTextApplyLinkDerivedPropertiesTest::RunTest(const FString& Parameters)
+{
+	using namespace JointTextApplyTests;
+
+	const FString Foundation = UJN_Foundation::StaticClass()->GetPathName();
+	const FString Fragment = UJointScriptingTestFragment_EditableLinks::StaticClass()->GetPathName();
+
+	auto MakeDocument = [&](UJointManager* Manager, const FString& Props)
+	{
+		return FString::Printf(TEXT(R"JSON({
+			"format": "joint-text", "version": 1, "asset": "%s",
+			"graphs": [{ "id": "root", "nodes": [
+				{ "id": "manager", "kind": "manager" },
+				{ "id": "a", "class": "%s", "fragments": [ { "id": "a.next", "class": "%s"%s } ] },
+				{ "id": "b", "class": "%s" },
+				{ "id": "c", "class": "%s" }
+			], "links": [
+				{ "from": "manager", "fromPin": "Start", "to": "a", "toPin": "In" },
+				{ "from": "a.next", "fromPin": "Next", "to": "b", "toPin": "In" }
+			] }]
+		})JSON"), *Manager->GetPackage()->GetName(), *Foundation, *Fragment, *Props, *Foundation, *Foundation);
+	};
+
+	auto CountWarnings = [](const FJointScriptResult& Result, const FString& Text)
+	{
+		return Result.Messages.FilterByPredicate([&Text](const FJointScriptMessage& Message)
+		{
+			return Message.Severity == EJointScriptMessageSeverity::Warning && Message.Message.Contains(TEXT("NextNodes")) && Message.Message.Contains(Text);
+		}).Num();
+	};
+
+	auto FindFragment = [](UJointManager* Manager) -> UJointScriptingTestFragment_EditableLinks*
+	{
+		for (UJointNodeBase* Node : Manager->Nodes)
+		{
+			for (UJointNodeBase* SubNode : Node ? Node->SubNodes : TArray<TObjectPtr<UJointNodeBase>>())
+			{
+				if (UJointScriptingTestFragment_EditableLinks* Found = Cast<UJointScriptingTestFragment_EditableLinks>(SubNode)) return Found;
+			}
+		}
+		return nullptr;
+	};
+
+	FString Plan;
+
+	//Only the link: the value is filled from it, and the warning asks the class to make it VisibleAnywhere.
+	UJointManager* LinksOnly = CreateManager(TEXT("JM_LinkDerivedLinksOnly"));
+	const FJointScriptResult LinksOnlyResult = ApplyText(LinksOnly, MakeDocument(LinksOnly, TEXT("")), FJointTextApplyOptions(), Plan);
+	TestTrue(TEXT("Links only: apply succeeds: ") + DescribeMessages(LinksOnlyResult), LinksOnlyResult.bSucceeded);
+	TestEqual(TEXT("Links only: warns once"), CountWarnings(LinksOnlyResult, TEXT("VisibleAnywhere")), 1);
+	const UJointScriptingTestFragment_EditableLinks* LinksOnlyFragment = FindFragment(LinksOnly);
+	TestTrue(TEXT("Links only: the link fills the value"), LinksOnlyFragment && LinksOnlyFragment->NextNodes.Nodes.Num() == 1);
+
+	//A value that disagrees with the links: the links win.
+	UJointManager* Disagrees = CreateManager(TEXT("JM_LinkDerivedDisagrees"));
+	const FJointScriptResult DisagreesResult = ApplyText(Disagrees, MakeDocument(Disagrees, TEXT(R"(, "props": { "NextNodes": { "Nodes": [ { "$node": "c" } ] } })")), FJointTextApplyOptions(), Plan);
+	TestTrue(TEXT("Disagrees: apply succeeds: ") + DescribeMessages(DisagreesResult), DisagreesResult.bSucceeded);
+	TestEqual(TEXT("Disagrees: warns once"), CountWarnings(DisagreesResult, TEXT("write the link")), 1);
+	const FString DisagreesExport = Export(Disagrees);
+	TestTrue(TEXT("Disagrees: the link wins"), DisagreesExport.Contains(TEXT("\"$node\": \"b\"")) && !DisagreesExport.Contains(TEXT("\"$node\": \"c\"")));
+
+	//The value that the links make: nothing to warn about.
+	UJointManager* Agrees = CreateManager(TEXT("JM_LinkDerivedAgrees"));
+	const FJointScriptResult AgreesResult = ApplyText(Agrees, MakeDocument(Agrees, TEXT(R"(, "props": { "NextNodes": { "Nodes": [ { "$node": "b" } ] } })")), FJointTextApplyOptions(), Plan);
+	TestTrue(TEXT("Agrees: apply succeeds: ") + DescribeMessages(AgreesResult), AgreesResult.bSucceeded);
+	TestEqual(TEXT("Agrees: no warning"), CountWarnings(AgreesResult, TEXT("")), 0);
+
+	DestroyManager(LinksOnly);
+	DestroyManager(Disagrees);
+	DestroyManager(Agrees);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointTextApplyConnectorPairTest, "Joint.Editor.Scripting.Apply.ConnectorPair", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+/**
+ * Connectors authored in text: an output connector and the input connectors that share its ConnectorGuid lead to the node the output connector links to.
+ */
+bool FJointTextApplyConnectorPairTest::RunTest(const FString& Parameters)
+{
+	using namespace JointTextApplyTests;
+
+	UJointManager* Manager = CreateManager(TEXT("JM_ConnectorPair"));
+	const FString Foundation = UJN_Foundation::StaticClass()->GetPathName();
+	const FString Document = FString::Printf(TEXT(R"JSON({
+		"format": "joint-text", "version": 1, "asset": "%s",
+		"graphs": [{ "id": "root", "nodes": [
+			{ "id": "manager", "kind": "manager" },
+			{ "id": "a", "class": "%s" },
+			{ "id": "c", "class": "%s" },
+			{ "id": "hub", "class": "%s" },
+			{ "id": "hub.target", "kind": "connector", "ed": { "ConnectorGuid": "6A1F2C3D-0000-4000-8000-00000000A001", "ConnectorName": "Hub" } },
+			{ "id": "hub.from.a", "kind": "connector", "ed": { "Direction": "EGPD_Input", "ConnectorGuid": "6A1F2C3D-0000-4000-8000-00000000A001" } },
+			{ "id": "hub.from.c", "kind": "connector", "ed": { "Direction": "EGPD_Input", "ConnectorGuid": "6A1F2C3D-0000-4000-8000-00000000A001" } }
+		], "links": [
+			{ "from": "manager", "fromPin": "Start", "to": "a", "toPin": "In" },
+			{ "from": "a", "fromPin": "Out", "to": "hub.from.a", "toPin": "In" },
+			{ "from": "c", "fromPin": "Out", "to": "hub.from.c", "toPin": "In" },
+			{ "from": "hub.target", "fromPin": "Out", "to": "hub", "toPin": "In" }
+		] }]
+	})JSON"), *Manager->GetPackage()->GetName(), *Foundation, *Foundation, *Foundation);
+
+	FString Plan;
+	const FJointScriptResult Result = ApplyText(Manager, Document, FJointTextApplyOptions(), Plan);
+	if (!TestTrue(TEXT("Apply succeeds: ") + DescribeMessages(Result), Result.bSucceeded)) { DestroyManager(Manager); return false; }
+
+	const UJN_Foundation* A = nullptr;
+	const UJN_Foundation* C = nullptr;
+	const UJointNodeBase* Hub = nullptr;
+	for (UJointNodeBase* Node : Manager->Nodes)
+	{
+		const UJN_Foundation* Foundation_ = Cast<UJN_Foundation>(Node);
+		if (!Foundation_) continue;
+		if (Manager->StartNodes.Contains(Node)) A = Foundation_;
+	}
+
+	if (TestNotNull(TEXT("Start node"), A) && TestEqual(TEXT("The start node leads to one node through the connectors"), A->NextNode.Num(), 1))
+	{
+		Hub = A->NextNode[0];
+		for (UJointNodeBase* Node : Manager->Nodes)
+		{
+			const UJN_Foundation* Foundation_ = Cast<UJN_Foundation>(Node);
+			if (Foundation_ && Foundation_ != A && Foundation_ != Hub) C = Foundation_;
+		}
+
+		TestTrue(TEXT("The other input connector leads to the same node"), C && C->NextNode.Num() == 1 && C->NextNode[0] == Hub);
+	}
+
+	FJointTextApplyOptions DryRun;
+	DryRun.bDryRun = true;
+	FString SecondPlan;
+	ApplyText(Manager, Export(Manager), DryRun, SecondPlan);
+	TestEqual(TEXT("Applying the export again plans nothing"), CountOperations(SecondPlan, TEXT("update")) + CountOperations(SecondPlan, TEXT("link"))
+		+ CountOperations(SecondPlan, TEXT("unlink")) + CountOperations(SecondPlan, TEXT("create")), 0);
+
+	DestroyManager(Manager);
+	return true;
+}
+
 #endif

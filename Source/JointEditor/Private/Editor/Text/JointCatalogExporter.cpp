@@ -81,6 +81,28 @@ namespace JointCatalogExporterHelpers
 	}
 
 	/**
+	 * "description": the first line of the tooltip, for lists. "details": the whole tooltip (the class or property comment, as the editor's
+	 * node description shows it), when it says more than that line: what a node does while it plays is usually written after the first line.
+	 */
+	void SetDescription(FJsonObject& Object, const FText& ShortTooltip, const FText& FullTooltip, const FString& DisplayName)
+	{
+		// UE 5.0 starts a property's tooltip with a "<Display Name>:" line (later versions don't). It names the property and says nothing.
+		const auto Clean = [&DisplayName](const FText& Tooltip)
+		{
+			FString Text = Tooltip.ToString().Replace(TEXT("\r\n"), TEXT("\n")).TrimStartAndEnd();
+			FString First, Rest;
+			if (Text.Split(TEXT("\n"), &First, &Rest) && First.TrimEnd() == DisplayName + TEXT(":")) Text = Rest.TrimStartAndEnd();
+			return Text;
+		};
+
+		const FString Description = FirstLine(Clean(ShortTooltip));
+		if (!Description.IsEmpty()) Object.SetStringField(TEXT("description"), Description);
+
+		const FString Details = Clean(FullTooltip);
+		if (!Details.IsEmpty() && Details != Description) Object.SetStringField(TEXT("details"), Details);
+	}
+
+	/**
 	 * Describe the pins of the pin data, named the way the text links name them: '#index' is appended when a name repeats in the same direction.
 	 */
 	TArray<TSharedPtr<FJsonValue>> DescribePinData(const TArray<FJointEdPinData>& PinData)
@@ -405,8 +427,7 @@ namespace JointCatalogExporterHelpers
 			const FString Category = Property->GetMetaData(TEXT("Category"));
 			if (!Category.IsEmpty()) Ordered->SetStringField(TEXT("category"), Category);
 
-			const FString Tooltip = FirstLine(Property->GetToolTipText(true).ToString());
-			if (!Tooltip.IsEmpty()) Ordered->SetStringField(TEXT("description"), Tooltip);
+			SetDescription(*Ordered, Property->GetToolTipText(true), Property->GetToolTipText(false), Property->GetDisplayNameText().ToString());
 
 			DescribeNodePointerRestrictions(Property, DefaultContainer, Ordered);
 
@@ -452,8 +473,7 @@ namespace JointCatalogExporterHelpers
 
 			if (const UClass* SuperClass = NodeClass->GetSuperClass()) Description->SetStringField(TEXT("parent"), SuperClass->GetPathName());
 
-			const FString Tooltip = FirstLine(NodeClass->GetToolTipText(true).ToString());
-			if (!Tooltip.IsEmpty()) Description->SetStringField(TEXT("description"), Tooltip);
+			SetDescription(*Description, NodeClass->GetToolTipText(true), NodeClass->GetToolTipText(false), NodeClass->GetDisplayNameText().ToString());
 
 			if (!NodeClass->HasAnyClassFlags(CLASS_Abstract))
 			{
@@ -464,7 +484,31 @@ namespace JointCatalogExporterHelpers
 				Description->SetArrayField(TEXT("pins"), DescribeDefaultPins(EdClass, NodeClass));
 			}
 
-			Description->SetArrayField(TEXT("properties"), DescribeProperties(NodeClass, &FJointPropertyCodec::IsEditableInstanceProperty, NodeClass->GetDefaultObject()));
+			TArray<TSharedPtr<FJsonValue>> Properties = DescribeProperties(NodeClass, &FJointPropertyCodec::IsEditableInstanceProperty, NodeClass->GetDefaultObject());
+
+			//The class default of each property, in the text form: a document leaves out a value that is equal to it.
+			FJointTextExportContext DefaultsContext;
+			if (const TSharedPtr<FJsonObject> Defaults = FJointPropertyCodec::ExportObjectDelta(NodeClass->GetDefaultObject(), nullptr, &FJointPropertyCodec::IsEditableInstanceProperty, DefaultsContext))
+			{
+				for (const TSharedPtr<FJsonValue>& Value : Properties)
+				{
+					const TSharedPtr<FJsonObject> Property = Value->AsObject();
+					if (const TSharedPtr<FJsonValue> Default = Defaults->TryGetField(Property->GetStringField(TEXT("name"))))
+					{
+						Property->SetField(TEXT("default"), Default);
+					}
+				}
+			}
+
+			Description->SetArrayField(TEXT("properties"), Properties);
+
+			//Edited on the class only: a document can't set them (older documents that do get a warning).
+			TArray<TSharedPtr<FJsonValue>> ClassDefaultOnly;
+			for (TFieldIterator<FProperty> It(NodeClass); It; ++It)
+			{
+				if (FJointPropertyCodec::IsClassDefaultOnlyProperty(*It)) ClassDefaultOnly.Add(MakeShared<FJsonValueString>(It->GetName()));
+			}
+			if (!ClassDefaultOnly.IsEmpty()) Description->SetArrayField(TEXT("classDefaultOnly"), ClassDefaultOnly);
 
 			return Description;
 		}
@@ -597,6 +641,12 @@ TArray<TSharedPtr<FJsonValue>> FJointCatalogExporter::DescribeDefaultPins(UClass
 	if (!NodeClass || NodeClass->HasAnyClassFlags(CLASS_Abstract) || !NodeClass->IsChildOf(UJointNodeBase::StaticClass())) return {};
 
 	return JointCatalogExporterHelpers::DescribeDefaultPins(FCatalogBuilder::GetEdClass(NodeClass), NodeClass);
+}
+
+TSharedRef<FJsonObject> FJointCatalogExporter::DescribeNodeClass(UClass* NodeClass)
+{
+	JointCatalogExporterHelpers::FCatalogBuilder Builder;
+	return Builder.DescribeNodeClass(NodeClass);
 }
 
 TSharedRef<FJsonObject> FJointCatalogExporter::DescribeNodeKinds()

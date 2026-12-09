@@ -1250,7 +1250,17 @@ namespace JointTextApplierHelpers
 				}
 			}
 
-			Result.Messages.Append(ImportContext.Messages);
+			//The check before the apply imported the same values on temporary objects: report its warnings once.
+			for (const FJointScriptMessage& Message : ImportContext.Messages)
+			{
+				const bool bReported = Result.Messages.ContainsByPredicate([&Message](const FJointScriptMessage& Other)
+				{
+					return Other.Severity == Message.Severity && Other.Message == Message.Message;
+				});
+
+				if (!bReported) Result.Messages.Add(Message);
+			}
+
 			return !ImportContext.HasErrors();
 		}
 
@@ -1580,7 +1590,80 @@ namespace JointTextApplierHelpers
 
 			PlaceNodesWithoutLayout();
 			RefreshGraphs();
-			return VerifyLinks();
+			if (!VerifyLinks()) return false;
+
+			WarnLinkDerivedProperties();
+			return true;
+		}
+
+		/** The node ids a JSON value refers to with {"$node": id}. */
+		static void CollectNodeReferences(const TSharedPtr<FJsonValue>& Value, TSet<FString>& OutIds)
+		{
+			if (!Value.IsValid()) return;
+
+			if (Value->Type == EJson::Array)
+			{
+				for (const TSharedPtr<FJsonValue>& Element : Value->AsArray()) CollectNodeReferences(Element, OutIds);
+			}
+			else if (Value->Type == EJson::Object)
+			{
+				const TSharedPtr<FJsonObject> Object = Value->AsObject();
+				FString Id;
+				if (Object->TryGetStringField(TEXT("$node"), Id)) OutIds.Add(Id);
+
+				for (const auto& Pair : Object->Values) CollectNodeReferences(Pair.Value, OutIds);
+			}
+		}
+
+		/**
+		 * Warn about node references that the links changed after the properties were applied: the node derives them from its links,
+		 * so the value in the document is not what the asset keeps (and later exports differ from the document).
+		 */
+		void WarnLinkDerivedProperties()
+		{
+			FJointTextDocument State;
+			FJointTextExportContext ExportContext;
+			if (!FJointTextWriter::BuildDocument(Manager, FJointTextExportOptions(), ExportContext, State)) return;
+
+			TMap<FString, TSharedPtr<FJsonObject>> AppliedProps;
+			TFunction<void(const FJointTextNode&)> CollectApplied = [&](const FJointTextNode& Node)
+			{
+				if (Node.Props.IsValid()) AppliedProps.Add(Node.Id, Node.Props);
+				for (const FJointTextNode& Fragment : Node.Fragments) CollectApplied(Fragment);
+			};
+			for (const FJointTextGraph& Graph : State.Graphs) for (const FJointTextNode& Node : Graph.Nodes) CollectApplied(Node);
+
+			TFunction<void(const FJointTextNode&)> Check = [&](const FJointTextNode& Node)
+			{
+				const TSharedPtr<FJsonObject> Applied = AppliedProps.FindRef(Node.Id);
+				TSet<FString> Keys;
+				if (Applied.IsValid()) for (const auto& Pair : Applied->Values) Keys.Add(FString(Pair.Key));
+				if (Node.Props.IsValid()) for (const auto& Pair : Node.Props->Values) Keys.Add(FString(Pair.Key));
+
+				for (const FString& Key : Keys)
+				{
+					TSet<FString> Written;
+					TSet<FString> Kept;
+					if (Node.Props.IsValid()) CollectNodeReferences(Node.Props->TryGetField(Key), Written);
+					if (Applied.IsValid()) CollectNodeReferences(Applied->TryGetField(Key), Kept);
+
+					if (Written.Num() == 0 && Kept.Num() == 0) continue;
+					if (Written.Num() == Kept.Num() && Written.Includes(Kept)) continue;
+
+					if (Written.Num() == 0)
+					{
+						//Only the links were written, as they should be: the class makes the derived value editable, so exports write it too.
+						Warn(FString::Printf(TEXT("[%s] %s: the node fills it from its links, but its class lets it be edited, so exports also write it as a property and the document differs from them. The class should make it VisibleAnywhere."), *Node.Id, *Key));
+					}
+					else
+					{
+						Warn(FString::Printf(TEXT("[%s] %s: the links changed this value after the properties were applied (the node fills it from its links). Leave it out of the document and write the link."), *Node.Id, *Key));
+					}
+				}
+
+				for (const FJointTextNode& Fragment : Node.Fragments) Check(Fragment);
+			};
+			for (const FJointTextGraph& Graph : Document.Graphs) for (const FJointTextNode& Node : Graph.Nodes) Check(Node);
 		}
 
 		bool Execute(const bool bValidateCompile)

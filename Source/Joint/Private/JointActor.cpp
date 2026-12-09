@@ -141,6 +141,14 @@ void AJointActor::ProcessExecutionQueue(bool bForceTakeHandle)
 
 void AJointActor::EnqueueExecutionElement(const FJointActorExecutionElement& NewElement)
 {
+	// Queued by the element being processed: it runs before the elements that were waiting, the way a call made in that element would have.
+	if (ExecutionInsertIndex != INDEX_NONE && ExecutionInsertIndex <= ExecutionQueue.Num())
+	{
+		ExecutionQueue.Insert(NewElement, ExecutionInsertIndex);
+		++ExecutionInsertIndex;
+		return;
+	}
+
 	ExecutionQueue.Add(NewElement);
 }
 
@@ -179,6 +187,9 @@ void AJointActor::PopExecutionQueue()
 
 #endif
 	
+	// What this element queues goes to the front, in the order it is queued (see ExecutionInsertIndex).
+	TGuardValue<int32> InsertIndexGuard(ExecutionInsertIndex, 0);
+
 	switch (Item.ExecutionType)
 	{
 	case EJointActorExecutionType::PreBeginPlay:
@@ -206,6 +217,8 @@ void AJointActor::PopExecutionQueue()
 		ProcessPostNodeEndPlay(Item.TargetNode.Get());
 		break;
 	case EJointActorExecutionType::None:
+		// Nothing to do, but it must leave the queue: the loop would take it again forever.
+		ExecutionQueue.RemoveAt(0);
 		break;
 	}
 	

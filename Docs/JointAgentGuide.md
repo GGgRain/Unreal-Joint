@@ -4,6 +4,7 @@ This guide is for coding agents and scripts that create or change Joint graphs (
 
 - [Text format](JointTextFormat.md): what a document may contain.
 - [Tools](../Tools/README.md): every command and option.
+- [Joint Native graph patterns](https://github.com/GGgRain/Unreal-Joint-Native/blob/main/Docs/JointNativeGraphPatterns.md): what the Joint Native fragments do, and how dialogue graphs (lines, choices, branches, interruptions, loops, multiplayer) are put together. Read it before you write a dialogue graph with them. In a project, it is in the Joint Native plugin's `Docs` folder.
 
 Before you edit a graph, check what its source is: `JointScript.ps1 -Op status -Asset <package>` reports its document. A document that is linked read only is generated from another source: edit that source instead.
 
@@ -27,12 +28,12 @@ Linked assets: `JointScript.ps1 -Op status -Linked`, or the asset registry tag `
    python Plugins/Joint/Tools/joint_text.py classes --kind fragment --filter text
    python Plugins/Joint/Tools/joint_text.py describe DF_Text
    ```
-   `describe` shows each property's JSON type, the enum values, the node classes a node pointer accepts, and the default pins.
+   `describe` shows the class comment, each property's JSON type, default and comment, the enum values, the node classes a node pointer accepts, and the default pins. Read the class comment: it says what the node does while it plays (ex, whether it waits, and when its fragments begin).
 3. **Start the document.**
    ```
    python Plugins/Joint/Tools/joint_text.py new /Game/Narrative/JM_Greeting --out JointScripts/Game/Narrative/JM_Greeting.joint.json
    ```
-   Or copy a similar existing document and change its `asset`.
+   Or copy a similar existing document and change its `asset`. For dialogue, start from the pattern in [Joint Native graph patterns](https://github.com/GGgRain/Unreal-Joint-Native/blob/main/Docs/JointNativeGraphPatterns.md) that is closest to what you need.
 4. **Write the nodes.** Use readable ids. Leave out `guid` and `layout`. Use plain strings for texts. Example:
    ```json
    { "id": "greet", "class": "/Script/Joint.JN_Foundation", "fragments": [
@@ -73,6 +74,9 @@ Exit codes: 0 = success, 1 = invalid input, drift or format change, 2 = apply, c
 | Inventing a gameplay tag | Engine validation error | Use the tags registered in the project. The offline validator can't check them. |
 | Writing a property that is `VisibleAnywhere` | Unknown property error | It is derived, usually from links. Write the link instead. |
 | Expecting the fragments of a node to play in turn | They all begin at once. A text and a wait placed side by side start together | Put them under a sequencing fragment, ex) `DF_Sequence`. |
+| Writing the nodes a pin leads to as a property, ex) `BreakTo` or `TrueNode` | The links decide them; the apply warns that the value was changed | Write the link from the pin. |
+| Setting a property the class edits on the class only | Ignored, with a warning. `describe` doesn't list it | Leave it out. A node can't have its own value. |
+| Two connectors meant as one jump with different `ConnectorGuid` values | The input connector leads nowhere | Give the output connector a guid and repeat it on its input connectors ([Connectors](JointTextFormat.md#connectors)). |
 
 ## 5. How a graph plays
 
@@ -82,7 +86,7 @@ Read this before you write a fragment, or game code that plays a graph. The func
 
 - An `AJointActor` plays one Joint manager. Its manager fragments begin first, when the Joint starts, and end last, when it ends.
 - Then the base node linked to the manager's `Start` pin plays. One base node plays at a time.
-- When a node begins, it begins all of its fragments in the same pass, in the order of `fragments`. Each fragment begins its own fragments the same way, depth first. They run side by side: the order only decides which begins first.
+- When a node begins, it begins all of its fragments in the same pass, in the order of `fragments`. Each fragment begins its own fragments the same way, before its next sibling begins: the tree of a base node begins in pre-order (depth first), ex) `b[f1[f1a, f1b], f2[f2a]]` begins `b f1 f1a f1b f2 f2a`. The requests go through the actor's execution queue, and what a request queues runs before the requests that were waiting, so the order is the one of nested calls. They run side by side: the order only decides which begins first.
 - Begin, pending and end requests go through the actor's queue. A request made inside a lifecycle function runs after that function returns.
 
 ### States
@@ -326,7 +330,7 @@ void UDF_WaitSeconds::PostNodeEndPlay_Implementation()
 
 ### Properties and text
 
-- Text can only write properties with an edit specifier (`EditAnywhere` is the usual one). Give every editable property a tooltip comment. The catalog and `describe` show its first line.
+- Text can only write properties with an edit specifier (`EditAnywhere` is the usual one). Give the class and every editable property a tooltip comment. The editor's node description, the catalog and `describe` show all of it: put a short summary on the first line (lists show only that line), and say on the next lines what the node does while it plays: whether it waits, when it becomes pending, what it does with its fragments, and which next nodes it gives.
 - Use `VisibleAnywhere` for state that is derived from links or computed. It is saved but never written to text.
 - Use `FJointNodePointer` to point to another node of the same graph, and set its `AllowedType` in the constructor when only some exact classes make sense. The catalog shows them.
 - Use an `Instanced` property with an `EditInlineNew` class for a polymorphic value. Text writes it as `{"$class": ...}`.

@@ -280,7 +280,10 @@ public:
 	int32 Value = 0;
 };
 
-/** Holds one property of each main encoding of the text format. */
+/**
+ * Holds one property of each main encoding of the text format.
+ * It is pending as soon as it begins.
+ */
 UCLASS(Hidden, HideDropdown, NotBlueprintable, Category = "Joint|Tests")
 class UJointScriptingTestFragment_Properties : public UJointFragment
 {
@@ -288,6 +291,10 @@ class UJointScriptingTestFragment_Properties : public UJointFragment
 
 public:
 
+	/**
+	 * A whole number.
+	 * Read when the node begins.
+	 */
 	UPROPERTY(EditAnywhere, Category = "Test")
 	int32 IntValue = 0;
 
@@ -321,6 +328,47 @@ public:
 	/** Derived values are VisibleAnywhere and must not be exported. */
 	UPROPERTY(VisibleAnywhere, Category = "Test")
 	int32 VisibleValue = 0;
+
+	/**
+	 * Edited on the class only: the details panel of a node hides it, and documents can't set it.
+	 * The catalog lists it in classDefaultOnly.
+	 */
+	UPROPERTY(EditDefaultsOnly, Category = "Test")
+	int32 DefaultsOnlyValue = 0;
+};
+
+/**
+ * Fills an editable property from the links of its "Next" pin, like older classes that store their connections in EditAnywhere properties.
+ */
+UCLASS(Hidden, HideDropdown, NotBlueprintable, Category = "Joint|Tests")
+class UJointScriptingTestFragment_EditableLinks : public UJointFragment
+{
+	GENERATED_BODY()
+
+public:
+
+	UPROPERTY(EditAnywhere, Category = "Test")
+	FJointNodes NextNodes;
+
+	virtual void OnUpdatePinData_Implementation(TArray<FJointEdPinData>& PinData) override
+	{
+#if WITH_EDITOR
+		TArray<FJointEdPinData> NeededPins;
+		NeededPins.Add(FJointEdPinData(TEXT("Next"), EGPD_Output));
+		PinData = UJointFunctionLibrary::ImplementPins(PinData, NeededPins);
+#endif
+	}
+
+	virtual void OnPinConnectionChanged_Implementation(const TMap<FJointEdPinData, FJointNodes>& PinToConnections) override
+	{
+#if WITH_EDITOR
+		NextNodes = FJointNodes();
+		for (const TPair<FJointEdPinData, FJointNodes>& Pair : PinToConnections)
+		{
+			if (Pair.Key.PinName == TEXT("Next")) NextNodes = Pair.Value;
+		}
+#endif
+	}
 };
 
 /**
