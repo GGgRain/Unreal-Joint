@@ -96,18 +96,8 @@ public:
 
 public:
 	/**
-	 * The gameplay tags that this node has.
-	 *
-	 * Use this property to fill out some additional data for the node.
-	 * This also can be used to find this node on the graph.
-	 * 
-	 * This is useful when you want to put some special nodes on the graph that must be accessed directly from the outside.
-	 * (ex, when you want to get the node that contains the array of player controller than can interact with the fragment with widgets or etc...)
-	 *
-	 * NOTE: We don't provide a feature that can iterate the whole Joint manager to find a specific node because it can harm the performance really badly, and also it doesn't quite fit well with the system itself.
-	 * The best expected use-case will be using it on the Joint manager fragments and marking them with their roles on the graph, And basically that is what we intended the manager fragment to be.
-	 * 
-	 * If you really need to find a specific node on the random location on the graph, then try to make a manager fragment that hold the Joint node pointer to that node and utilize that if possible.
+	 * Gameplay tags of this node, to find it from outside the graph (UJointManager::FindManagerFragmentWithTag and its variants look at these).
+	 * Mark manager fragments with their role and look them up by tag; Joint has no search over all nodes of a graph. To reach another node, give a manager fragment a node pointer to it.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Node Tag")
 	FGameplayTagContainer NodeTags;

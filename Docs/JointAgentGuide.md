@@ -73,7 +73,7 @@ Exit codes: 0 = success, 1 = invalid input, drift or format change, 2 = apply, c
 | Copying a document without changing `asset` | The apply refuses it | Set `asset` to the target. Remove the copied `guid` values, so new guids are derived. |
 | Inventing a gameplay tag | Engine validation error | Use the tags registered in the project. The offline validator can't check them. |
 | Writing a property that is `VisibleAnywhere` | Unknown property error | It is derived, usually from links. Write the link instead. |
-| Expecting the fragments of a node to play in turn | They all begin at once. A text and a wait placed side by side start together | Put them under a sequencing fragment, ex) `DF_Sequence`. |
+| Expecting the fragments of a node to play in turn | By default they all begin at once. A text and a wait placed side by side start together | Put them under a sequencing fragment, ex) `DF_Sequence`. |
 | Writing the nodes a pin leads to as a property, ex) `BreakTo` or `TrueNode` | The links decide them; the apply warns that the value was changed | Write the link from the pin. |
 | Setting a property the class edits on the class only | Ignored, with a warning. `describe` doesn't list it | Leave it out. A node can't have its own value. |
 | Two connectors meant as one jump with different `ConnectorGuid` values | The input connector leads nowhere | Give the output connector a guid and repeat it on its input connectors ([Connectors](JointTextFormat.md#connectors)). |
@@ -81,6 +81,23 @@ Exit codes: 0 = success, 1 = invalid input, drift or format change, 2 = apply, c
 ## 5. How a graph plays
 
 Read this before you write a fragment, or game code that plays a graph. The functions are on `UJointNodeBase`, the base class of nodes and fragments, and on `AJointActor`.
+
+### Words
+
+Class tooltips (the catalog's `details`, `describe`) and these guides use the same words:
+
+| Word | Meaning |
+|---|---|
+| begins | The node starts playing (`PreNodeBeginPlay`, then `PostNodeBeginPlay`). |
+| becomes pending | The node's work is over: its parent may move on. The node is still active. |
+| ends | The node stops. An ended node is also pending. |
+| ends at once | It ends as soon as it begins: the default for a node without fragments, ex) a node that only holds data. |
+| waits (until ...) | It doesn't become pending until something happens, and holds its base node meanwhile. |
+| begins its fragments | It begins its own fragments: by default all at once, depth first. |
+| gives the next nodes | What its `SelectNextNodes` returns. |
+| fails / passes | The result of a condition fragment. |
+
+Tooltips put a one-line summary first, then labeled lines: `Playback:`, `Fragments:`, `Next nodes:`, `Attach:`, `Network:`.
 
 ### Order
 
@@ -134,7 +151,22 @@ Joint->StartJoint();
 - `CreateJoint` only spawns the actor. Nothing plays until `StartJoint`. To start from another base node, change `StartNodes` of `Joint->GetJointManager()` before that.
 - `UJointSubsystem` has `FindJoint`, `GetAllJoints`, and the delegates `OnJointBeginDelegate` and `OnJointEndDelegate`. A listener that binds after a Joint started on the same frame can read `GetJointsGuidStartedOnThisFrame` and `GetJointsGuidEndedOnThisFrame`.
 - The actor plays a copy of the manager. Look nodes up on `Joint->GetJointManager()`, not on the asset.
-- Put the nodes that game code must reach in manager fragments, and find them with `FindManagerFragmentByClass` or `FindManagerFragmentWithTag` (with `...OnLowerHierarchy` variants that search their fragments too). `FindBaseNodeWithGuid` and `FindFragmentWithGuid` search the whole graph.
+- Put the nodes that game code must reach in manager fragments, and find them with `FindManagerFragmentByClass` or `FindManagerFragmentWithTag` (with `...OnLowerHierarchy` variants that search their fragments too). `FindManagerFragmentWithTag` looks at the fragments' `NodeTags`. `FindBaseNodeWithGuid` and `FindFragmentWithGuid` search the whole graph.
+- Game code can fill a manager fragment between `CreateJoint` and `StartJoint`. Joint Native's `DF_Participant` is the usual case: set the participant yourself instead of letting it search the world by `ParticipantTag`. A value set before it begins is kept.
+
+```cpp
+#include "Node/DF_Participant.h"
+
+AJointActor* Joint = UJointSubsystem::CreateJoint(this, DialogueAsset, nullptr); // on the authority
+for (UJointFragment* Fragment : Joint->GetJointManager()->FindManagerFragmentsByClass(UDF_Participant::StaticClass()))
+{
+	UDF_Participant* Participant = Cast<UDF_Participant>(Fragment);
+	if (Participant->ParticipantTag != HeroTag) continue; // ParticipantTag, not NodeTags
+
+	Participant->SetParticipantComponent(HeroParticipantComponent); // also marks it for replication (push model)
+}
+Joint->StartJoint();
+```
 - To leave a node out of client, server or specific target builds, set its `BuildPreset` to a Joint Build Preset asset. Its fragments are left out with it.
 
 ## 7. Write a C++ fragment
@@ -289,7 +321,7 @@ In a document:
 |---|---|
 | `PreNodeBeginPlay` | Prepare before the begin delegates run. |
 | `PostNodeBeginPlay` | Start the fragment's work. The default (`Super`) begins the fragment's own fragments, or ends it at once when it has none. Call it when the fragment doesn't wait. Leave it out when it waits (see [Waiting](#waiting)). |
-| `MarkNodePendingByForce()` | Tell Joint the fragment is done. It stays active until its base node ends. A node becomes pending when all its fragments are pending (`CheckCanMarkNodeAsPending`). |
+| `MarkNodePendingByForce()` | Tell Joint the fragment's work is over: it becomes pending. It stays active until its base node ends. A node becomes pending when all its fragments are pending (`CheckCanMarkNodeAsPending`). |
 | `PreNodeEndPlay` / `PostNodeEndPlay` | Clean up: unbind delegates, stop timers. Call `Super::PostNodeEndPlay_Implementation()`, which ends the fragment's own fragments. |
 | `SelectNextNodes` | Return the nodes to play after the base node, ex) the nodes of a pin. It runs on the authority, after the base node ended. The base node asks the fragments that began, in order, and takes the first non-empty answer. A foundation node falls back to its `Out` link. Return an empty array to let the others decide. |
 | `OnUpdatePinData` | Add or remove pins with `UJointFunctionLibrary::ImplementPins`, which keeps the existing pins (and their links) that still match. Pins can depend on properties, ex) one pin per option. Wrap it in `WITH_EDITOR`. |
@@ -301,7 +333,7 @@ In a document:
 
 ### Waiting
 
-A fragment that waits for something (input, a timer, an animation, a widget) overrides `PostNodeBeginPlay` without calling `Super`, and marks itself pending when it is done:
+A fragment that waits for something (input, a timer, an animation, a widget) overrides `PostNodeBeginPlay` without calling `Super`, and marks itself pending when what it waits for has happened:
 
 ```cpp
 void UDF_WaitSeconds::PostNodeBeginPlay_Implementation()
@@ -330,7 +362,7 @@ void UDF_WaitSeconds::PostNodeEndPlay_Implementation()
 
 ### Properties and text
 
-- Text can only write properties with an edit specifier (`EditAnywhere` is the usual one). Give the class and every editable property a tooltip comment. The editor's node description, the catalog and `describe` show all of it: put a short summary on the first line (lists show only that line), and say on the next lines what the node does while it plays: whether it waits, when it becomes pending, what it does with its fragments, and which next nodes it gives.
+- Text can only write properties with an edit specifier (`EditAnywhere` is the usual one). Give the class and every editable property a tooltip comment. The editor's node description, the catalog and `describe` show all of it: put a short summary on the first line (lists show only that line), and say on the next lines what the node does while it plays: whether it waits, when it becomes pending, what it does with its fragments, and which next nodes it gives. Use the [words](#words) and their labels, ex) `Playback: waits Seconds seconds, then becomes pending.` and `Next nodes: the nodes linked to True when it passed.`
 - Use `VisibleAnywhere` for state that is derived from links or computed. It is saved but never written to text.
 - Use `FJointNodePointer` to point to another node of the same graph, and set its `AllowedType` in the constructor when only some exact classes make sense. The catalog shows them.
 - Use an `Instanced` property with an `EditInlineNew` class for a polymorphic value. Text writes it as `{"$class": ...}`.
