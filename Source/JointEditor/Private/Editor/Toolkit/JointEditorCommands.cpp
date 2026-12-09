@@ -56,8 +56,6 @@ void FJointEditorCommands::RegisterCommands()
 	
 	UI_COMMAND(SolidifySubNodesFromParentNode, "Solidify Sub Nodes", "Solidify all the sub nodes of this node.",  EUserInterfaceActionType::Button, FInputChord(EModifierKey::Control + EModifierKey::Shift, EKeys::S));
 	
-	UI_COMMAND(ShowIndividualVisibilityButtonForSimpleDisplayProperty, "Show Individual Visibility Button For Simple Display Property", "Show Individual Visibility Button For Simple Display Property.",  EUserInterfaceActionType::ToggleButton, FInputChord(EKeys::X));
-	
 	UI_COMMAND(OpenNodeSource, "Open Source", "Open the file the selected node came from, at the line that defines it.",  EUserInterfaceActionType::Button, FInputChord());
 
 	UI_COMMAND(ArrangeNodes, "Arrange Nodes", "Arrange the selected nodes (two or more), or every node of the graph, in columns by their links and sizes. The entry node keeps its place.",  EUserInterfaceActionType::Button, FInputChord());

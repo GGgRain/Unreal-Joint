@@ -26,6 +26,12 @@ public:
 public:
 	
 	void PopulateSlate();
+
+	/** The pin of the Tree node visual style: a tab on the edge of the node, in the color of the node it comes from, and its label over the wire. */
+	void PopulateTreeSlate();
+
+	/** The color of the tab (Tree): the accent of the node the pin comes from, the root color for the root node. */
+	FLinearColor GetTreePinColor() const;
 	
 public:
 

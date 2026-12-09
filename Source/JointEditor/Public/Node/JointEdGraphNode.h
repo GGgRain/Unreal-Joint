@@ -124,7 +124,14 @@ public:
 	 */
 	UPROPERTY(EditAnywhere, Category="Visual")
 	bool bIsNodeResizable = true;
-	
+
+	/**
+	 * Whether the node shows only its row on the Tree visual style: its content, properties and sub nodes are hidden.
+	 * Saved with the node, so it stays the same when the graph opens again and when the node is copied.
+	 */
+	UPROPERTY(EditAnywhere, Category="Visual")
+	bool bTreeCollapsed = false;
+
 public:
 	/**
 	 * The compile message to show on the graph node and compiler result on the Joint editor.
@@ -140,7 +147,8 @@ public:
 
 public:
 	/**
-	 * Properties that are hidden for the node on the simple display widget.
+	 * Properties that were hidden for the node on the simple display widget, by the visibility change mode of Joint before 2.14.
+	 * Not used since: the simple display's tray and summary show the properties. Kept so the assets of those versions load and keep it.
 	 */
 	UPROPERTY(VisibleAnywhere, Category="Developer Mode")
 	TSet<FName> SimpleDisplayHiddenProperties;
@@ -148,7 +156,7 @@ public:
 	/**
 	 * The layout of the simple display widget (SJointPropertyRows): the property paths of the rows expanded, and "Collapsed:<category>"
 	 * for the categories collapsed. Kept with the node, so the layout comes back when the node widget is made again (a graph change,
-	 * opening the asset again). Like SimpleDisplayHiddenProperties, a change doesn't mark the asset dirty: it is saved with the asset.
+	 * opening the asset again). A change doesn't mark the asset dirty: it is saved with the asset.
 	 */
 	UPROPERTY()
 	TSet<FString> SimpleDisplayExpansionStates;
@@ -861,6 +869,19 @@ public:
 	FJointEdNodeSetting DefaultEdNodeSetting;
 
 	const FJointEdNodeSetting& GetEdNodeSetting() const;
+
+	/**
+	 * Joint 2.14 : The fallback of the node instance's EdTreeNodeSetting, used when the editor node has no valid node instance.
+	 */
+	UPROPERTY(Transient)
+	FJointEdTreeNodeSetting DefaultEdTreeNodeSetting;
+
+	const FJointEdTreeNodeSetting& GetEdTreeNodeSetting() const;
+
+	/**
+	 * The accent color of the node on the Tree visual style, from its EdTreeNodeSetting (or its iconic color), normalized when it asks to be.
+	 */
+	FLinearColor GetTreeAccentColor() const;
 
 #endif
 

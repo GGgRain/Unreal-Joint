@@ -446,7 +446,53 @@ public:
 public:
 	
 	void UpdateFromNode(const UJointNodeBase* Node);
-	
+
+};
+
+
+/**
+ * Node setting for the Tree visual style of the Joint graph (Joint Editor Preferences > Node Visual Style).
+ * It sits beside FJointEdNodeSetting, which the Legacy style reads; the Tree style still takes the iconic color and the names from there.
+ */
+USTRUCT(BlueprintType)
+struct JOINT_API FJointEdTreeNodeSetting
+{
+	GENERATED_BODY()
+
+public:
+
+	/**
+	 * Whether the accent (the bar left of the node's row and the dashed line along its subtree) uses AccentColor.
+	 * Off: the accent comes from the node's iconic color.
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category="Editor|Visual|Tree")
+	bool bUseCustomAccentColor = false;
+
+	/**
+	 * The accent color of the node on the Tree style.
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category="Editor|Visual|Tree", meta=(EditCondition="bUseCustomAccentColor"))
+	FLinearColor AccentColor = FLinearColor(0.06f, 0.63f, 0.95f, 1.f);
+
+	/**
+	 * Whether to keep only the hue of the accent and give it the lightness and chroma every accent shares (OKLCH 0.80 / 0.13), so all the
+	 * classes read alike on the dark node. A color of little chroma becomes a neutral gray. Off: the color is used as it is.
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category="Editor|Visual|Tree")
+	bool bNormalizeAccentColor = true;
+
+	/**
+	 * Whether the row shows the class name after the node name.
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category="Editor|Visual|Tree")
+	bool bShowClassName = true;
+
+	/**
+	 * Whether a new node of this class starts collapsed, with only its row shown.
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category="Editor|Visual|Tree")
+	bool bCollapsedByDefault = false;
+
 };
 
 

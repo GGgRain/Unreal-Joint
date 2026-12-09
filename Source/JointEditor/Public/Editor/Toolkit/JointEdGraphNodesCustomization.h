@@ -85,36 +85,6 @@ public:
 // 	virtual ~FSimpleDisplayCategorySlot() {}
 // };
 
-class JOINTEDITOR_API SJointNodeInstanceSimpleDisplayPropertyName : public SCompoundWidget
-{
-	
-public:
-
-	SLATE_BEGIN_ARGS(SJointNodeInstanceSimpleDisplayPropertyName) :
-		_EdNode(nullptr)
-		{ }
-		SLATE_ARGUMENT(TSharedPtr<SWidget>, NameWidget)
-		SLATE_ARGUMENT(TSharedPtr<IPropertyHandle>, PropertyHandle)
-		SLATE_ARGUMENT(UJointEdGraphNode*, EdNode)
-	SLATE_END_ARGS()
-
-public:
-	
-	void Construct(const FArguments& InArgs);
-
-public:
-
-	void OnVisibilityCheckStateChanged(ECheckBoxState CheckBoxState);
-
-public:
-
-	UJointEdGraphNode* EdNode = nullptr;
-	TSharedPtr<class SWidget> NameWidget;
-	TSharedPtr<class IPropertyHandle> PropertyHandle;
-	
-	
-};
-		
 class JOINTEDITOR_API FJointNodeInstanceSimpleDisplayCustomizationBase: public IDetailCustomization
 {
 	
@@ -285,6 +255,9 @@ private:
 	TSharedPtr<SVerticalBox> BackgroundBox;
 	TSharedPtr<SHorizontalBox> ButtonBox;
 	TSharedPtr<SJointNodePointerSlateFeatureButtons> FeatureButtonsSlate;
+
+	/** The picker on the Tree visual style, instead of the border and the buttons. */
+	TSharedPtr<class SJointTreeNodePicker> TreePicker;
 	
 public:
 	

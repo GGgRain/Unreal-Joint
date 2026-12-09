@@ -14,7 +14,7 @@ class SJointPropertyRows;
  * same size (a slot of the panel's overlay that fills it, as SJointGraphEditorImpl does).
  *
  * The trays are its children: Slate lays them out, paints them, hit tests them and routes events to them as any widget, so where a
- * tray's widgets are painted is where the mouse finds them. It places each open tray under its node as the panel places its nodes
+ * tray's widgets are painted is where the mouse finds them. It places each open tray under its node (on its right, on the Tree style) as the panel places its nodes
  * (their graph position, the view offset and the zoom), and lays it out at the panel's zoom. Over the panel, it paints them over every
  * node and wire. The rest of it lets the mouse through to the panel.
  */
@@ -36,6 +36,9 @@ public:
 	virtual FChildren* GetChildren() override { return &Trays; }
 	virtual void OnArrangeChildren(const FGeometry& AllottedGeometry, FArrangedChildren& ArrangedChildren) const override;
 	virtual float GetRelativeLayoutScale(int32 ChildIndex, float LayoutScaleMultiplier) const override;
+
+	/** The rings around the nodes of the open trays (SJointGraphPanel::GetPropertyTrayFocusRings), then the trays over them. */
+	virtual int32 OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override;
 
 protected:
 

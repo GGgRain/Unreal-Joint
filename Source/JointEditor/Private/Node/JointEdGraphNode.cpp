@@ -1,6 +1,7 @@
 ﻿//Copyright 2022~2024 DevGrain. All Rights Reserved.
 
 #include "Node/JointEdGraphNode.h"
+#include "GraphNode/JointTreeNodeStyle.h"
 
 #include "JointEdGraph.h"
 #include "JointEdGraphSchema.h"
@@ -1710,6 +1711,7 @@ void UJointEdGraphNode::GrabNodeInstanceEdSettingData()
 	{
 		SlateDetailLevel = GetEdNodeSetting().DefaultEdSlateDetailLevel;
 		bIsNodeResizable = GetEdNodeSetting().bDefaultIsNodeResizeable;
+		bTreeCollapsed = GetEdTreeNodeSetting().bCollapsedByDefault;
 	}
 }
 
@@ -1936,6 +1938,21 @@ const FJointEdNodeSetting& UJointEdGraphNode::GetEdNodeSetting() const
 	}
 
 	return DefaultEdNodeSetting;
+}
+
+const FJointEdTreeNodeSetting& UJointEdGraphNode::GetEdTreeNodeSetting() const
+{
+	if (UJointNodeBase* Node = GetCastedNodeInstance())
+	{
+		return Node->EdTreeNodeSetting;
+	}
+
+	return DefaultEdTreeNodeSetting;
+}
+
+FLinearColor UJointEdGraphNode::GetTreeAccentColor() const
+{
+	return JointTreeNodeStyle::GetAccent(GetEdNodeSetting(), GetEdTreeNodeSetting());
 }
 
 void UJointEdGraphNode::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeContextMenuContext* Context) const

@@ -3,6 +3,9 @@
 #include "GraphNode/SJointGraphPin.h"
 
 #include "JointEdGraphNode.h"
+#include "JointEdGraphNode_Manager.h"
+#include "GraphNode/JointTreeNodeStyle.h"
+#include "Widgets/Layout/SBox.h"
 #include "Rendering/DrawElements.h"
 #include "JointAdvancedWidgets.h"
 
@@ -15,6 +18,11 @@
 
 void SJointGraphPinBase::PopulateSlate()
 {
+	if (JointTreeNodeStyle::IsTreeStyle())
+	{
+		PopulateTreeSlate();
+		return;
+	}
 
 	TSharedPtr<SHorizontalBox> FullWidget;
 	
@@ -101,6 +109,84 @@ void SJointGraphPinBase::PopulateSlate()
 	);
 }
 
+FLinearColor SJointGraphPinBase::GetTreePinColor() const
+{
+	UJointEdGraphNode* Node = GetPinRealParentEdNode();
+	if (!Node) Node = GetPinParentEdNode();
+	if (!Node) return JointTreeNodeStyle::NodeOutlineHoverColor();
+
+	return Node->IsA<UJointEdGraphNode_Manager>() ? JointTreeNodeStyle::RootColor() : Node->GetTreeAccentColor();
+}
+
+void SJointGraphPinBase::PopulateTreeSlate()
+{
+	using namespace JointTreeNodeStyle;
+
+	const bool bInput = GetDirection() == EGPD_Input;
+	const FLinearColor Color = GetTreePinColor();
+
+	//Dimmer while nothing is linked to it (read when it is painted).
+	const TAttribute<FLinearColor> TabOpacity = TAttribute<FLinearColor>::CreateLambda([WeakThis = TWeakPtr<SJointGraphPinBase>(SharedThis(this))]()
+	{
+		const TSharedPtr<SJointGraphPinBase> This = WeakThis.Pin();
+		const UEdGraphPin* Pin = This.IsValid() ? This->GetPinObj() : nullptr;
+		return FLinearColor(1.f, 1.f, 1.f, Pin && Pin->LinkedTo.Num() > 0 ? 1.f : 0.45f);
+	});
+
+	const FSlateBrush* TabBrush = FJointEditorStyle::Get().GetBrush(bInput ? "JointUI.Tree.PinTab.Input" : "JointUI.Tree.PinTab.Output");
+
+	const TSharedRef<SWidget> Tab = SNew(SBorder)
+		.BorderImage(FJointEditorStyle::Get().GetBrush("JointUI.Border.Empty"))
+		.Padding(0)
+		.ColorAndOpacity(TabOpacity)
+		[
+			SNew(SJointOutlineBorder)
+			.InnerBorderImage(TabBrush)
+			.OuterBorderImage(TabBrush)
+			.ContentPadding(0)
+			.NormalColor(Color * 0.85f)
+			.HoverColor(Color)
+			.OutlineNormalColor(Color * 0.85f)
+			.OutlineHoverColor(Color)
+			.bUseOutline(false)
+			.OnHovered(this, &SJointGraphPinBase::OnHovered)
+			.OnUnhovered(this, &SJointGraphPinBase::OnUnHovered)
+			[
+				SNew(SBox)
+				.WidthOverride(PinTabWidth)
+				.HeightOverride(PinTabHeight)
+			]
+		];
+
+	//The label sits right beside the tab, as on the legacy pin.
+	const TSharedRef<SWidget> Label = GetLabelWidget(NAME_DefaultPinLabelStyle);
+
+	TSharedPtr<SHorizontalBox> FullWidget = SNew(SHorizontalBox);
+	if (bInput)
+	{
+		FullWidget->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 3, 0)[ Label ];
+		FullWidget->AddSlot().AutoWidth().VAlign(VAlign_Center)[ Tab ];
+	}
+	else
+	{
+		FullWidget->AddSlot().AutoWidth().VAlign(VAlign_Center)[ Tab ];
+		FullWidget->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(3, 0, 0, 0)[ Label ];
+	}
+
+	FullPinHorizontalRowWidget = FullWidget;
+
+	SBorder::Construct(SBorder::FArguments()
+		.VAlign(VAlign_Fill)
+		.HAlign(HAlign_Fill)
+		.BorderBackgroundColor(FLinearColor::Transparent)
+		.Padding(0)
+		.OnMouseButtonDown(this, &SJointGraphPinBase::OnPinNameMouseDown)
+		[
+			FullWidget.ToSharedRef()
+		]
+	);
+}
+
 void SJointGraphPinBase::OnHovered()
 {
 	VOLT_STOP_ANIM(TextBlockAnimationTrack);
@@ -154,6 +240,15 @@ void SJointGraphPinBase::Construct(const FArguments& InArgs, UEdGraphPin* InPin)
 TSharedRef<SWidget> SJointGraphPinBase::GetLabelWidget(const FName& InLabelStyle)
 {
 	
+	if (JointTreeNodeStyle::IsTreeStyle())
+	{
+		return SAssignNew(TextBlock, STextBlock)
+			.RenderOpacity(ShouldAlwaysDisplayNameText() ? 0.6f : 0)
+			.Text(GraphPinObj && GraphPinObj->GetOwningNode() && GraphPinObj->GetOwningNode()->GetSchema() ? GetPinLabel() : FText::GetEmpty())
+			.TextStyle(FJointEditorStyle::Get(), "JointUI.TextBlock.TreeClass")
+			.Visibility(bShowLabel ? EVisibility::HitTestInvisible : EVisibility::Collapsed);
+	}
+
 	return SAssignNew(TextBlock, STextBlock)
 		.RenderOpacity(ShouldAlwaysDisplayNameText() ? 0.6f : 0)
 		.Text(GraphPinObj && GraphPinObj->GetOwningNode() && GraphPinObj->GetOwningNode()->GetSchema() ? GetPinLabel() : FText::GetEmpty())

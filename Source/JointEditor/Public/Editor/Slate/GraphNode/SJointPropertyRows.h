@@ -51,6 +51,9 @@ struct JOINTEDITOR_API FJointPropertyRowState : public TSharedFromThis<FJointPro
 	TWeakPtr<SImage> PinImage;
 	bool bPinned = false;
 
+	/** The reset and the pin on the Tree style: over the end of the name, while the row is hovered. */
+	TWeakPtr<SWidget> HoverActions;
+
 	void Copy();
 	bool CanPaste() const;
 	void Paste();
@@ -97,7 +100,6 @@ private:
  *   after every node and wire, and the graph doesn't move. While it is shown, the node's part isn't made again for value changes (a
  *   chip coming or going would move the tray under the mouse); it is once the tray closes. A property is pinned by the node class
  *   (FJointGraphNodePropertyData::bAlwaysShowOnNode) or on the node (UJointEdGraphNode::SimpleDisplayPinOverrides).
- *   The visibility change mode of the Joint editor shows the Rows style.
  *
  * Common to both:
  * - The editing of a details view row: Shift + right click copies a value and Shift + left click pastes it, a context menu (copy,
@@ -105,7 +107,7 @@ private:
  *   pasted or reset (Volt).
  * - Motion (Volt, alpha based): a row's hover color (0.22 s in, 0.3 s out, expo out), the expanders and category arrows turning
  *   (0.35 s, expo out), the tray sliding down from under the node (0.4 s, expo out) and back up 0.25 s after the mouse leaves (0.2 s,
- *   expo in), a chip brightening under the mouse (0.22 s in, 0.3 s out), pins growing under it (0.4 s, circular out).
+ *   expo in; on the right of a Tree node, twice as fast: 0.125 s after, in 0.1 s), a chip brightening under the mouse (0.22 s in, 0.3 s out), pins growing under it (0.4 s, circular out).
  * - No details view: no tree view, scroll box or per-row tick (the reset-to-default check of every row in every frame). The reset
  *   buttons, chips and row colors change on events: a change of the object's properties, the mouse, the selection.
  * - The generator doesn't validate its property nodes every tick: the rows are made again when the object's properties change in
@@ -148,8 +150,20 @@ public:
 	/** The state of the row of the property (top level; on the node first, then in the tray), for tests. */
 	TSharedPtr<FJointPropertyRowState> FindRow(FName PropertyName) const;
 
-	/** Whether the summary style shows (not the Rows style, nor the visibility change mode). */
+	/** Whether the summary style shows (not the Rows style). */
 	bool IsSummary() const;
+
+	/**
+	 * Whether the rows show as the Tree visual style has them (with the summary style, on a node of the Tree style): the pinned properties
+	 * and the ones that differ from their default as rows, and a button that shows the others in place. The tray opens on the right of the graph node.
+	 */
+	bool IsTree() const;
+
+	/** Whether the node has a tray (the summary style, on either node style). */
+	bool HasTray() const { return IsSummary() || IsTree(); }
+
+	/** Whether the tray opens on the right of the graph node, and slides out from its side (Tree), and not under the node. */
+	bool OpensTrayOnRight() const { return bTreeNode; }
 
 	//The pins of the summary.
 
@@ -185,23 +199,38 @@ public:
 	TSharedPtr<SWidget> GetTrayWidget() const;
 
 	/**
-	 * Where the tray goes: the middle of its top, under the node, in the panel's local space (as the panel places its nodes: their
+	 * Where the tray goes: the middle of its top, under the node (its top left, on the right of the node: see OpensTrayOnRight), in the panel's local space (as the panel places its nodes: their
 	 * graph position, the view offset and the zoom), and its least width in the node's units (the node's; wider when its rows need it).
 	 * False when the node hasn't been painted yet.
 	 */
 	bool GetTrayPlacement(const SJointGraphPanel& Panel, FVector2D& OutPosition, float& OutWidth) const;
 
-	/** Make the rows again, the next time the widget is painted (the visibility change mode, a change of the style). */
+	/** Make the rows again, the next time the widget is painted (a change of the style). */
 	void RequestRefresh();
 
 private:
 
 	/** Make the generator and the rows. */
 	void Build();
+
+	/**
+	 * A generator of the object's rows. The tray has its own: a customization makes some widgets once (a node pointer's picker, any
+	 * custom row), and a widget has one parent, so the node's rows and the tray's can't share them.
+	 */
+	TSharedRef<IPropertyRowGenerator> MakeGenerator();
+
+	/** The tray's generator refreshed its rows (a change in structure): the tray's rows again. */
+	void OnTrayRowsRefreshed();
 	EActiveTimerReturnType HandleFirstShow(double InCurrentTime, float InDeltaTime);
 
-	/** Make the rows of the listed properties from the generator's tree: the node's part, and the tray's if it was made. */
+	/** Make the rows of the listed properties from the generators' trees: the node's part, and the tray's if it was made. */
 	void Rebuild();
+
+	/** The node's part, from the generator's tree. */
+	void RebuildBodyRows();
+
+	/** The rows of the Tree style (see IsTree). */
+	void AddTreeRows(const TArray<FName>& CategoryOrder, const TMap<FName, TArray<FName>>& CategoryProperties);
 
 	/** The node's part: every row (Rows style), or the pinned rows and the chips (summary). */
 	void RebuildBody();
@@ -222,6 +251,10 @@ private:
 
 	/** A node pointer's picker (FJointNodePointer: its customization's whole row of the Node member), or nothing for another property. */
 	TSharedPtr<SWidget> MakeNodePointerPicker(const TSharedRef<IDetailTreeNode>& Node, const TArray<TSharedRef<IDetailTreeNode>>& Children, bool bInTray);
+	/** The name of a row of the Tree style, with its buttons over its end (see FJointPropertyRowState::HoverActions). */
+	TSharedRef<SWidget> MakeTreeNameCell(const TSharedRef<FJointPropertyRowState>& Row, const TSharedRef<SWidget>& Name, const TSharedRef<SWidget>& Buttons) const;
+	/** An asset's picker a line high, with no thumbnail (Tree style), or nothing for another property. */
+	TSharedPtr<SWidget> MakeAssetPicker(const TSharedPtr<IPropertyHandle>& Handle) const;
 	TSharedRef<SWidget> MakeTray();
 
 	/** An arrow that turns (0 down, -90 right) from where it was when its key was toggled last. */
@@ -239,11 +272,6 @@ private:
 	/** The expanded rows and collapsed categories: the editor node's (kept with it), or this widget's without one. */
 	TSet<FString>& GetExpansionStates();
 	bool IsExpansionSet(const FString& Key);
-
-	/** The Joint editor shows the hidden properties to change their visibility. */
-	bool IsInVisibilityChangeMode() const;
-	bool IsHidden(FName Property) const;
-	EVisibility GetPropertyVisibility(FName Property) const;
 
 	bool UseLowDetail() const;
 	int32 GetSwitcherIndex() const { return !IsBuilt() || UseLowDetail() ? 1 : 0; }
@@ -266,8 +294,8 @@ private:
 	/** Open (from hidden: from above its place, transparent) or close (from where it is). */
 	void PlayTrayAnimation(bool bOpen, bool bFromHidden);
 
-	/** How far the tray's content slides: its height. */
-	float GetTraySlideDistance() const;
+	/** Where the tray's content slides from, as it opens: up by its height, or left by its width (see OpensTrayOnRight). */
+	FVector2D GetTraySlideOffset() const;
 
 private:
 
@@ -277,6 +305,7 @@ private:
 	TArray<FName> PropertyNames;
 	TSet<FName> ClassPinnedProperties;
 	TOptional<EJointSimpleDisplayStyle> StyleOverride;
+	bool bTreeNode = false;
 
 	TSharedPtr<IPropertyRowGenerator> Generator;
 	TSharedPtr<SVerticalBox> RowBox;
@@ -285,6 +314,10 @@ private:
 	/** The generator's top level rows of the listed properties, and their categories (from the last rebuild). */
 	TMap<FName, TSharedRef<IDetailTreeNode>> TopLevelRows;
 	TMap<FName, FName> RowCategories;
+
+	/** The tray's generator (made when it first opens) and its top level rows. */
+	TSharedPtr<IPropertyRowGenerator> TrayGenerator;
+	TMap<FName, TSharedRef<IDetailTreeNode>> TrayTopLevelRows;
 
 	/** The rows' tree nodes, kept while their widgets live. */
 	TArray<TSharedRef<IDetailTreeNode>> BodyNodes;

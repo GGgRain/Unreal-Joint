@@ -162,6 +162,7 @@ public:
 			_TextblockPadding(FMargin(2.f)),
 			_bUseCustomBorderColor(false),
 			_CustomBorderColor(FLinearColor::Transparent),
+			_bTreeStyle(false),
 			_OnTextChanged(),
 			_OnTextCommitted()
 		{
@@ -189,6 +190,12 @@ public:
 
 		SLATE_ARGUMENT(bool, bUseCustomBorderColor)
 		SLATE_ARGUMENT(FLinearColor, CustomBorderColor)
+
+		/**
+		 * The look of the Tree visual style: the text in a dark box, wrapped at the width it has. The toolbar is left out, for the
+		 * owner to put where it wants (GetToolbar).
+		 */
+		SLATE_ARGUMENT(bool, bTreeStyle)
 
 		/** Called whenever the text is changed programmatically or interactively by the user */
 		SLATE_EVENT(FOnTextChanged, OnTextChanged)
@@ -219,6 +226,8 @@ public:
 	FMargin TextblockPadding;
 	
 	bool bUseCustomBorderColor = false;
+
+	bool bTreeStyle = false;
 	
 	FLinearColor CustomBorderColor = FLinearColor::Transparent;
 
@@ -241,6 +250,11 @@ public:
 	TSharedPtr<SContextTextStyler> ContextTextStyler;
 	
 	TSharedPtr<SBox> ContextTextStylerBox;
+
+	TSharedPtr<SBox> ToolbarBox;
+
+	/** The style picker and the raw text toggle. */
+	TSharedRef<SWidget> GetToolbar() const;
 
 public:
 	

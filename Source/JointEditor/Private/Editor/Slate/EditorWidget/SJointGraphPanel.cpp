@@ -1424,6 +1424,18 @@ int32 SJointGraphPanel::OnPaint(const FPaintArgs& Args, const FGeometry& Allotte
 	return MaxLayerId;
 }
 
+void SJointGraphPanel::SetPropertyTrayFocusRing(const TSharedRef<SJointGraphNodeBase>& Node, const bool bShown)
+{
+	FocusRingNodes.RemoveAll([&Node](const TWeakPtr<SJointGraphNodeBase>& Weak) { return !Weak.IsValid() || Weak.Pin() == Node; });
+	if (bShown) FocusRingNodes.Add(Node);
+	InvalidatePropertyTrayFocusRings();
+}
+
+void SJointGraphPanel::InvalidatePropertyTrayFocusRings()
+{
+	if (const TSharedPtr<SJointPropertyTrayLayer> Layer = PropertyTrayLayer.Pin()) Layer->Invalidate(EInvalidateWidgetReason::Paint);
+}
+
 void SJointGraphPanel::AddOpenPropertyTray(const TSharedRef<SJointPropertyRows>& Rows)
 {
 	OpenPropertyTrays.RemoveAll([](const TWeakPtr<SJointPropertyRows>& Weak) { return !Weak.IsValid(); });
@@ -1498,23 +1510,39 @@ void SJointGraphPanel::NotifyNodeHovered(const TSharedRef<SJointGraphNodeBase>& 
 void SJointGraphPanel::UpdateHoveredPropertyRows()
 {
 	//The innermost: of the hovered nodes with a summary display, the smallest (a fragment is inside its node).
+	//On the Tree style, the innermost hovered node of all: a fragment with no properties to show opens none, and not its parent's.
 	TSharedPtr<SJointPropertyRows> Innermost;
 	double SmallestArea = TNumericLimits<double>::Max();
+	TSharedPtr<SJointGraphNodeBase> InnermostNode;
+	double SmallestNodeArea = TNumericLimits<double>::Max();
 	for (const TWeakPtr<SJointGraphNodeBase>& Weak : HoveredNodes)
 	{
 		if (HoverBlockedNodes.Contains(Weak)) continue;
 
 		const TSharedPtr<SJointGraphNodeBase> Hovered = Weak.Pin();
-		const TSharedPtr<SJointPropertyRows> Rows = Hovered.IsValid() ? Hovered->GetPropertyRows() : nullptr;
-		if (!Rows.IsValid() || !Rows->IsSummary()) continue;
+		if (!Hovered.IsValid()) continue;
 
 		const FVector2D Size = Hovered->GetPaintSpaceGeometry().GetAbsoluteSize();
 		const double Area = static_cast<double>(Size.X) * Size.Y;
+		if (Area < SmallestNodeArea)
+		{
+			SmallestNodeArea = Area;
+			InnermostNode = Hovered;
+		}
+
+		const TSharedPtr<SJointPropertyRows> Rows = Hovered->GetPropertyRows();
+		if (!Rows.IsValid() || !Rows->HasTray()) continue;
+
 		if (Area < SmallestArea)
 		{
 			SmallestArea = Area;
 			Innermost = Rows;
 		}
+	}
+	if (InnermostNode.IsValid() && InnermostNode->IsTreeStyle())
+	{
+		const TSharedPtr<SJointPropertyRows> Rows = InnermostNode->GetPropertyRows();
+		Innermost = Rows.IsValid() && Rows->HasTray() ? Rows : nullptr;
 	}
 
 	const TSharedPtr<SJointPropertyRows> Previous = HoveredPropertyRows.Pin();

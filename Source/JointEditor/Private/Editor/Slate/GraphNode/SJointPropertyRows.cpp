@@ -1,6 +1,10 @@
 //Copyright 2022~2024 DevGrain. All Rights Reserved.
 
 #include "GraphNode/SJointPropertyRows.h"
+#include "Components/ActorComponent.h"
+#include "GameFramework/Actor.h"
+#include "GraphNode/JointTreeNodeStyle.h"
+#include "PropertyCustomizationHelpers.h"
 
 #include "IDetailTreeNode.h"
 #include "IDetailCustomization.h"
@@ -75,7 +79,11 @@ namespace JointPropertyRowsDefs
 	constexpr float ArrowSeconds = 0.35f;
 	constexpr float TrayOpenSeconds = 0.4f;
 	constexpr float TrayCloseDelay = 0.25f;
+	/** On the Tree style, how long the mouse stays on a node before its tray takes the place of another's: it may be on its way there. */
+	constexpr float TraySwitchDelay = 0.15f;
 	constexpr float TrayCloseSeconds = 0.2f;
+	/** The tray on the right (Tree) closes this much faster: its wait and its motion. */
+	constexpr float RightTrayCloseSpeed = 2.f;
 	constexpr float ChipOutSeconds = 0.3f;
 	constexpr float PinInSeconds = 0.4f;
 	constexpr float PinOutSeconds = 0.25f;
@@ -90,6 +98,9 @@ namespace JointPropertyRowsDefs
 
 	/** The tray is as wide as the node, but not narrower than this. */
 	constexpr float MinTrayWidth = 260.f;
+
+	/** The gap between a node and the tray on its right: the output pins stick out of the node, and stay usable. */
+	constexpr float TrayRightGap = 18.f;
 
 	FLinearColor Srgb(const uint8 R, const uint8 G, const uint8 B) { return FLinearColor(FColor(R, G, B)); }
 	const FLinearColor ChipColor = Srgb(0x2E, 0x2E, 0x34);
@@ -324,6 +335,12 @@ public:
 
 		//Its content slides out from under the node: clipped to the tray's place.
 		SetClipping(EWidgetClipping::ClipToBounds);
+
+		//Never in the way of a drag and drop: what is dragged goes to the nodes under it (a tray on the right covers the next node).
+		SetVisibility(TAttribute<EVisibility>::CreateLambda([]()
+		{
+			return FSlateApplication::Get().IsDragDropping() ? EVisibility::HitTestInvisible : EVisibility::Visible;
+		}));
 		ChildSlot[ InArgs._Content.Widget ];
 	}
 
@@ -443,6 +460,7 @@ void FJointPropertyRowState::SetHovered(const bool bInHovered)
 	HoveredCells = FMath::Max(0, HoveredCells + (bInHovered ? 1 : -1));
 	ApplyRestColor();
 	UpdatePinButton(true);
+	if (const TSharedPtr<SWidget> Hovering = HoverActions.Pin()) Hovering->SetVisibility(HoveredCells > 0 ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed);
 }
 
 FLinearColor FJointPropertyRowState::GetRestColor() const
@@ -543,6 +561,10 @@ void SJointPropertyRows::Construct(const FArguments& InArgs)
 	OwnerGraphNode = InArgs._OwnerGraphNode;
 	Object = InArgs._Object;
 	StyleOverride = InArgs._Style;
+	if (const TSharedPtr<SJointGraphNodeBase> Owner = OwnerGraphNode.Pin())
+	{
+		bTreeNode = Owner->IsTreeStyle();
+	}
 	EdNode = Object.IsValid() ? Cast<UJointEdGraphNode>(Object->EdGraphNode.Get()) : nullptr;
 	for (const FJointGraphNodePropertyData& Data : InArgs._PropertyData)
 	{
@@ -559,7 +581,7 @@ void SJointPropertyRows::Construct(const FArguments& InArgs)
 		+ SWidgetSwitcher::Slot()
 		[
 			SAssignNew(FullDetail, SBorder)
-			.BorderImage(FJointEditorStyle::GetUEEditorSlateStyleSet().GetBrush("Brushes.Panel"))
+			.BorderImage(FJointEditorStyle::GetUEEditorSlateStyleSet().GetBrush(bTreeNode ? "NoBrush" : "Brushes.Panel"))
 			.Padding(FMargin(2.f, 2.f))
 			.Clipping(EWidgetClipping::ClipToBounds)
 			[
@@ -586,7 +608,7 @@ EActiveTimerReturnType SJointPropertyRows::HandleFirstShow(double InCurrentTime,
 	//Active timers run when their widget is painted: here the node is on screen. Wait for full detail.
 	if (UseLowDetail()) return EActiveTimerReturnType::Continue;
 
-	if (Object.IsValid()) Build();
+	if (Object.IsValid() && !IsBuilt()) Build();
 	return EActiveTimerReturnType::Stop;
 }
 
@@ -594,13 +616,25 @@ void SJointPropertyRows::Build()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(SJointPropertyRows_Build);
 
+	Generator = MakeGenerator();
+	//The node's rows. (Not Rebuild: the tray's generator refreshes the tray's.)
+	Generator->OnRowsRefreshed().AddSP(this, &SJointPropertyRows::RebuildBodyRows);
+	Generator->SetObjects({Object.Get()});
+	if (BodyRows.IsEmpty() && ChipCount == 0) Rebuild();
+
+	PropertyChangedHandle = FCoreUObjectDelegates::OnObjectPropertyChanged.AddSP(this, &SJointPropertyRows::OnObjectPropertyChanged);
+	TransactedHandle = FCoreUObjectDelegates::OnObjectTransacted.AddSP(this, &SJointPropertyRows::OnObjectTransacted);
+}
+
+TSharedRef<IPropertyRowGenerator> SJointPropertyRows::MakeGenerator()
+{
 	FPropertyEditorModule& PropertyEditorModule = FModuleManager::LoadModuleChecked<FPropertyEditorModule>("PropertyEditor");
-	Generator = PropertyEditorModule.CreatePropertyRowGenerator(FPropertyRowGeneratorArgs());
+	const TSharedRef<IPropertyRowGenerator> NewGenerator = PropertyEditorModule.CreatePropertyRowGenerator(FPropertyRowGeneratorArgs());
 
 	//The generator ticks always; skip its validation of every property node in every tick. Changes in structure refresh it instead.
 #if UE_VERSION_OLDER_THAN(5, 1, 0)
 	//Before 5.1 the rows can't be listed ignoring their visibility: hidden rows (properties not editable on instances) come with no layout that hides them.
-	Generator->RegisterInstancedCustomPropertyLayout(UJointNodeBase::StaticClass(), FOnGetDetailCustomizationInstance::CreateLambda([]()
+	NewGenerator->RegisterInstancedCustomPropertyLayout(UJointNodeBase::StaticClass(), FOnGetDetailCustomizationInstance::CreateLambda([]()
 	{
 		struct FShowEveryProperty : public IDetailCustomization
 		{
@@ -609,13 +643,13 @@ void SJointPropertyRows::Build()
 		return MakeShared<FShowEveryProperty>();
 	}));
 #endif
-	Generator->SetCustomValidatePropertyNodesFunction(FOnValidatePropertyRowGeneratorNodes::CreateLambda([](const FRootPropertyNodeList&) { return false; }));
-	Generator->OnRowsRefreshed().AddSP(this, &SJointPropertyRows::Rebuild);
-	Generator->SetObjects({Object.Get()});
-	if (BodyRows.IsEmpty() && ChipCount == 0) Rebuild();
+	NewGenerator->SetCustomValidatePropertyNodesFunction(FOnValidatePropertyRowGeneratorNodes::CreateLambda([](const FRootPropertyNodeList&) { return false; }));
+	return NewGenerator;
+}
 
-	PropertyChangedHandle = FCoreUObjectDelegates::OnObjectPropertyChanged.AddSP(this, &SJointPropertyRows::OnObjectPropertyChanged);
-	TransactedHandle = FCoreUObjectDelegates::OnObjectTransacted.AddSP(this, &SJointPropertyRows::OnObjectTransacted);
+void SJointPropertyRows::OnTrayRowsRefreshed()
+{
+	if (TrayBox.IsValid()) RebuildTray();
 }
 
 SJointPropertyRows::~SJointPropertyRows()
@@ -646,7 +680,52 @@ TSharedPtr<FJointPropertyRowState> SJointPropertyRows::FindRow(const FName Prope
 bool SJointPropertyRows::IsSummary() const
 {
 	const EJointSimpleDisplayStyle Style = StyleOverride.IsSet() ? StyleOverride.GetValue() : UJointEditorSettings::Get()->SimpleDisplayStyle;
-	return Style == EJointSimpleDisplayStyle::Summary && !IsInVisibilityChangeMode();
+	return Style == EJointSimpleDisplayStyle::Summary && !bTreeNode;
+}
+
+bool SJointPropertyRows::IsTree() const
+{
+	const EJointSimpleDisplayStyle Style = StyleOverride.IsSet() ? StyleOverride.GetValue() : UJointEditorSettings::Get()->SimpleDisplayStyle;
+	return Style == EJointSimpleDisplayStyle::Summary && bTreeNode;
+}
+
+void SJointPropertyRows::AddTreeRows(const TArray<FName>& CategoryOrder, const TMap<FName, TArray<FName>>& CategoryProperties)
+{
+	using namespace JointPropertyRowsDefs;
+
+	const FString Key = TEXT("TreeAllProperties");
+	const bool bAll = IsExpansionSet(Key);
+
+	int32 RestCount = 0;
+	for (const FName& Category : CategoryOrder)
+	{
+		for (const FName& Name : CategoryProperties[Category])
+		{
+
+			const TSharedRef<IDetailTreeNode> Node = TopLevelRows[Name];
+			const TSharedPtr<IPropertyHandle> Handle = Node->CreatePropertyHandle();
+			const bool bRest = !IsPinned(Name) && !(Handle.IsValid() && Handle->IsValidHandle() && Handle->DiffersFromDefault());
+
+			if (bRest) ++RestCount;
+			if (!bRest || bAll) AddRow(RowBox.ToSharedRef(), Node, 0, Name, false);
+		}
+	}
+
+	if (RestCount == 0) return;
+
+	RowBox->AddSlot().AutoHeight().HAlign(HAlign_Left)
+	[
+		SNew(SButton)
+		.ButtonStyle(FJointEditorStyle::GetUEEditorSlateStyleSet(), "NoBorder")
+		.ContentPadding(FMargin(2.f, 3.f))
+		.ToolTipText(LOCTEXT("TreeMoreTooltip", "The properties at their default value."))
+		.OnClicked_Lambda([this, Key]() { ToggleExpansion(Key); return FReply::Handled(); })
+		[
+			SNew(STextBlock)
+			.TextStyle(FJointEditorStyle::Get(), "JointUI.TextBlock.TreeClass")
+			.Text(bAll ? LOCTEXT("TreeFewer", "Show fewer") : FText::Format(LOCTEXT("MoreProperties", "+{0} more"), FText::AsNumber(RestCount)))
+		]
+	];
 }
 
 void SJointPropertyRows::CollectTopLevelRows(const TSharedRef<IDetailTreeNode>& Node, FName Category, TMap<FName, TSharedRef<IDetailTreeNode>>& OutRows, TMap<FName, FName>& OutCategories) const
@@ -692,6 +771,15 @@ void SJointPropertyRows::Rebuild()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(SJointPropertyRows_Rebuild);
 
+	RebuildBodyRows();
+	if (TrayBox.IsValid()) RebuildTray();
+
+	//The arrow of the toggled expansion has turned.
+	LastToggledKey.Reset();
+}
+
+void SJointPropertyRows::RebuildBodyRows()
+{
 	TopLevelRows.Reset();
 	RowCategories.Reset();
 	if (Generator.IsValid() && Object.IsValid())
@@ -700,10 +788,6 @@ void SJointPropertyRows::Rebuild()
 	}
 
 	RebuildBody();
-	if (TrayBox.IsValid()) RebuildTray();
-
-	//The arrow of the toggled expansion has turned.
-	LastToggledKey.Reset();
 }
 
 void SJointPropertyRows::RebuildBody()
@@ -721,6 +805,12 @@ void SJointPropertyRows::RebuildBody()
 	TArray<FName> CategoryOrder;
 	TMap<FName, TArray<FName>> CategoryProperties;
 	GetCategorizedProperties(CategoryOrder, CategoryProperties);
+
+	if (IsTree())
+	{
+		AddTreeRows(CategoryOrder, CategoryProperties);
+		return;
+	}
 
 	if (!IsSummary())
 	{
@@ -745,7 +835,6 @@ void SJointPropertyRows::RebuildBody()
 	{
 		for (const FName& Name : CategoryProperties[Category])
 		{
-			if (IsHidden(Name)) continue;
 
 			const TSharedRef<IDetailTreeNode> Node = TopLevelRows[Name];
 			if (IsPinned(Name))
@@ -807,6 +896,17 @@ void SJointPropertyRows::RebuildTray()
 
 	if (!Generator.IsValid() || !Object.IsValid()) return;
 
+	if (!TrayGenerator.IsValid())
+	{
+		TrayGenerator = MakeGenerator();
+		//The rows are listed below: bound after, so this setting doesn't make them in the middle of this.
+		TrayGenerator->SetObjects({Object.Get()});
+		TrayGenerator->OnRowsRefreshed().AddSP(this, &SJointPropertyRows::OnTrayRowsRefreshed);
+	}
+	TrayTopLevelRows.Reset();
+	TMap<FName, FName> TrayCategories;
+	for (const TSharedRef<IDetailTreeNode>& Root : TrayGenerator->GetRootTreeNodes()) CollectTopLevelRows(Root, NAME_None, TrayTopLevelRows, TrayCategories);
+
 	TArray<FName> CategoryOrder;
 	TMap<FName, TArray<FName>> CategoryProperties;
 	GetCategorizedProperties(CategoryOrder, CategoryProperties);
@@ -818,13 +918,13 @@ void SJointPropertyRows::RebuildTray()
 		bool bLabeled = false;
 		for (const FName& Name : CategoryProperties[Category])
 		{
-			if (IsHidden(Name)) continue;
 			if (!bLabeled)
 			{
 				AddTrayCategoryLabel(Category, bCollapsed);
 				bLabeled = true;
 			}
-			if (!bCollapsed) AddRow(TrayBox.ToSharedRef(), TopLevelRows[Name], 0, Name, true);
+			const TSharedRef<IDetailTreeNode>* Node = TrayTopLevelRows.Find(Name);
+			if (!bCollapsed && Node) AddRow(TrayBox.ToSharedRef(), *Node, 0, Name, true);
 		}
 	}
 }
@@ -858,22 +958,9 @@ void SJointPropertyRows::AddCategoryHeader(const TSharedRef<SVerticalBox>& Box, 
 	const FString Key = TEXT("Collapsed:") + Category.ToString();
 	const bool bCollapsed = IsExpansionSet(Key);
 
-	//Shown while one of its properties is.
-	TAttribute<EVisibility> CategoryVisibility = TAttribute<EVisibility>::Create(TAttribute<EVisibility>::FGetter::CreateLambda([WeakSelf = TWeakPtr<SJointPropertyRows>(SharedThis(this)), Properties]()
-	{
-		const TSharedPtr<SJointPropertyRows> This = WeakSelf.Pin();
-		if (!This) return EVisibility::Collapsed;
-		for (const FName& Name : Properties)
-		{
-			if (This->GetPropertyVisibility(Name) == EVisibility::Visible) return EVisibility::Visible;
-		}
-		return EVisibility::Collapsed;
-	}));
-
 	Box->AddSlot().AutoHeight()
 	[
 		SNew(SButton)
-		.Visibility(CategoryVisibility)
 		.ButtonStyle(FJointEditorStyle::GetUEEditorSlateStyleSet(), "NoBorder")
 		.ContentPadding(FMargin(2.f, 3.f))
 		.OnClicked_Lambda([this, Key]() { ToggleExpansion(Key); return FReply::Handled(); })
@@ -954,12 +1041,6 @@ void SJointPropertyRows::AddRow(const TSharedRef<SVerticalBox>& Box, const TShar
 	const FString Key = GetRowKey(Node);
 	const bool bExpanded = IsExpansionSet(Key);
 
-	//Hidden properties have rows too, shown in the visibility change mode of the Joint editor (the Rows style). The tray and the
-	//summary leave them out.
-	const TAttribute<EVisibility> RowVisibility = bInTray
-		? TAttribute<EVisibility>(EVisibility::Visible)
-		: TAttribute<EVisibility>::CreateSP(this, &SJointPropertyRows::GetPropertyVisibility, TopLevelProperty);
-
 	TSharedRef<SWidget> Expander = Children.IsEmpty()
 		? StaticCastSharedRef<SWidget>(SNew(SSpacer).Size(FVector2D(ExpanderSize, ExpanderSize)))
 		: StaticCastSharedRef<SWidget>(SNew(SButton)
@@ -972,7 +1053,7 @@ void SJointPropertyRows::AddRow(const TSharedRef<SVerticalBox>& Box, const TShar
 
 	//The pin toggle of a top level row in the tray.
 	TSharedPtr<SWidget> Pin;
-	if (bInTray && Depth == 0)
+	if ((bInTray || IsTree()) && Depth == 0)
 	{
 		const TWeakPtr<SJointPropertyRows> WeakSelf = SharedThis(this);
 		const TSharedRef<FVoltAnimationTrack> ScaleTrack = MakeShared<FVoltAnimationTrack>();
@@ -1012,7 +1093,8 @@ void SJointPropertyRows::AddRow(const TSharedRef<SVerticalBox>& Box, const TShar
 	//Compact: the expander goes last (only when there are children), so every row's name starts where the chips do.
 	const TSharedRef<SHorizontalBox> NameCell = SNew(SHorizontalBox)
 		+ SHorizontalBox::Slot().AutoWidth()[ SNew(SSpacer).Size(FVector2D(IndentPerDepth * Depth, 1.f)) ];
-	if (!bCompact) NameCell->AddSlot().AutoWidth().VAlign(VAlign_Center)[ Expander ];
+	//On the Tree style the names line up with the rows the editor nodes add: an expander only where there is something to expand.
+	if (!bCompact && !(IsTree() && Depth == 0 && Children.IsEmpty())) NameCell->AddSlot().AutoWidth().VAlign(VAlign_Center)[ Expander ];
 	const bool bTrailingExpander = bCompact && !Children.IsEmpty();
 
 	if (Widgets.WholeRowWidget.IsValid())
@@ -1021,21 +1103,14 @@ void SJointPropertyRows::AddRow(const TSharedRef<SVerticalBox>& Box, const TShar
 		else NameCell->AddSlot().FillWidth(1.f).VAlign(VAlign_Center)[ Widgets.WholeRowWidget.ToSharedRef() ];
 		if (bTrailingExpander) NameCell->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(4.f, 0.f, 0.f, 0.f))[ Expander ];
 		if (Pin.IsValid()) NameCell->AddSlot().AutoWidth().VAlign(VAlign_Center)[ Pin.ToSharedRef() ];
-		Box->AddSlot().AutoHeight()[ SNew(SJointPropertyRowCell, Row).Visibility(RowVisibility).Clipping(EWidgetClipping::ClipToBounds)[ NameCell ] ];
+		Box->AddSlot().AutoHeight()[ SNew(SJointPropertyRowCell, Row).Clipping(EWidgetClipping::ClipToBounds)[ NameCell ] ];
 	}
 	else
 	{
 		if (Widgets.EditConditionWidget.IsValid()) NameCell->AddSlot().AutoWidth().VAlign(VAlign_Center)[ Widgets.EditConditionWidget.ToSharedRef() ];
 		if (Widgets.NameWidget.IsValid())
 		{
-			//The top level rows get the eye check box of the visibility change mode.
-			const TSharedRef<SWidget> Name = Depth == 0 && Row->Handle.IsValid()
-				? StaticCastSharedRef<SWidget>(SNew(SJointNodeInstanceSimpleDisplayPropertyName)
-					.NameWidget(Widgets.NameWidget)
-					.PropertyHandle(Row->Handle)
-					.EdNode(EdNode.Get()))
-				: Widgets.NameWidget.ToSharedRef();
-			NameCell->AddSlot().AutoWidth().VAlign(VAlign_Center)[ Name ];
+			NameCell->AddSlot().AutoWidth().VAlign(VAlign_Center)[ Widgets.NameWidget.ToSharedRef() ];
 		}
 
 
@@ -1046,6 +1121,10 @@ void SJointPropertyRows::AddRow(const TSharedRef<SVerticalBox>& Box, const TShar
 			const TSharedRef<SWidget> Value = SNew(SBox).MinDesiredWidth(NodePointerPickerMinWidth)[ NodePointerPicker.ToSharedRef() ];
 			if (bCompact) ValueCell->AddSlot().AutoWidth().VAlign(VAlign_Center)[ Value ];
 			else ValueCell->AddSlot().FillWidth(1.f).VAlign(VAlign_Center)[ Value ];
+		}
+		else if (const TSharedPtr<SWidget> AssetPicker = IsTree() ? MakeAssetPicker(Row->Handle) : nullptr)
+		{
+			ValueCell->AddSlot().FillWidth(1.f).VAlign(VAlign_Center)[ AssetPicker.ToSharedRef() ];
 		}
 		else if (Widgets.ValueWidget.IsValid())
 		{
@@ -1059,7 +1138,10 @@ void SJointPropertyRows::AddRow(const TSharedRef<SVerticalBox>& Box, const TShar
 			if (bCompact) ValueCell->AddSlot().AutoWidth().VAlign(VAlign_Center)[ Value ];
 			else ValueCell->AddSlot().FillWidth(1.f).VAlign(VAlign_Center)[ Value ];
 		}
-		ValueCell->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(4.f, 0.f, 0.f, 0.f))
+		//Tree: the values end where the rows the editor nodes add do, so the buttons are not next to them.
+		const bool bTree = IsTree();
+		const TSharedRef<SHorizontalBox> ButtonCell = bTree ? SNew(SHorizontalBox) : ValueCell;
+		ButtonCell->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(4.f, 0.f, 0.f, 0.f))
 		[
 			SAssignNew(ResetButton, SButton)
 			.ButtonStyle(FJointEditorStyle::GetUEEditorSlateStyleSet(), "SimpleButton")
@@ -1078,13 +1160,13 @@ void SJointPropertyRows::AddRow(const TSharedRef<SVerticalBox>& Box, const TShar
 		];
 		Row->ResetButton = ResetButton;
 		if (bTrailingExpander) ValueCell->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(4.f, 0.f, 0.f, 0.f))[ Expander ];
-		if (Pin.IsValid()) ValueCell->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(2.f, 0.f, 0.f, 0.f))[ Pin.ToSharedRef() ];
+		if (Pin.IsValid()) ButtonCell->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(2.f, 0.f, 0.f, 0.f))[ Pin.ToSharedRef() ];
 
 		//Compact: one cell, the name then the value at their own widths (the node is as wide as its widest row needs).
 		if (bCompact)
 		{
 			NameCell->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(8.f, 0.f, 0.f, 0.f))[ ValueCell ];
-			Box->AddSlot().AutoHeight()[ SNew(SJointPropertyRowCell, Row).Visibility(RowVisibility)[ NameCell ] ];
+			Box->AddSlot().AutoHeight()[ SNew(SJointPropertyRowCell, Row)[ NameCell ] ];
 		}
 		//The name and the value share the width at a fixed ratio in every row, so the columns line up; each is clipped to its part.
 		else Box->AddSlot().AutoHeight()
@@ -1093,14 +1175,13 @@ void SJointPropertyRows::AddRow(const TSharedRef<SVerticalBox>& Box, const TShar
 				SNew(SJointPropertyRowCell, Row)
 				.Clipping(EWidgetClipping::ClipToBounds)
 				[
-					SNew(SBox).MinDesiredWidth(NameColumnMinWidth)[ NameCell ]
+					bTree ? MakeTreeNameCell(Row, NameCell, ButtonCell) : StaticCastSharedRef<SWidget>(SNew(SBox).MinDesiredWidth(NameColumnMinWidth)[ NameCell ])
 				],
 				SNew(SJointPropertyRowCell, Row)
 				.Clipping(EWidgetClipping::ClipToBounds)
 				[
 					ValueCell
 				])
-			.Visibility(RowVisibility)
 		];
 	}
 	Row->UpdateResetButton();
@@ -1217,6 +1298,50 @@ TSharedPtr<SWidget> SJointPropertyRows::MakeNodePointerPicker(const TSharedRef<I
 	return nullptr;
 }
 
+TSharedRef<SWidget> SJointPropertyRows::MakeTreeNameCell(const TSharedRef<FJointPropertyRowState>& Row, const TSharedRef<SWidget>& Name, const TSharedRef<SWidget>& Buttons) const
+{
+	TSharedPtr<SBorder> Actions;
+
+	const TSharedRef<SWidget> Cell = SNew(SOverlay)
+		+ SOverlay::Slot().VAlign(VAlign_Center)
+		[
+			SNew(SBox).MinDesiredWidth(JointPropertyRowsDefs::NameColumnMinWidth)[ Name ]
+		]
+		+ SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Fill)
+		[
+			SAssignNew(Actions, SBorder)
+			.Visibility(EVisibility::Collapsed)
+			.BorderImage(FJointEditorStyle::Get().GetBrush("JointUI.Border.Round"))
+			.BorderBackgroundColor(JointTreeNodeStyle::RowHoverColor())
+			.Padding(0)
+			.VAlign(VAlign_Center)
+			[
+				Buttons
+			]
+		];
+
+	Row->HoverActions = Actions;
+
+	return Cell;
+}
+
+TSharedPtr<SWidget> SJointPropertyRows::MakeAssetPicker(const TSharedPtr<IPropertyHandle>& Handle) const
+{
+	const FObjectPropertyBase* Property = Handle.IsValid() ? CastField<FObjectPropertyBase>(Handle->GetProperty()) : nullptr;
+
+	//Assets only: a class, an object edited in place, an actor and a component have widgets of their own.
+	if (!Property || !Property->PropertyClass || Property->HasAnyPropertyFlags(CPF_InstancedReference | CPF_EditConst)) return nullptr;
+	if (Property->IsA<FClassProperty>() || Property->IsA<FSoftClassProperty>()) return nullptr;
+	if (Property->PropertyClass->IsChildOf<AActor>() || Property->PropertyClass->IsChildOf<UActorComponent>() || Property->PropertyClass->IsChildOf<UJointNodeBase>()) return nullptr;
+
+	return SNew(SObjectPropertyEntryBox)
+		.PropertyHandle(Handle)
+		.AllowedClass(Property->PropertyClass)
+		.DisplayThumbnail(false)
+		.DisplayUseSelected(false)
+		.DisplayCompactSize(true);
+}
+
 TSharedRef<SWidget> SJointPropertyRows::MakeTray()
 {
 	using namespace JointPropertyRowsDefs;
@@ -1229,7 +1354,12 @@ TSharedRef<SWidget> SJointPropertyRows::MakeTray()
 			//A thin outline, so the tray stands out over the nodes it covers.
 			SNew(SBorder)
 			.BorderImage(FJointEditorStyle::Get().GetBrush("JointUI.Border.Round"))
-			.BorderBackgroundColor(TrayOutlineColor)
+			//The color of the ring around its node (SJointGraphNodeBase::SetPropertyTrayFocus): whose properties these are.
+			.BorderBackgroundColor_Lambda([WeakOwner = OwnerGraphNode]()
+			{
+				const TSharedPtr<SJointGraphNodeBase> Owner = WeakOwner.Pin();
+				return Owner.IsValid() ? FSlateColor(Owner->GetPropertyTrayFocusColor().CopyWithNewOpacity(0.85f)) : FSlateColor(TrayOutlineColor);
+			})
 			.Padding(FMargin(1.f))
 			[
 			SNew(SBorder)
@@ -1316,23 +1446,6 @@ void SJointPropertyRows::SetPinned(const FName Property, const bool bPinned)
 	RequestBodyRefresh();
 }
 
-bool SJointPropertyRows::IsInVisibilityChangeMode() const
-{
-	const UJointEdGraphNode* Node = EdNode.Get();
-	return Node && Node->OptionalToolkit.IsValid() && Node->OptionalToolkit.Pin()->GetCheckedToggleVisibilityChangeModeForSimpleDisplayProperty();
-}
-
-bool SJointPropertyRows::IsHidden(const FName Property) const
-{
-	const UJointEdGraphNode* Node = EdNode.Get();
-	return Node && Node->SimpleDisplayHiddenProperties.Contains(Property);
-}
-
-EVisibility SJointPropertyRows::GetPropertyVisibility(const FName Property) const
-{
-	return !IsHidden(Property) || IsInVisibilityChangeMode() ? EVisibility::Visible : EVisibility::Collapsed;
-}
-
 bool SJointPropertyRows::UseLowDetail() const
 {
 	const TSharedPtr<SJointGraphNodeBase> Owner = OwnerGraphNode.Pin();
@@ -1358,6 +1471,7 @@ void SJointPropertyRows::OnObjectPropertyChanged(UObject* Changed, FPropertyChan
 	//The reset buttons follow the values. The property nodes cache whether they differ from the default (the validation in every
 	//tick, skipped here, would refresh it): a change of the object refreshes it.
 	if (Generator.IsValid()) Generator->InvalidateCachedState();
+	if (TrayGenerator.IsValid()) TrayGenerator->InvalidateCachedState();
 	for (const TSharedRef<FJointPropertyRowState>& Row : BodyRows) Row->UpdateResetButton();
 	for (const TSharedRef<FJointPropertyRowState>& Row : TrayRows) Row->UpdateResetButton();
 
@@ -1371,10 +1485,10 @@ void SJointPropertyRows::OnObjectPropertyChanged(UObject* Changed, FPropertyChan
 
 	if ((Event.ChangeType & StructureChanges) != 0 || bObjectReplaced) RequestRefresh();
 	//The summary's chips show values and which ones differ from their default: the node's part is made again (not in a drag).
-	else if (IsSummary() && Event.ChangeType != EPropertyChangeType::Interactive)
+	else if (HasTray() && Event.ChangeType != EPropertyChangeType::Interactive)
 	{
-		//Not while the tray is shown: the node's size would change (a chip comes or goes) and move the tray under the mouse.
-		if (bTrayShown) bBodyRefreshOnClose = true;
+		//Not while the tray is shown under the node: the node's size would change (a chip comes or goes) and move it under the mouse.
+		if (bTrayShown && !OpensTrayOnRight()) bBodyRefreshOnClose = true;
 		else RequestBodyRefresh();
 	}
 }
@@ -1385,6 +1499,7 @@ void SJointPropertyRows::OnObjectTransacted(UObject* Changed, const FTransaction
 	if (!JointPropertyRowsDefs::IsSameOrInside(Changed, Object.Get())) return;
 
 	if (Generator.IsValid()) Generator->InvalidateCachedState();
+	if (TrayGenerator.IsValid()) TrayGenerator->InvalidateCachedState();
 	RequestRefresh();
 }
 
@@ -1403,9 +1518,10 @@ EActiveTimerReturnType SJointPropertyRows::HandleRefresh(double InCurrentTime, f
 
 	//Setting the object again makes the property nodes again: the generator refreshes its rows (OnRowsRefreshed).
 	if (Generator.IsValid() && Object.IsValid()) Generator->SetObjects({Object.Get()});
+	if (TrayGenerator.IsValid() && Object.IsValid()) TrayGenerator->SetObjects({Object.Get()});
 
-	//The style may have changed (the visibility change mode): the tray goes away with the summary.
-	if (!IsSummary() && bTrayShown)
+	//The style may have changed (the editor setting): the tray goes away with the summary.
+	if (!HasTray() && bTrayShown)
 	{
 		bNodeHovered = bTrayHovered = bSelectedAlone = false;
 		HideTray();
@@ -1444,7 +1560,7 @@ void SJointPropertyRows::OpenTray(const FName FocusProperty)
 {
 	using namespace JointPropertyRowsDefs;
 
-	if (!IsSummary() || !IsBuilt()) return;
+	if (!HasTray() || !IsBuilt()) return;
 
 	++TrayGeneration;
 	ShowTray();
@@ -1492,9 +1608,29 @@ void SJointPropertyRows::UpdateTray()
 	++TrayGeneration;
 	const TSharedPtr<SJointGraphPanel> Panel = GetJointPanel();
 	const bool bSuppressed = Panel.IsValid() && Panel->ArePropertyTraysSuppressed();
-	const bool bWanted = (bNodeHovered || bTrayHovered || bSelectedAlone) && !bSuppressed && IsSummary() && IsBuilt() && !UseLowDetail();
+	bool bWanted = (bNodeHovered || bTrayHovered || bSelectedAlone) && !bSuppressed && HasTray() && !UseLowDetail();
+
+	//A collapsed node of the Tree style never painted its rows.
+	if (bWanted && IsTree() && !IsBuilt() && Object.IsValid() && !PropertyNames.IsEmpty()) Build();
+	bWanted &= IsBuilt();
+
 	if (bWanted)
 	{
+		//On the Tree style the mouse crosses other rows on its way to the open tray.
+		if (IsTree() && !bTrayShown && !bSelectedAlone && Panel.IsValid() && Panel->GetOpenPropertyTrays().Num() > 0)
+		{
+			const uint32 Generation = TrayGeneration;
+			Panel->RegisterActiveTimer(TraySwitchDelay, FWidgetActiveTimerDelegate::CreateLambda([WeakSelf = TWeakPtr<SJointPropertyRows>(SharedThis(this)), Generation](double, float)
+			{
+				const TSharedPtr<SJointPropertyRows> This = WeakSelf.Pin();
+				//Not if a drag started meanwhile (the panel closed the trays then).
+				const TSharedPtr<SJointGraphPanel> JointPanel = This.IsValid() ? This->GetJointPanel() : nullptr;
+				if (This.IsValid() && This->TrayGeneration == Generation && !(JointPanel.IsValid() && JointPanel->ArePropertyTraysSuppressed()) && !FSlateApplication::Get().IsDragDropping()) This->ShowTray();
+				return EActiveTimerReturnType::Stop;
+			}));
+			return;
+		}
+
 		ShowTray();
 		return;
 	}
@@ -1503,7 +1639,7 @@ void SJointPropertyRows::UpdateTray()
 	//The mouse left: close a moment later, unless it comes back (to the node or to the tray) meanwhile.
 	const uint32 Generation = TrayGeneration;
 	const TWeakPtr<SJointPropertyRows> WeakSelf = SharedThis(this);
-	Tray->RegisterActiveTimer(TrayCloseDelay, FWidgetActiveTimerDelegate::CreateLambda([WeakSelf, Generation](double, float)
+	Tray->RegisterActiveTimer(OpensTrayOnRight() ? TrayCloseDelay / RightTrayCloseSpeed : TrayCloseDelay, FWidgetActiveTimerDelegate::CreateLambda([WeakSelf, Generation](double, float)
 	{
 		const TSharedPtr<SJointPropertyRows> This = WeakSelf.Pin();
 		if (This.IsValid() && This->TrayGeneration == Generation) This->HideTray();
@@ -1518,13 +1654,28 @@ void SJointPropertyRows::RefreshTray()
 
 void SJointPropertyRows::CloseTrayNow()
 {
+	//Already closing: its close is on its way (a new generation would cancel it, and leave the tray shown and closing for good).
+	if (bTrayShown && bTrayClosing) return;
+
+	//Cancels a close or an open on its way (a wait for the mouse).
 	++TrayGeneration;
-	if (bTrayShown && !bTrayClosing) HideTray();
+	if (bTrayShown) HideTray();
 }
 
 void SJointPropertyRows::ShowTray()
 {
 	using namespace JointPropertyRowsDefs;
+
+	//The trays on the right are at the same place: only the one kept open by the selection stays, under this one.
+	if (const TSharedPtr<SJointGraphPanel> Panel = IsTree() ? GetJointPanel() : nullptr)
+	{
+		const TArray<TWeakPtr<SJointPropertyRows>> Others = Panel->GetOpenPropertyTrays();
+		for (const TWeakPtr<SJointPropertyRows>& Weak : Others)
+		{
+			const TSharedPtr<SJointPropertyRows> Other = Weak.Pin();
+			if (Other.IsValid() && Other.Get() != this && Other->IsTree() && !Other->bSelectedAlone) Other->CloseTrayNow();
+		}
+	}
 
 	if (!Tray.IsValid())
 	{
@@ -1545,8 +1696,8 @@ void SJointPropertyRows::ShowTray()
 	{
 		bTrayShown = true;
 		//As wide as the rows (or the least), before it is laid out; then above its place (hidden by the clip, under the node), to
-		//slide down from there.
-		const float RowsWidth = GetPaintSpaceGeometry().GetLocalSize().X;
+		//slide down from there. On the right: the least width, left of its place.
+		const float RowsWidth = OpensTrayOnRight() ? MinTrayWidth : GetPaintSpaceGeometry().GetLocalSize().X;
 		if (RowsWidth > 0.f)
 		{
 			LastTrayWidth = FMath::Max(RowsWidth, MinTrayWidth);
@@ -1554,10 +1705,11 @@ void SJointPropertyRows::ShowTray()
 		}
 		Tray->SlatePrepass(1.f);
 		TrayWidthBox->SetRenderOpacity(0.f);
-		TrayWidthBox->SetRenderTransform(MakeTransform(FVector2D(0.f, -GetTraySlideDistance()), 1.f, 0.f).ToSlateRenderTransform());
+		TrayWidthBox->SetRenderTransform(MakeTransform(GetTraySlideOffset(), 1.f, 0.f).ToSlateRenderTransform());
 		if (const TSharedPtr<SJointGraphPanel> Panel = GetJointPanel()) Panel->AddOpenPropertyTray(SharedThis(this));
 	}
 	if (!bWasOpen) PlayTrayAnimation(true, bFromHidden);
+	if (const TSharedPtr<SJointGraphNodeBase> Owner = OwnerGraphNode.Pin()) Owner->SetPropertyTrayFocus(true);
 }
 
 void SJointPropertyRows::HideTray()
@@ -1568,11 +1720,12 @@ void SJointPropertyRows::HideTray()
 
 	bTrayClosing = true;
 	PlayTrayAnimation(false, false);
+	if (const TSharedPtr<SJointGraphNodeBase> Owner = OwnerGraphNode.Pin()) Owner->SetPropertyTrayFocus(false);
 
 	//Gone from the panel once it has faded out, unless it opened again meanwhile.
 	const uint32 Generation = TrayGeneration;
 	const TWeakPtr<SJointPropertyRows> WeakSelf = SharedThis(this);
-	Tray->RegisterActiveTimer(TrayCloseSeconds, FWidgetActiveTimerDelegate::CreateLambda([WeakSelf, Generation](double, float)
+	Tray->RegisterActiveTimer(OpensTrayOnRight() ? TrayCloseSeconds / RightTrayCloseSpeed : TrayCloseSeconds, FWidgetActiveTimerDelegate::CreateLambda([WeakSelf, Generation](double, float)
 	{
 		const TSharedPtr<SJointPropertyRows> This = WeakSelf.Pin();
 		if (This.IsValid() && This->TrayGeneration == Generation && This->bTrayClosing)
@@ -1592,9 +1745,12 @@ void SJointPropertyRows::HideTray()
 	}));
 }
 
-float SJointPropertyRows::GetTraySlideDistance() const
+FVector2D SJointPropertyRows::GetTraySlideOffset() const
 {
-	return TrayWidthBox.IsValid() ? FMath::Max(TrayWidthBox->GetDesiredSize().Y, 1.f) : 0.f;
+	if (!TrayWidthBox.IsValid()) return FVector2D::ZeroVector;
+
+	const FVector2D Size(TrayWidthBox->GetDesiredSize());
+	return OpensTrayOnRight() ? FVector2D(-FMath::Max<float>(Size.X, 1.f), 0.f) : FVector2D(0.f, -FMath::Max<float>(Size.Y, 1.f));
 }
 
 void SJointPropertyRows::PlayTrayAnimation(const bool bOpen, const bool bFromHidden)
@@ -1602,10 +1758,10 @@ void SJointPropertyRows::PlayTrayAnimation(const bool bOpen, const bool bFromHid
 	using namespace JointPropertyRowsDefs;
 
 	VOLT_STOP_ANIM(TrayTrack);
-	const float Seconds = bOpen ? TrayOpenSeconds : TrayCloseSeconds;
+	const float Seconds = bOpen ? TrayOpenSeconds : (OpensTrayOnRight() ? TrayCloseSeconds / RightTrayCloseSpeed : TrayCloseSeconds);
 	const EEasingFunc::Type Easing = bOpen ? EEasingFunc::ExpoOut : EEasingFunc::ExpoIn;
 
-	//The content slides down from under the node (the tray clips it) and fades in; back up to close.
+	//The content slides down from under the node, or right from its side (the tray clips it), and fades in; back to close.
 	const UVoltAnimation* Animation = VOLT_MAKE_ANIMATION()(
 		VOLT_MAKE_MODULE(UVolt_ASM_InterpRenderOpacity)
 		.InterpolationMode(EVoltInterpMode::AlphaBased)
@@ -1616,10 +1772,10 @@ void SJointPropertyRows::PlayTrayAnimation(const bool bOpen, const bool bFromHid
 		.AlphaBasedEasingFunction(Easing),
 		VOLT_MAKE_MODULE(UVolt_ASM_InterpWidgetTransform)
 		.InterpolationMode(EVoltInterpMode::AlphaBased)
-		//Fresh: from above its place (hidden by the clip). Otherwise from where it is (Volt's last).
+		//Fresh: from before its place (hidden by the clip). Otherwise from where it is (Volt's last).
 		.bUseStartWidgetTransform(bFromHidden)
-		.StartWidgetTransform(MakeTransform(FVector2D(0.f, -GetTraySlideDistance()), 1.f, 0.f))
-		.TargetWidgetTransform(MakeTransform(FVector2D(0.f, bOpen ? 0.f : -GetTraySlideDistance()), 1.f, 0.f))
+		.StartWidgetTransform(MakeTransform(GetTraySlideOffset(), 1.f, 0.f))
+		.TargetWidgetTransform(MakeTransform(bOpen ? FVector2D::ZeroVector : GetTraySlideOffset(), 1.f, 0.f))
 		.AlphaBasedDuration(Seconds)
 		.AlphaBasedEasingFunction(Easing)
 	);
@@ -1644,6 +1800,21 @@ bool SJointPropertyRows::GetTrayPlacement(const SJointGraphPanel& Panel, FVector
 	const FGeometry& RowsGeometry = GetPaintSpaceGeometry();
 	const FVector2D OwnerSize = OwnerGeometry.GetLocalSize();
 	const FVector2D RowsSize = RowsGeometry.GetLocalSize();
+
+	if (OpensTrayOnRight())
+	{
+		if (TopGeometry.GetLocalSize().IsNearlyZero() || OwnerSize.IsNearlyZero()) return false;
+
+		//On the right of the graph node, at the top of this one: the mouse goes straight there along the row. (The rows may be
+		//collapsed.)
+		const FVector2D OwnerTop = TopGeometry.AbsoluteToLocal(OwnerGeometry.LocalToAbsolute(FVector2D::ZeroVector));
+		const FVector2D TopPosition(Panel.GraphToPanelPoint(FVector2D(TopNode->NodePosX, TopNode->NodePosY)));
+		const float Top = TopNode == Node ? FJointEditorStyle::Margin_Shadow.Top : OwnerTop.Y;
+		OutWidth = MinTrayWidth;
+		OutPosition = TopPosition + FVector2D(TopGeometry.GetLocalSize().X + TrayRightGap, Top) * Panel.GetZoomAmount();
+		return true;
+	}
+
 	if (TopGeometry.GetLocalSize().IsNearlyZero() || OwnerSize.IsNearlyZero() || RowsSize.IsNearlyZero()) return false;
 
 	//Where the rows and the node's bottom are in the graph node, from their last paint: relative to it, so the same in any space.

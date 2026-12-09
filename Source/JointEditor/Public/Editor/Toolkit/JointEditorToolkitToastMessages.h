@@ -9,7 +9,6 @@ namespace EJointEditorToastMessage
 	static const FString QuickNodePicking = "QuickNodePickingToastMessage";
 	static const FString TransientEditingWarning = "TransientEditingWarningToastMessage";
 	static const FString NonStandaloneAssetEditingWarning = "NonStandaloneAssetEditingWarningToastMessage";
-	static const FString VisibilityChangeModeForSimpleDisplayProperty = "VisibilityChangeModeForSimpleDisplayPropertyToastMessage";
 	static const FString NodePickerCopy = "NodePickerCopyToastMessage";
 	static const FString NodePickerPasted = "NodePickerPastedToastMessage";
 	static const FString NeedReopening = "NeedReopeningToastMessage";
@@ -26,8 +25,6 @@ namespace JointEditorToolkitToastMessages
 	void PopulateTransientEditingWarningToastMessage(TWeakPtr<FJointEditorToolkit> ToolkitPtr);
 	
 	void PopulateNonStandaloneAssetEditingWarningToastMessage(TWeakPtr<FJointEditorToolkit> ToolkitPtr);
-
-	void PopulateVisibilityChangeModeForSimpleDisplayPropertyToastMessage(TWeakPtr<FJointEditorToolkit> ToolkitPtr);
 
 	void PopulateNodePickerCopyToastMessage(TWeakPtr<FJointEditorToolkit> ToolkitPtr);
 	

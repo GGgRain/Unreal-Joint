@@ -2,6 +2,8 @@
 
 #include "Toolkit/JointEdGraphNodesCustomization.h"
 
+#include "GraphNode/JointTreeNodeStyle.h"
+#include "GraphNode/SJointTreeNodePicker.h"
 #include "Modules/ModuleManager.h"
 #include "Misc/PackageName.h"
 #include "Widgets/SNullWidget.h"
@@ -705,83 +707,6 @@ UJointNodeBase* GetFirstNodeInstanceFromSelectedNodeInstances(IDetailLayoutBuild
 }
 
 
-void SJointNodeInstanceSimpleDisplayPropertyName::Construct(const FArguments& InArgs)
-{
-	EdNode = InArgs._EdNode;
-	NameWidget = InArgs._NameWidget;
-	PropertyHandle = InArgs._PropertyHandle;
-
-	TAttribute<const FSlateBrush*> CheckBoxImage = TAttribute<const FSlateBrush*>::CreateLambda([this]
-	{
-		return
-			PropertyHandle.IsValid()
-			&& PropertyHandle->IsValidHandle()
-			&& PropertyHandle->GetProperty()
-			&& EdNode
-			&& EdNode->SimpleDisplayHiddenProperties.Contains(PropertyHandle->GetProperty()->GetFName())
-				? FJointEditorStyle::GetUEEditorSlateStyleSet().GetBrush("Kismet.VariableList.HideForInstance")
-				: FJointEditorStyle::GetUEEditorSlateStyleSet().GetBrush("Kismet.VariableList.ExposeForInstance");
-	});
-
-	TAttribute<FSlateColor> CheckBoxColor = TAttribute<FSlateColor>::CreateLambda([this]
-	{
-		return
-			PropertyHandle.IsValid()
-			&& PropertyHandle->IsValidHandle()
-			&& PropertyHandle->GetProperty()
-			&& EdNode
-			&& EdNode->SimpleDisplayHiddenProperties.Contains(PropertyHandle->GetProperty()->GetFName())
-				? FLinearColor(0.2f, 0.2f, 0.2f)
-				: FLinearColor(1, 0.5f, 0.2f);
-	});
-
-	TAttribute<EVisibility> CheckBoxVisibility = TAttribute<EVisibility>::CreateLambda([this]
-	{
-		return
-			EdNode
-			&& EdNode->OptionalToolkit.IsValid()
-			&& EdNode->OptionalToolkit.Pin()->GetCheckedToggleVisibilityChangeModeForSimpleDisplayProperty()
-				? EVisibility::Visible
-				: EVisibility::Collapsed;
-	});
-
-	this->ChildSlot[
-		SNew(SHorizontalBox)
-		+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(0, 0, 4, 0))
-		[
-			SNew(SCheckBox)
-			.Visibility(CheckBoxVisibility)
-			.Style(FJointEditorStyle::GetUEEditorSlateStyleSet(), "TransparentCheckBox")
-			.OnCheckStateChanged(this, &SJointNodeInstanceSimpleDisplayPropertyName::OnVisibilityCheckStateChanged)
-			[
-				SNew(SImage)
-				.Visibility(EVisibility::SelfHitTestInvisible)
-				.Image(CheckBoxImage)
-				.ColorAndOpacity(CheckBoxColor)
-			]
-		]
-		+ SHorizontalBox::Slot().AutoWidth()
-		[
-			NameWidget.ToSharedRef()
-		]
-	];
-}
-
-void SJointNodeInstanceSimpleDisplayPropertyName::OnVisibilityCheckStateChanged(ECheckBoxState CheckBoxState)
-{
-	if (EdNode && PropertyHandle->IsValidHandle() && PropertyHandle->GetProperty())
-	{
-		if (CheckBoxState == ECheckBoxState::Checked)
-		{
-			EdNode->SimpleDisplayHiddenProperties.Add(PropertyHandle->GetProperty()->GetFName());
-		}
-		else if (CheckBoxState == ECheckBoxState::Unchecked)
-		{
-			EdNode->SimpleDisplayHiddenProperties.Remove(PropertyHandle->GetProperty()->GetFName());
-		}
-	}
-}
-
 TSharedRef<IDetailCustomization> FJointNodeInstanceSimpleDisplayCustomizationBase::MakeInstance()
 {
 	return MakeShareable(new FJointNodeInstanceSimpleDisplayCustomizationBase);
@@ -838,38 +763,7 @@ void FJointNodeInstanceSimpleDisplayCustomizationBase::AddCategoryProperties(
 		if (!OutPropertyHandle->IsValidHandle()) continue;
 		if (!OutPropertyHandle->GetProperty()) continue;
 
-		TAttribute<EVisibility> RowVisibility = TAttribute<EVisibility>::CreateLambda([EdNode, OutPropertyHandle, this]
-		{
-			return OutPropertyHandle->IsValidHandle()
-			       && OutPropertyHandle->GetProperty()
-			       && EdNode
-			       &&
-			       (
-				       !EdNode->SimpleDisplayHiddenProperties.Contains(OutPropertyHandle->GetProperty()->GetFName())
-				       ||
-				       EdNode->OptionalToolkit.IsValid() && EdNode->OptionalToolkit.Pin()->
-				                                                    GetCheckedToggleVisibilityChangeModeForSimpleDisplayProperty()
-			       )
-				       ? EVisibility::Visible
-				       : EVisibility::Collapsed;
-		});
-
-		TAttribute<const FSlateBrush*> CheckBoxImage = TAttribute<const FSlateBrush*>::CreateLambda(
-			[EdNode, OutPropertyHandle, this]
-			{
-				return OutPropertyHandle->IsValidHandle()
-				       && OutPropertyHandle->GetProperty()
-				       && EdNode
-				       && EdNode->SimpleDisplayHiddenProperties.Contains(OutPropertyHandle->GetProperty()->GetFName())
-					       ? FJointEditorStyle::GetUEEditorSlateStyleSet().GetBrush(
-						       "Kismet.VariableList.ExposeForInstance")
-					       : FJointEditorStyle::GetUEEditorSlateStyleSet().GetBrush(
-						       "Kismet.VariableList.HideForInstance");
-			});
-
 		IDetailPropertyRow& Row = CategoryBuilder.AddProperty(OutPropertyHandle);
-
-		Row.Visibility(RowVisibility);
 
 		TSharedPtr<SWidget> OutNameWidget;
 		TSharedPtr<SWidget> OutValueWidget;
@@ -879,10 +773,7 @@ void FJointNodeInstanceSimpleDisplayCustomizationBase::AddCategoryProperties(
 		Row.CustomWidget(/*bShowChildren*/ true)
 		   .NameContent()
 			[
-				SNew(SJointNodeInstanceSimpleDisplayPropertyName)
-				.NameWidget(OutNameWidget.ToSharedRef())
-				.EdNode(EdNode)
-				.PropertyHandle(OutPropertyHandle)
+				OutNameWidget.ToSharedRef()
 			]
 			.ValueContent()
 			[
@@ -1372,15 +1263,36 @@ void FJointNodePointerStructCustomization::CustomizeStructChildren(TSharedRef<IP
 	                                                                 bFromJointManagerItself);
 
 
-	//IDetailGroup& Group = StructBuilder.
-	//	AddGroup("NodePicker", StructPropertyHandle.Get()->GetPropertyDisplayName());
-	// Begin a new line.  All properties below this call will be added to the same line until EndLine() or another BeginLine() is called
+	TSharedPtr<SWidget> Picker;
 
-	StructBuilder.AddProperty(NodeHandle.ToSharedRef())
-	             .CustomWidget()
-	             .WholeRowContent()
-	             .HAlign(HAlign_Fill)
-	[
+	if (JointTreeNodeStyle::IsTreeStyle())
+	{
+		const auto GetNode = [Handle = NodeHandle]() -> const UJointNodeBase*
+		{
+			UObject* Node = nullptr;
+			if (Handle.IsValid() && Handle->IsValidHandle()) Handle->GetValue(Node);
+			return Cast<UJointNodeBase>(Node);
+		};
+
+		SAssignNew(TreePicker, SJointTreeNodePicker)
+		.Text_Lambda([GetNode]()
+		{
+			const UJointNodeBase* Node = GetNode();
+			return Node ? FText::FromString(Node->GetName()) : LOCTEXT("NoNodePicked", "None");
+		})
+		.Accent_Lambda([GetNode]() { return FSlateColor(JointTreeNodeStyle::GetAccentOf(GetNode())); })
+		.OnPick(this, &FJointNodePointerStructCustomization::OnNodePickUpButtonPressed)
+		.OnGoTo(this, &FJointNodePointerStructCustomization::OnGoToButtonPressed)
+		.OnCopy(this, &FJointNodePointerStructCustomization::OnCopyButtonPressed)
+		.OnPaste(this, &FJointNodePointerStructCustomization::OnPasteButtonPressed)
+		.OnClear(this, &FJointNodePointerStructCustomization::OnClearButtonPressed)
+		.OnHovered(this, &FJointNodePointerStructCustomization::OnMouseHovered)
+		.OnUnhovered(this, &FJointNodePointerStructCustomization::OnMouseUnhovered);
+
+		Picker = TreePicker;
+	}
+	else
+	{
 		SAssignNew(BorderWidget, SJointOutlineBorder)
 		.OuterBorderImage(FJointEditorStyle::Get().GetBrush("JointUI.Border.Round"))
 		.InnerBorderImage(FJointEditorStyle::Get().GetBrush("JointUI.Border.Round"))
@@ -1420,7 +1332,21 @@ void FJointNodePointerStructCustomization::CustomizeStructChildren(TSharedRef<IP
 				.OnPasteButtonPressed(this, &FJointNodePointerStructCustomization::OnPasteButtonPressed)
 				.OnClearButtonPressed(this, &FJointNodePointerStructCustomization::OnClearButtonPressed)
 			]
-		]
+		];
+
+		Picker = BorderWidget;
+	}
+
+	//IDetailGroup& Group = StructBuilder.
+	//	AddGroup("NodePicker", StructPropertyHandle.Get()->GetPropertyDisplayName());
+	// Begin a new line.  All properties below this call will be added to the same line until EndLine() or another BeginLine() is called
+
+	StructBuilder.AddProperty(NodeHandle.ToSharedRef())
+	             .CustomWidget()
+	             .WholeRowContent()
+	             .HAlign(HAlign_Fill)
+	[
+		Picker.ToSharedRef()
 	];
 
 	if (NodeInstanceObjs.IsEmpty())
@@ -1819,7 +1745,7 @@ void FJointNodePointerStructCustomization::OnNodeResetToDefault()
 
 void FJointNodePointerStructCustomization::OnMouseHovered()
 {
-	FeatureButtonsSlate->UpdateVisualOnHovered();
+	if (FeatureButtonsSlate.IsValid()) FeatureButtonsSlate->UpdateVisualOnHovered();
 
 	if (BackgroundBox.IsValid()) BackgroundBox->SetRenderOpacity(0.5f);
 	if (ButtonBox.IsValid()) ButtonBox->SetVisibility(EVisibility::SelfHitTestInvisible);
@@ -1889,7 +1815,7 @@ void FJointNodePointerStructCustomization::OnMouseHovered()
 
 void FJointNodePointerStructCustomization::OnMouseUnhovered()
 {
-	FeatureButtonsSlate->UpdateVisualOnUnhovered();
+	if (FeatureButtonsSlate.IsValid()) FeatureButtonsSlate->UpdateVisualOnUnhovered();
 
 	if (BackgroundBox.IsValid()) BackgroundBox->SetRenderOpacity(1);
 	if (ButtonBox.IsValid()) ButtonBox->SetVisibility(EVisibility::Collapsed);
@@ -1961,6 +1887,8 @@ void FJointNodePointerStructCustomization::OnMouseUnhovered()
 
 void FJointNodePointerStructCustomization::BlinkSelf()
 {
+	if (TreePicker.IsValid()) TreePicker->Blink();
+
 	if (BorderWidget == nullptr) return;
 
 	VOLT_STOP_ANIM(BlinkAnimTrack);

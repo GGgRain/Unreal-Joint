@@ -915,7 +915,15 @@ public:
 	 */
 	UPROPERTY(EditDefaultsOnly, Transient, Category="Editor", meta=(DisplayName="Editor Node", ShowOnlyInnerProperties))
 	FJointEdNodeSetting EdNodeSetting;
-	
+
+	/**
+	 * Joint 2.14 : The settings of the Tree visual style of the graph (Joint Editor Preferences > Node Visual Style).
+	 * EdNodeSetting still applies to both styles where it fits (the iconic color, the names); these are read by the Tree style only.
+	 * The editor node's DefaultEdTreeNodeSetting is the fallback of this one, as DefaultEdNodeSetting is for EdNodeSetting.
+	 */
+	UPROPERTY(EditDefaultsOnly, Transient, Category="Editor", meta=(DisplayName="Editor Node (Tree)", ShowOnlyInnerProperties))
+	FJointEdTreeNodeSetting EdTreeNodeSetting;
+
 #endif
 
 public:

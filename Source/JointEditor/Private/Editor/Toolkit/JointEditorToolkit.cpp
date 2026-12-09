@@ -990,14 +990,6 @@ void FJointEditorToolkit::BindGraphEditorCommands()
 	                           FCanExecuteAction::CreateSP(this, &FJointEditorToolkit::CheckCanSolidifySubNodes)
 	);
 	
-	ToolkitCommands->MapAction(Commands.ShowIndividualVisibilityButtonForSimpleDisplayProperty,
-	                           FExecuteAction::CreateSP(
-		                           this, &FJointEditorToolkit::OnToggleVisibilityChangeModeForSimpleDisplayProperty),
-	                           FCanExecuteAction(),
-	                           FIsActionChecked::CreateSP(
-		                           this,
-		                           &FJointEditorToolkit::GetCheckedToggleVisibilityChangeModeForSimpleDisplayProperty));
-	
 	ToolkitCommands->MapAction(Commands.OpenNodeSource,
 	                           FExecuteAction::CreateSP(this, &FJointEditorToolkit::OnOpenNodeSource),
 	                           FCanExecuteAction::CreateSP(this, &FJointEditorToolkit::CanOpenNodeSource)
@@ -3628,55 +3620,6 @@ bool FJointEditorToolkit::CheckCanSolidifySubNodes() const
 		}
 	}
 	return false;
-}
-
-void FJointEditorToolkit::OnToggleVisibilityChangeModeForSimpleDisplayProperty()
-{
-	bIsOnVisibilityChangeModeForSimpleDisplayProperty = !bIsOnVisibilityChangeModeForSimpleDisplayProperty;
-
-	if (bIsOnVisibilityChangeModeForSimpleDisplayProperty)
-	{
-		JointEditorToolkitToastMessages::PopulateVisibilityChangeModeForSimpleDisplayPropertyToastMessage(SharedThis(this));
-		NotifyGraphOnVisibilityChangeModeForSimpleDisplayPropertyStarted();
-	}
-	else
-	{
-		JointEditorToolkitToastMessages::ClearToastMessage(SharedThis(this), EJointEditorToastMessage::VisibilityChangeModeForSimpleDisplayProperty);
-		NotifyGraphOnVisibilityChangeModeForSimpleDisplayPropertyEnded();
-	}
-}
-
-bool FJointEditorToolkit::GetCheckedToggleVisibilityChangeModeForSimpleDisplayProperty() const
-{
-	return bIsOnVisibilityChangeModeForSimpleDisplayProperty;
-}
-
-void FJointEditorToolkit::NotifyGraphOnVisibilityChangeModeForSimpleDisplayPropertyStarted()
-{
-	if (UJointEdGraph* Graph = GetFocusedJointGraph())
-	{
-		for (TWeakObjectPtr<UJointEdGraphNode>& CachedJointGraphNode : Graph->GetCachedJointGraphNodes())
-		{
-			FOREACH_GRAPHNODESLATE_BASE_WITH(CachedJointGraphNode.Get(), NodeSlate)
-			{
-				NodeSlate->OnVisibilityChangeModeForSimpleDisplayPropertyEnter();	
-			}
-		}
-	}
-}
-
-void FJointEditorToolkit::NotifyGraphOnVisibilityChangeModeForSimpleDisplayPropertyEnded()
-{
-	if (UJointEdGraph* Graph = GetFocusedJointGraph())
-	{
-		for (TWeakObjectPtr<UJointEdGraphNode>& CachedJointGraphNode : Graph->GetCachedJointGraphNodes())
-		{
-			FOREACH_GRAPHNODESLATE_BASE_WITH(CachedJointGraphNode.Get(), NodeSlate)
-			{
-				NodeSlate->OnVisibilityChangeModeForSimpleDisplayPropertyExit();	
-			}
-		}
-	}
 }
 
 void FJointEditorToolkit::OnOpenNodeSource()

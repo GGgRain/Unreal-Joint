@@ -112,6 +112,16 @@ public:
 	/** A point of the graph in the panel's local space, as the panel places its nodes (the view offset and the zoom). */
 	FVector2D GraphToPanelPoint(const FVector2D& GraphPoint) const { return FVector2D(GraphCoordToPanelCoord(GraphPoint)); }
 
+	/**
+	 * The nodes whose ring of an open tray shows (SJointGraphNodeBase::SetPropertyTrayFocus). The tray layer paints the rings over
+	 * every node: a node paints in its parent's clip (a fragment in a node), and the ring goes out of it.
+	 */
+	void SetPropertyTrayFocusRing(const TSharedRef<SJointGraphNodeBase>& Node, bool bShown);
+	const TArray<TWeakPtr<SJointGraphNodeBase>>& GetPropertyTrayFocusRings() const { return FocusRingNodes; }
+
+	/** The rings moved: the layer paints again. */
+	void InvalidatePropertyTrayFocusRings();
+
 	/** A tray opened: shown until it is removed. */
 	void AddOpenPropertyTray(const TSharedRef<SJointPropertyRows>& Rows);
 	void RemoveOpenPropertyTray(const TSharedRef<SJointPropertyRows>& Rows);
@@ -145,6 +155,7 @@ private:
 	TWeakPtr<class SJointPropertyTrayLayer> PropertyTrayLayer;
 
 	TArray<TWeakPtr<SJointPropertyRows>> OpenPropertyTrays;
+	TArray<TWeakPtr<SJointGraphNodeBase>> FocusRingNodes;
 	TArray<TWeakPtr<SJointGraphNodeBase>> HoveredNodes;
 	TWeakPtr<SJointPropertyRows> HoveredPropertyRows;
 	TWeakPtr<SJointPropertyRows> SelectedPropertyRows;

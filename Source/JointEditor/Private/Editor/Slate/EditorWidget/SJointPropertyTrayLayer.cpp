@@ -4,6 +4,7 @@
 
 #include "EditorWidget/SJointGraphPanel.h"
 #include "GraphNode/SJointPropertyRows.h"
+#include "GraphNode/SJointGraphNodeBase.h"
 #include "Layout/ArrangedChildren.h"
 
 SJointPropertyTrayLayer::SJointPropertyTrayLayer()
@@ -55,11 +56,24 @@ void SJointPropertyTrayLayer::OnArrangeChildren(const FGeometry& AllottedGeometr
 		float Width = 0.f;
 		if (!Rows.IsValid() || !Rows->GetTrayPlacement(*GraphPanel, Position, Width)) continue;
 
-		//Centered on the node at its own width (as wide as the node or wider, for rows that need it).
+		//Centered on the node at its own width (as wide as the node or wider, for rows that need it), or on the right of the node.
 		const TSharedRef<SWidget> Tray = ConstCastSharedRef<SWidget>(Trays.GetChildAt(Index));
 		const FVector2D Size = Tray->GetDesiredSize();
-		ArrangedChildren.AddWidget(AllottedGeometry.MakeChild(Tray, Size, FSlateLayoutTransform(Zoom, Position - FVector2D(Size.X * 0.5f * Zoom, 0.f))));
+		ArrangedChildren.AddWidget(AllottedGeometry.MakeChild(Tray, Size, FSlateLayoutTransform(Zoom, Position - FVector2D(Rows->OpensTrayOnRight() ? 0.f : Size.X * 0.5f * Zoom, 0.f))));
 	}
+}
+
+int32 SJointPropertyTrayLayer::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, const int32 LayerId, const FWidgetStyle& InWidgetStyle, const bool bParentEnabled) const
+{
+	const TSharedPtr<SJointGraphPanel> GraphPanel = Panel.Pin();
+	if (GraphPanel.IsValid() && GraphPanel->GetCurrentLOD() > EGraphRenderingLOD::LowDetail)
+	{
+		for (const TWeakPtr<SJointGraphNodeBase>& Weak : GraphPanel->GetPropertyTrayFocusRings())
+		{
+			if (const TSharedPtr<SJointGraphNodeBase> Node = Weak.Pin()) Node->PaintPropertyTrayFocus(OutDrawElements, LayerId);
+		}
+	}
+	return SPanel::OnPaint(Args, AllottedGeometry, MyCullingRect, OutDrawElements, LayerId + 1, InWidgetStyle, bParentEnabled);
 }
 
 float SJointPropertyTrayLayer::GetRelativeLayoutScale(int32 ChildIndex, float LayoutScaleMultiplier) const

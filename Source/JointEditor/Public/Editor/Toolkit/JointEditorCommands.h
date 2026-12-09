@@ -69,8 +69,6 @@ public:
 
 public:
 
-	TSharedPtr<FUICommandInfo> ShowIndividualVisibilityButtonForSimpleDisplayProperty;
-
 public:
 	
 	TSharedPtr<FUICommandInfo> CreateFoundation;

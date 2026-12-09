@@ -211,7 +211,12 @@ private:
 
 	// Utility functions for the updating.
 	
+public:
+
 	void ResetGraphNodeSlates();
+
+private:
+
 	void RecalculateNodeDepth();
 	void FeedToolkitToGraphNodes();
 	void NotifyNodeConnectionChanged();

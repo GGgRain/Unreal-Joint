@@ -444,7 +444,6 @@ TSharedRef<SWidget> FJointEditorToolbar::GenerateVisibilityMenu() const
 
 		ShowMenuBuilder.AddMenuEntry(Commands.SetShowNormalConnection);
 		ShowMenuBuilder.AddMenuEntry(Commands.SetShowRecursiveConnection);
-		ShowMenuBuilder.AddMenuEntry(Commands.ShowIndividualVisibilityButtonForSimpleDisplayProperty);
 	}
 
 	return ShowMenuBuilder.MakeWidget();

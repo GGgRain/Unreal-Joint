@@ -19,6 +19,8 @@
 #include "Framework/Application/SlateApplication.h"
 #include "GraphNode/SJointGraphNodeBase.h"
 #include "GraphNode/SJointPropertyRows.h"
+#include "GraphNode/SJointTreeGraphNode.h"
+#include "Widgets/Layout/SBox.h"
 #include "Misc/AutomationTest.h"
 #include "Slate/WidgetRenderer.h"
 #include "Tests/JointScriptingTestTypes.h"
@@ -86,16 +88,21 @@ namespace JointSimpleDisplayTests
 			StyleWas = UJointEditorSettings::Get()->SimpleDisplayStyle;
 			UJointEditorSettings::Get()->bUsePropertyRowsForSimpleDisplay = bRows;
 			UJointEditorSettings::Get()->SimpleDisplayStyle = Style;
+			//The chips and the trays under the nodes are the Legacy node style's.
+			NodeStyleWas = UJointEditorSettings::Get()->NodeVisualStyle;
+			UJointEditorSettings::Get()->NodeVisualStyle = EJointNodeVisualStyle::Legacy;
 		}
 
 		~FScopedPropertyRows()
 		{
 			UJointEditorSettings::Get()->bUsePropertyRowsForSimpleDisplay = bWas;
 			UJointEditorSettings::Get()->SimpleDisplayStyle = StyleWas;
+			UJointEditorSettings::Get()->NodeVisualStyle = NodeStyleWas;
 		}
 
 		bool bWas = false;
 		EJointSimpleDisplayStyle StyleWas = EJointSimpleDisplayStyle::Summary;
+		EJointNodeVisualStyle NodeStyleWas = EJointNodeVisualStyle::Tree;
 	};
 
 	/** Slate marks the active timers that are due in its tick (protected): a frame by hand does it too. */
@@ -218,6 +225,25 @@ namespace JointSimpleDisplayTests
 		return false;
 	}
 
+	/** The widgets under a point, from the root down to the topmost hit test visible one, as Slate makes a widget path. */
+	bool FindPathAt(const TSharedRef<SWidget>& Widget, const FGeometry& Geometry, const FVector2D& Point, TArray<TSharedRef<SWidget>>& OutPath)
+	{
+		if (!Geometry.IsUnderLocation(Point)) return false;
+		OutPath.Add(Widget);
+		FArrangedChildren Arranged(EVisibility::All);
+		Widget->ArrangeChildren(Geometry, Arranged);
+		for (int32 Index = Arranged.Num() - 1; Index >= 0; --Index)
+		{
+			const EVisibility Visibility = Arranged[Index].Widget->GetVisibility();
+			if (!Visibility.IsVisible() || Visibility == EVisibility::HitTestInvisible) continue;
+			if (FindPathAt(Arranged[Index].Widget, Arranged[Index].Geometry, Point, OutPath)) return true;
+		}
+		//Only a widget that takes the mouse itself ends a path.
+		if (Widget->GetVisibility().IsHitTestVisible()) return true;
+		OutPath.Pop();
+		return false;
+	}
+
 	bool CanDrawWidgets()
 	{
 		return FApp::CanEverRender() && !IsRunningCommandlet() && FSlateApplication::IsInitialized() && FSlateApplication::Get().GetRenderer() != nullptr;
@@ -259,10 +285,10 @@ bool FJointSimpleDisplayRowsTest::RunTest(const FString& Parameters)
 	Rows = SNew(SJointPropertyRows).Object(Instance).PropertyData(Data).Style(EJointSimpleDisplayStyle::Rows).bDeferUntilShown(false);
 	TestEqual(TEXT("A row for each listed property"), Rows->GetRowCount(), Data.Num());
 
-	//A hidden property has a row too (shown in the visibility change mode).
+	//A property hidden by the visibility change mode of Joint before 2.14 (kept in the asset) shows: the list isn't read anymore.
 	EdNode->SimpleDisplayHiddenProperties.Add(TEXT("Speaker"));
 	Rows = SNew(SJointPropertyRows).Object(Instance).PropertyData(Data).Style(EJointSimpleDisplayStyle::Rows).bDeferUntilShown(false);
-	TestEqual(TEXT("The hidden one has a row"), Rows->GetRowCount(), Data.Num());
+	TestEqual(TEXT("The once hidden one has a row"), Rows->GetRowCount(), Data.Num());
 	EdNode->SimpleDisplayHiddenProperties.Remove(TEXT("Speaker"));
 
 	//Reset to default, copy and paste, as a details view row does.
@@ -292,23 +318,6 @@ bool FJointSimpleDisplayRowsTest::RunTest(const FString& Parameters)
 	Rows = SNew(SJointPropertyRows).Object(Instance).PropertyData(Data).Style(EJointSimpleDisplayStyle::Rows).bDeferUntilShown(false);
 	TestEqual(TEXT("The expanded array shows its elements again"), Rows->GetRowCount(), Data.Num() + Node->Numbers.Num());
 	EdNode->SimpleDisplayExpansionStates.Reset();
-
-	//The visibility change mode of the Joint editor goes in and out of node widgets with property rows (no details view).
-	{
-		FScopedPropertyRows Setting(true);
-		TSharedPtr<SJointGraphPanel> Panel;
-		SAssignNew(Panel, SJointGraphPanel, SGraphPanel::FArguments().GraphObj(Manager->GetJointGraphAs<UJointEdGraph>()));
-		Panel->Update();
-
-		const TSharedPtr<SGraphNode> Widget = Panel->GetNodeWidgetFromGuid(EdNode->NodeGuid);
-		if (TestTrue(TEXT("The node widget"), Widget.IsValid()))
-		{
-			const TSharedPtr<SJointGraphNodeBase> JointWidget = StaticCastSharedPtr<SJointGraphNodeBase>(Widget);
-			JointWidget->OnVisibilityChangeModeForSimpleDisplayPropertyEnter();
-			JointWidget->OnVisibilityChangeModeForSimpleDisplayPropertyExit();
-			TestTrue(TEXT("In and out of the visibility change mode"), true);
-		}
-	}
 
 	DestroyManager(Manager);
 	return true;
@@ -532,18 +541,27 @@ bool FJointSimpleDisplaySummaryTest::RunTest(const FString& Parameters)
 	Rows->SetPinned(TEXT("Weight"), true);
 	TestFalse(TEXT("Pinned as the class does: no override"), EdNode->SimpleDisplayPinOverrides.Contains(TEXT("Weight")));
 
-	//The tray: a row of every property but the hidden ones.
+	//The tray: a row of every property, one hidden by Joint before 2.14 too.
 	EdNode->SimpleDisplayHiddenProperties.Add(TEXT("Line"));
 	Rows = Make();
 	Rows->OpenTray(TEXT("Count"));
 	TestTrue(TEXT("The tray is shown"), Rows->IsTrayShown());
 	TestTrue(TEXT("The tray was made"), Rows->GetTrayWidget().IsValid());
-	TestEqual(TEXT("A tray row for each property but the hidden one"), Rows->GetRowCount() - Rows->GetNodeRowCount(), Data.Num() - 1);
+	TestEqual(TEXT("A tray row for each property"), Rows->GetRowCount() - Rows->GetNodeRowCount(), Data.Num());
 	const TSharedPtr<FJointPropertyRowState> CountRow = Rows->FindRow(TEXT("Count"));
 	TestTrue(TEXT("The Count row"), CountRow.IsValid());
 
-	//A node pointer shows its customization's picker in its row (not an empty struct value to expand).
-	TestTrue(TEXT("The node pointer's picker in the tray"), Rows->GetTrayWidget().IsValid() && JointSimpleDisplayTests::FindWidgetOfType(Rows->GetTrayWidget().ToSharedRef(), TEXT("SJointNodePointerSlateFeatureButtons")).IsValid());
+	//A node pointer shows its customization's picker in its row (not an empty struct value to expand), of the node visual style.
+	const EJointNodeVisualStyle NodeStyleWas = UJointEditorSettings::Get()->NodeVisualStyle;
+	for (const EJointNodeVisualStyle NodeStyle : {EJointNodeVisualStyle::Legacy, EJointNodeVisualStyle::Tree})
+	{
+		UJointEditorSettings::Get()->NodeVisualStyle = NodeStyle;
+		Rows = Make();
+		Rows->OpenTray(TEXT("Count"));
+		const FName Picker = NodeStyle == EJointNodeVisualStyle::Tree ? TEXT("SJointTreeNodePicker") : TEXT("SJointNodePointerSlateFeatureButtons");
+		TestTrue(TEXT("The node pointer's picker in the tray"), Rows->GetTrayWidget().IsValid() && JointSimpleDisplayTests::FindWidgetOfType(Rows->GetTrayWidget().ToSharedRef(), Picker).IsValid());
+	}
+	UJointEditorSettings::Get()->NodeVisualStyle = NodeStyleWas;
 
 	EdNode->SimpleDisplayHiddenProperties.Remove(TEXT("Line"));
 	EdNode->SimpleDisplayPinOverrides.Reset();
@@ -603,13 +621,15 @@ bool FJointSimpleDisplayImagesTest::RunTest(const FString& Parameters)
 		FirstEdNode->SimpleDisplayPinOverrides.Add(TEXT("Line"), true);
 	}
 
-	enum class EImage { DetailsViews, PropertyRows, Summary, SummaryTray };
-	for (const EImage Image : {EImage::DetailsViews, EImage::PropertyRows, EImage::Summary, EImage::SummaryTray})
+	enum class EImage { DetailsViews, PropertyRows, Summary, SummaryTray, TreeTray };
+	for (const EImage Image : {EImage::DetailsViews, EImage::PropertyRows, EImage::Summary, EImage::SummaryTray, EImage::TreeTray})
 	{
 		const bool bRows = Image != EImage::DetailsViews;
-		FScopedPropertyRows Setting(bRows, Image == EImage::Summary || Image == EImage::SummaryTray ? EJointSimpleDisplayStyle::Summary : EJointSimpleDisplayStyle::Rows);
+		const bool bTray = Image == EImage::SummaryTray || Image == EImage::TreeTray;
+		FScopedPropertyRows Setting(bRows, Image == EImage::Summary || bTray ? EJointSimpleDisplayStyle::Summary : EJointSimpleDisplayStyle::Rows);
+		if (Image == EImage::TreeTray) UJointEditorSettings::Get()->NodeVisualStyle = EJointNodeVisualStyle::Tree;
 		//The tray at a DPI scale of 1.25, as many editors run.
-		FFrameDriver Driver(Image == EImage::SummaryTray ? FIntPoint(Size.X, 1400) : Size, Image == EImage::SummaryTray ? 1.25f : 1.f);
+		FFrameDriver Driver(bTray ? FIntPoint(Size.X, 1400) : Size, bTray ? 1.25f : 1.f);
 
 		TSharedPtr<SJointGraphPanel> Panel;
 		SAssignNew(Panel, SJointGraphPanel, SGraphPanel::FArguments()
@@ -629,7 +649,7 @@ bool FJointSimpleDisplayImagesTest::RunTest(const FString& Parameters)
 		while (FPlatformTime::Seconds() < End) Driver.Frame(Root, Tick, Draw);
 
 		//The tray of the first node, opened as its chip does, after its opening motion.
-		if (Image == EImage::SummaryTray && FirstInstance)
+		if (bTray && FirstInstance)
 		{
 			const TSharedPtr<SJointGraphNodeBase> NodeWidget = StaticCastSharedPtr<SJointGraphNodeBase>(Panel->GetNodeWidgetFromGuid(FirstInstance->EdGraphNode->NodeGuid));
 			const TSharedPtr<SJointPropertyRows> Rows = NodeWidget.IsValid() ? NodeWidget->GetPropertyRows() : nullptr;
@@ -644,7 +664,7 @@ bool FJointSimpleDisplayImagesTest::RunTest(const FString& Parameters)
 				FTextureRenderTargetResource* SlideResource = Driver.Target->GameThread_GetRenderTargetResource();
 				if (SlideResource && SlideResource->ReadPixels(SlidePixels) && SlidePixels.Num() == Driver.Size.X * Driver.Size.Y)
 				{
-					FFileHelper::CreateBitmap(*(Directory / TEXT("SummaryTraySliding.bmp")), Driver.Size.X, Driver.Size.Y, SlidePixels.GetData());
+					FFileHelper::CreateBitmap(*(Directory / (Image == EImage::TreeTray ? TEXT("TreeTraySliding.bmp") : TEXT("SummaryTraySliding.bmp"))), Driver.Size.X, Driver.Size.Y, SlidePixels.GetData());
 				}
 
 				const double TrayEnd = FPlatformTime::Seconds() + 0.8;
@@ -676,6 +696,13 @@ bool FJointSimpleDisplayImagesTest::RunTest(const FString& Parameters)
 					const bool bPlaced = Rows->GetTrayPlacement(*Panel, Position, Width);
 					const FGeometry& NodeGeometry = NodeWidget->GetPaintSpaceGeometry();
 					const FGeometry& TrayGeometry = Rows->GetTrayWidget()->GetPaintSpaceGeometry();
+					if (Image == EImage::TreeTray)
+					{
+						const float NodeRight = NodeGeometry.GetAbsolutePosition().X + NodeGeometry.GetAbsoluteSize().X;
+						const float Gap = TrayGeometry.GetAbsolutePosition().X - NodeRight;
+						TestTrue(TEXT("Tree: the tray is on the right of the node"), Gap > 0.f && Gap < 40.f);
+						TestTrue(TEXT("Tree: the tray starts at the node's top"), FMath::Abs(TrayGeometry.GetAbsolutePosition().Y - NodeGeometry.GetAbsolutePosition().Y) < 10.f);
+					}
 					AddInfo(FString::Printf(TEXT("TRAYPLACE placed %d at %s width %.1f | node abs %s size %s local %s | tray abs %s | panel abs %s scale %.2f"), bPlaced,
 						*Position.ToString(), Width, *NodeGeometry.GetAbsolutePosition().ToString(), *NodeGeometry.GetAbsoluteSize().ToString(), *NodeGeometry.GetLocalSize().ToString(),
 						*TrayGeometry.GetAbsolutePosition().ToString(), *Panel->GetPaintSpaceGeometry().GetAbsolutePosition().ToString(), Panel->GetPaintSpaceGeometry().Scale));
@@ -687,7 +714,7 @@ bool FJointSimpleDisplayImagesTest::RunTest(const FString& Parameters)
 		FTextureRenderTargetResource* Resource = Driver.Target->GameThread_GetRenderTargetResource();
 		if (TestTrue(TEXT("Read the image"), Resource && Resource->ReadPixels(Pixels) && Pixels.Num() == Driver.Size.X * Driver.Size.Y))
 		{
-			const TCHAR* Names[] = {TEXT("DetailsViews.bmp"), TEXT("PropertyRows.bmp"), TEXT("Summary.bmp"), TEXT("SummaryTray.bmp")};
+			const TCHAR* Names[] = {TEXT("DetailsViews.bmp"), TEXT("PropertyRows.bmp"), TEXT("Summary.bmp"), TEXT("SummaryTray.bmp"), TEXT("TreeTray.bmp")};
 			const FString File = Directory / Names[static_cast<int32>(Image)];
 			TestTrue(*FString::Printf(TEXT("Write %s"), *File), FFileHelper::CreateBitmap(*File, Driver.Size.X, Driver.Size.Y, Pixels.GetData()));
 			AddInfo(TEXT("Wrote ") + File);
@@ -695,7 +722,7 @@ bool FJointSimpleDisplayImagesTest::RunTest(const FString& Parameters)
 
 		//The tray follows the mouse and the selection: it closes a moment after the mouse leaves the node, and stays open while the
 		//node is the only one selected.
-		if (Image == EImage::SummaryTray && FirstInstance)
+		if (bTray && FirstInstance)
 		{
 			const TSharedPtr<SJointGraphNodeBase> NodeWidget = StaticCastSharedPtr<SJointGraphNodeBase>(Panel->GetNodeWidgetFromGuid(FirstInstance->EdGraphNode->NodeGuid));
 			const TSharedPtr<SJointPropertyRows> Rows = NodeWidget.IsValid() ? NodeWidget->GetPropertyRows() : nullptr;
@@ -782,6 +809,290 @@ bool FJointSimpleDisplayImagesTest::RunTest(const FString& Parameters)
 	}
 
 	DestroyManager(Manager);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointSimpleDisplayTreeNestedTrayTest, "Joint.Editor.Scripting.SimpleDisplay.TreeNestedTray", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+/** On the Tree style, the mouse over a sub node of a sub node opens that one's tray, not its parent's. */
+bool FJointSimpleDisplayTreeNestedTrayTest::RunTest(const FString& Parameters)
+{
+	using namespace JointSimpleDisplayTests;
+
+	if (!CanDrawWidgets())
+	{
+		AddInfo(TEXT("Skipped: widgets aren't drawn here."));
+		return true;
+	}
+
+	UJointManager* Manager = CreateManager(TEXT("JM_SimpleDisplayTreeNestedTray"));
+	const FString NodeClass = UJointScriptingTestSimpleDisplayNode::StaticClass()->GetPathName();
+	const FString FragmentClass = UJointScriptingTestFragment_Properties::StaticClass()->GetPathName();
+	FJointApplyOptions Options;
+	Options.bWriteBack = false;
+	const bool bApplied = UJointScriptingLibrary::ApplyText(Manager, FString::Printf(
+		TEXT("{ \"format\": \"joint-text\", \"version\": 1, \"asset\": \"%s\", \"graphs\": [{ \"id\": \"root\", \"nodes\": [ { \"id\": \"manager\", \"kind\": \"manager\" }, { \"id\": \"a\", \"class\": \"%s\", \"fragments\": [ { \"id\": \"b\", \"class\": \"%s\", \"fragments\": [ { \"id\": \"c\", \"class\": \"%s\" } ] } ] } ], \"links\": [ ] }] }"),
+		*Manager->GetPackage()->GetName(), *NodeClass, *FragmentClass, *FragmentClass), Options).bSucceeded;
+
+	UJointEdGraphNode* Base = nullptr;
+	for (UEdGraphNode* Node : Manager->GetJointGraphAs<UJointEdGraph>()->Nodes)
+	{
+		UJointEdGraphNode* EdNode = Cast<UJointEdGraphNode>(Node);
+		if (EdNode && EdNode->SubNodes.Num() > 0) Base = EdNode;
+	}
+	if (!TestTrue(TEXT("The graph"), bApplied && Base && Base->SubNodes[0]->SubNodes.Num() == 1))
+	{
+		DestroyManager(Manager);
+		return false;
+	}
+	UJointEdGraphNode* Fragment = Base->SubNodes[0];
+	UJointEdGraphNode* Nested = Fragment->SubNodes[0];
+	for (UJointEdGraphNode* Node : {Fragment, Nested})
+	{
+		Node->GetCastedNodeInstance()->EdNodeSetting.PropertyDataForSimpleDisplayOnGraphNode = {FJointGraphNodePropertyData(TEXT("IntValue")), FJointGraphNodePropertyData(TEXT("FloatValue"))};
+	}
+
+	UJointEditorSettings* Settings = UJointEditorSettings::Get();
+	const bool bRowsWas = Settings->bUsePropertyRowsForSimpleDisplay;
+	const EJointSimpleDisplayStyle StyleWas = Settings->SimpleDisplayStyle;
+	const EJointNodeVisualStyle NodeStyleWas = Settings->NodeVisualStyle;
+	Settings->bUsePropertyRowsForSimpleDisplay = true;
+	Settings->SimpleDisplayStyle = EJointSimpleDisplayStyle::Summary;
+	Settings->NodeVisualStyle = EJointNodeVisualStyle::Tree;
+
+	{
+		FFrameDriver Driver(FIntPoint(1200, 800));
+		TSharedPtr<SJointGraphPanel> Panel;
+		SAssignNew(Panel, SJointGraphPanel, SGraphPanel::FArguments().GraphObj(Manager->GetJointGraphAs<UJointEdGraph>()).ShowGraphStateOverlay(false).InitialZoomToFit(false));
+		Panel->Update();
+		Panel->RestoreViewSettings(FVector2D(-40.f, -40.f), 1.f);
+		TSharedPtr<SWidget> Root = SNew(SOverlay)
+			+ SOverlay::Slot()[ Panel.ToSharedRef() ]
+			+ SOverlay::Slot()[ SNew(SJointPropertyTrayLayer).Panel(Panel) ];
+
+		double Tick = 0, Draw = 0;
+		const auto RunFor = [&](const double Seconds)
+		{
+			const double Until = FPlatformTime::Seconds() + Seconds;
+			while (FPlatformTime::Seconds() < Until) Driver.Frame(Root, Tick, Draw);
+		};
+		RunFor(0.5);
+
+		const TSharedPtr<SJointGraphNodeBase> BaseSlate = Base->GetGraphNodeSlateForPanel(Panel).Pin();
+		const TSharedPtr<SJointGraphNodeBase> FragmentSlate = Fragment->GetGraphNodeSlateForPanel(Panel).Pin();
+		const TSharedPtr<SJointGraphNodeBase> NestedSlate = Nested->GetGraphNodeSlateForPanel(Panel).Pin();
+		const TSharedPtr<SJointPropertyRows> FragmentRows = FragmentSlate.IsValid() ? FragmentSlate->GetPropertyRows() : nullptr;
+		const TSharedPtr<SJointPropertyRows> NestedRows = NestedSlate.IsValid() ? NestedSlate->GetPropertyRows() : nullptr;
+		if (TestTrue(TEXT("The widgets and their rows"), BaseSlate.IsValid() && FragmentRows.IsValid() && NestedRows.IsValid()))
+		{
+			//Where the mouse is over the inner fragment's row, the path Slate makes goes through it (its widget gets the mouse enter).
+			{
+				const FGeometry& NestedGeometry = NestedSlate->GetPaintSpaceGeometry();
+				const FVector2D Point = NestedGeometry.LocalToAbsolute(FVector2D(NestedGeometry.GetLocalSize().X * 0.5f, 10.f));
+				TArray<TSharedRef<SWidget>> Path;
+				FindPathAt(Root.ToSharedRef(), Root->GetPaintSpaceGeometry(), Point, Path);
+				FString Names;
+				bool bThroughNested = false;
+				for (const TSharedRef<SWidget>& Widget : Path)
+				{
+					Names += Widget->GetTypeAsString() + TEXT(" > ");
+					bThroughNested |= &Widget.Get() == NestedSlate.Get();
+				}
+				AddInfo(TEXT("PATH ") + Names);
+				TestTrue(TEXT("The path at the inner fragment goes through its widget"), bThroughNested);
+			}
+
+			//The mouse enters the node, the fragment, then the fragment in it: the fragment's tray, then the inner one's.
+			Panel->NotifyNodeHovered(BaseSlate.ToSharedRef(), true);
+			Panel->NotifyNodeHovered(FragmentSlate.ToSharedRef(), true);
+			const auto Write = [&](const TCHAR* Name)
+			{
+				TArray<FColor> Pixels;
+				FTextureRenderTargetResource* Resource = Driver.Target->GameThread_GetRenderTargetResource();
+				if (Resource && Resource->ReadPixels(Pixels) && Pixels.Num() == Driver.Size.X * Driver.Size.Y)
+				{
+					FFileHelper::CreateBitmap(*(FPaths::ProjectSavedDir() / TEXT("Automation/JointSimpleDisplay") / Name), Driver.Size.X, Driver.Size.Y, Pixels.GetData());
+				}
+			};
+			RunFor(0.6);
+			TestTrue(TEXT("The fragment's tray"), FragmentRows->IsTrayShown());
+			Write(TEXT("TreeNestedRingOuter.bmp"));
+			Panel->NotifyNodeHovered(NestedSlate.ToSharedRef(), true);
+			RunFor(0.6);
+			Write(TEXT("TreeNestedRingInner.bmp"));
+			TestTrue(TEXT("The inner fragment's tray"), NestedRows->IsTrayShown());
+			TestFalse(TEXT("Not the outer one's"), FragmentRows->IsTrayShown());
+			TestEqual(TEXT("Only the inner one's is open"), Panel->GetOpenPropertyTrays().Num(), 1);
+
+			Panel->NotifyNodeHovered(NestedSlate.ToSharedRef(), false);
+			Panel->NotifyNodeHovered(FragmentSlate.ToSharedRef(), false);
+			Panel->NotifyNodeHovered(BaseSlate.ToSharedRef(), false);
+			RunFor(0.5);
+		}
+		Root.Reset();
+		Panel.Reset();
+		FlushRenderingCommands();
+	}
+
+	Settings->bUsePropertyRowsForSimpleDisplay = bRowsWas;
+	Settings->SimpleDisplayStyle = StyleWas;
+	Settings->NodeVisualStyle = NodeStyleWas;
+	DestroyManager(Manager);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointSimpleDisplayTreeNodePickerOnNodeTest, "Joint.Editor.Scripting.SimpleDisplay.TreeNodePickerOnNode", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+/**
+ * On the Tree style, a pinned node pointer's picker on the node takes the mouse, before and after the tray opens: the tray has its
+ * own picker (its own generator), and doesn't take the node's (a customization makes its picker once; a widget has one parent).
+ * The owner node shows the ring of the open tray.
+ */
+bool FJointSimpleDisplayTreeNodePickerOnNodeTest::RunTest(const FString& Parameters)
+{
+	using namespace JointSimpleDisplayTests;
+
+	if (!CanDrawWidgets())
+	{
+		AddInfo(TEXT("Skipped: widgets aren't drawn here."));
+		return true;
+	}
+
+	UJointManager* Manager = CreateManager(TEXT("JM_SimpleDisplayTreePickerOnNode"));
+	if (!TestTrue(TEXT("Apply"), ApplyGrid(Manager, 1, 1, FVector2D(520.f, 0.f))))
+	{
+		DestroyManager(Manager);
+		return false;
+	}
+	UJointEdGraphNode* EdNode = nullptr;
+	for (UEdGraphNode* Node : Manager->GetJointGraphAs<UJointEdGraph>()->Nodes)
+	{
+		UJointEdGraphNode* Candidate = Cast<UJointEdGraphNode>(Node);
+		if (Candidate && Cast<UJointScriptingTestSimpleDisplayNode>(Candidate->GetCastedNodeInstance())) EdNode = Candidate;
+	}
+	if (!TestNotNull(TEXT("The node"), EdNode))
+	{
+		DestroyManager(Manager);
+		return false;
+	}
+	EdNode->SimpleDisplayPinOverrides.Add(TEXT("Target"), true);
+
+	UJointEditorSettings* Settings = UJointEditorSettings::Get();
+	const bool bRowsWas = Settings->bUsePropertyRowsForSimpleDisplay;
+	const EJointSimpleDisplayStyle StyleWas = Settings->SimpleDisplayStyle;
+	const EJointNodeVisualStyle NodeStyleWas = Settings->NodeVisualStyle;
+	Settings->bUsePropertyRowsForSimpleDisplay = true;
+	Settings->SimpleDisplayStyle = EJointSimpleDisplayStyle::Summary;
+	Settings->NodeVisualStyle = EJointNodeVisualStyle::Tree;
+
+	{
+		FFrameDriver Driver(FIntPoint(1200, 800));
+		TSharedPtr<SJointGraphPanel> Panel;
+		SAssignNew(Panel, SJointGraphPanel, SGraphPanel::FArguments().GraphObj(Manager->GetJointGraphAs<UJointEdGraph>()).ShowGraphStateOverlay(false).InitialZoomToFit(false));
+		Panel->Update();
+		Panel->RestoreViewSettings(FVector2D(-40.f, -40.f), 1.f);
+		TSharedPtr<SWidget> Root = SNew(SOverlay)
+			+ SOverlay::Slot()[ Panel.ToSharedRef() ]
+			+ SOverlay::Slot()[ SNew(SJointPropertyTrayLayer).Panel(Panel) ];
+
+		double Tick = 0, Draw = 0;
+		const double Until = FPlatformTime::Seconds() + 0.6;
+		while (FPlatformTime::Seconds() < Until) Driver.Frame(Root, Tick, Draw);
+
+		const TSharedPtr<SJointGraphNodeBase> Slate = EdNode->GetGraphNodeSlateForPanel(Panel).Pin();
+		const TSharedPtr<SJointPropertyRows> Rows = Slate.IsValid() ? Slate->GetPropertyRows() : nullptr;
+		const TSharedPtr<SWidget> Picker = Rows.IsValid() ? FindWidgetOfType(Rows.ToSharedRef(), TEXT("SJointTreeNodePicker")) : nullptr;
+		if (TestTrue(TEXT("The picker on the node"), Picker.IsValid()))
+		{
+			FGeometry PickerGeometry;
+			const bool bArranged = FindArrangedGeometry(Root.ToSharedRef(), Root->GetPaintSpaceGeometry(), Picker.Get(), PickerGeometry);
+			TestTrue(TEXT("The picker is arranged"), bArranged);
+			const FVector2D Point = PickerGeometry.LocalToAbsolute(PickerGeometry.GetLocalSize() * 0.5f);
+			const auto IsUnder = [&]()
+			{
+				TArray<TSharedRef<SWidget>> Path;
+				FindPathAt(Root.ToSharedRef(), Root->GetPaintSpaceGeometry(), Point, Path);
+				return Path.ContainsByPredicate([&](const TSharedRef<SWidget>& Widget) { return &Widget.Get() == Picker.Get(); });
+			};
+			TestTrue(TEXT("The path at the picker goes through it"), IsUnder());
+
+			Rows->OpenTray(TEXT("Target"));
+			const double TrayUntil = FPlatformTime::Seconds() + 0.6;
+			while (FPlatformTime::Seconds() < TrayUntil) Driver.Frame(Root, Tick, Draw);
+			const TSharedPtr<SWidget> TrayPicker = Rows->GetTrayWidget().IsValid() ? FindWidgetOfType(Rows->GetTrayWidget().ToSharedRef(), TEXT("SJointTreeNodePicker")) : nullptr;
+			TestTrue(TEXT("The tray has a picker"), TrayPicker.IsValid());
+			TestTrue(TEXT("Its own, not the node's"), TrayPicker.Get() != Picker.Get());
+			TestTrue(TEXT("The node's picker is still the node's"), FindWidgetOfType(Rows.ToSharedRef(), TEXT("SJointTreeNodePicker")) == Picker);
+			TestTrue(TEXT("The path at the node's picker still goes through it"), IsUnder());
+			TestEqual(TEXT("The ring around the node"), Slate->GetPropertyTrayFocusAlpha(), 1.f);
+
+			Rows->CloseTrayNow();
+			const double CloseUntil = FPlatformTime::Seconds() + 0.5;
+			while (FPlatformTime::Seconds() < CloseUntil) Driver.Frame(Root, Tick, Draw);
+			TestEqual(TEXT("No ring once the tray closed"), Slate->GetPropertyTrayFocusAlpha(), 0.f);
+		}
+		Root.Reset();
+		Panel.Reset();
+		FlushRenderingCommands();
+	}
+
+	Settings->bUsePropertyRowsForSimpleDisplay = bRowsWas;
+	Settings->SimpleDisplayStyle = StyleWas;
+	Settings->NodeVisualStyle = NodeStyleWas;
+	DestroyManager(Manager);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointTreeDrawerTest, "Joint.Editor.Scripting.SimpleDisplay.TreeDrawer", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+/** The drawer under a Tree sub node's row slides closed and open: its height follows, it collapses once closed. */
+bool FJointTreeDrawerTest::RunTest(const FString& Parameters)
+{
+	using namespace JointSimpleDisplayTests;
+
+	if (!CanDrawWidgets())
+	{
+		AddInfo(TEXT("Skipped: widgets aren't drawn here."));
+		return true;
+	}
+
+	bool bOpen = true;
+	TSharedPtr<SJointTreeDrawer> Drawer;
+	{
+		FFrameDriver Driver(FIntPoint(400, 300));
+		TSharedPtr<SWidget> Root = SNew(SBox).VAlign(VAlign_Top)
+		[
+			SAssignNew(Drawer, SJointTreeDrawer)
+			.IsOpen_Lambda([&bOpen]() { return bOpen; })
+			[
+				SNew(SBox).HeightOverride(100.f)
+			]
+		];
+		double Tick = 0, Draw = 0;
+		const auto RunFor = [&](const double Seconds)
+		{
+			const double Until = FPlatformTime::Seconds() + Seconds;
+			while (FPlatformTime::Seconds() < Until) Driver.Frame(Root, Tick, Draw);
+		};
+		RunFor(0.1);
+		TestEqual(TEXT("Open: its content's height"), static_cast<float>(Drawer->GetDesiredSize().Y), 100.f);
+
+		//Three frames: the driver's time runs at least a 60th of a second a frame, the drawer at most 0.05 s a frame (of its 0.25 s).
+		bOpen = false;
+		for (int32 Frame = 0; Frame < 3; ++Frame) Driver.Frame(Root, Tick, Draw);
+		const float Midway = Drawer->GetOpenAlpha();
+		TestTrue(TEXT("Closing: on its way"), Midway > 0.f && Midway < 1.f);
+		TestTrue(TEXT("Closing: still shown"), Drawer->GetVisibility() != EVisibility::Collapsed);
+		RunFor(0.4);
+		TestEqual(TEXT("Closed"), Drawer->GetOpenAlpha(), 0.f);
+		TestEqual(TEXT("Closed: collapsed"), Drawer->GetVisibility(), EVisibility::Collapsed);
+
+		bOpen = true;
+		RunFor(0.4);
+		TestEqual(TEXT("Open again"), Drawer->GetOpenAlpha(), 1.f);
+		TestEqual(TEXT("Open again: its content's height"), static_cast<float>(Drawer->GetDesiredSize().Y), 100.f);
+		Root.Reset();
+	}
 	return true;
 }
 

@@ -8,6 +8,7 @@
 #include "JointEdGraphSchema.h"
 #include "JointEditorLogChannels.h"
 #include "JointEditorSettings.h"
+#include "GraphNode/JointTreeNodeStyle.h"
 #include "EdGraph/EdGraph.h"
 #include "Framework/Application/SlateApplication.h"
 
@@ -84,7 +85,7 @@ void FJointGraphConnectionDrawingPolicy::DetermineWiringStyle(UEdGraphPin* Outpu
 	Params.AssociatedPin1 = OutputPin;
 	Params.AssociatedPin2 = InputPin;
 
-	Params.WireThickness = UJointEditorSettings::Get()->PinConnectionThickness;
+	Params.WireThickness = UJointEditorSettings::Get()->GetPinConnectionThickness(false);
 
 	const EJointGraphConnectionDrawingConnectionType& Type = GetConnectionType(Params);
 
@@ -476,6 +477,9 @@ void FJointGraphConnectionDrawingPolicy::Internal_DrawLineWithArrow(const FVecto
 	// Draw a line/spline
 	DrawConnection(WireLayerID, StartPoint, EndPoint, Params);
 
+	//No arrow on the Tree style: the wires run from tab to tab.
+	if (UJointEditorSettings::Get()->NodeVisualStyle == EJointNodeVisualStyle::Tree) return;
+
 	// Draw the arrow
 	const FVector2D ArrowDrawPos = EndPoint - ArrowRadius;
 	const float AngleInRadians = FMath::Atan2(DeltaPos.Y, DeltaPos.X);
@@ -489,6 +493,15 @@ void FJointGraphConnectionDrawingPolicy::Internal_DrawLineWithArrow(const FVecto
 void FJointGraphConnectionDrawingPolicy::DrawSplineWithArrow(const FGeometry& StartGeom, const FGeometry& EndGeom,
                                                              const FConnectionParams& Params)
 {
+	if (UJointEditorSettings::Get()->NodeVisualStyle == EJointNodeVisualStyle::Tree)
+	{
+		//From the outer side of the output's tab to the outer side of the input's (the tabs touch their nodes).
+		const FVector2D TabStart = FGeometryHelper::VerticalMiddleLeftOf(StartGeom) + FVector2D(JointTreeNodeStyle::PinTabWidth * ZoomFactor, 0.f);
+		const FVector2D TabEnd = FGeometryHelper::VerticalMiddleRightOf(EndGeom) - FVector2D(JointTreeNodeStyle::PinTabWidth * ZoomFactor, 0.f);
+		DrawSplineWithArrow(TabStart, TabEnd, Params);
+		return;
+	}
+
 	const FVector2D StartPoint = FGeometryHelper::VerticalMiddleLeftOf(StartGeom) - FVector2D(
 		JointGraphConnectionDrawingPolicyConstants::StartFudgeX * ZoomFactor, 0.0f);
 	const FVector2D EndPoint = FGeometryHelper::VerticalMiddleRightOf(EndGeom) - FVector2D(
@@ -506,8 +519,8 @@ void FJointGraphConnectionDrawingPolicy::ApplyHoverDeemphasis(UEdGraphPin* Outpu
 
 	const float& ConnectionHighlightFadeBias = InSettings->ConnectionHighlightFadeBias;
 	const float& ConnectionHighlightedFadeInPeriod = InSettings->ConnectionHighlightedFadeInPeriod;
-	const float& PinConnectionThickness = InSettings->PinConnectionThickness;
-	const float& HighlightedPinConnectionThickness = InSettings->HighlightedPinConnectionThickness;
+	const float PinConnectionThickness = InSettings->GetPinConnectionThickness(false);
+	const float HighlightedPinConnectionThickness = InSettings->GetPinConnectionThickness(true);
 
 	const FLinearColor& HighlightedConnectionColor = InSettings->HighlightedConnectionColor;
 

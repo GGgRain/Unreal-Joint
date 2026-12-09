@@ -18,6 +18,7 @@
 #include "JointEditorToolkit.h"
 #include "JointEditorToolkitToastMessages.h"
 #include "SGraphPanel.h"
+#include "EditorWidget/SJointGraphPanel.h"
 
 #include "Engine/Engine.h"
 #include "Engine/Texture2D.h"
@@ -778,6 +779,9 @@ FReply SJointGraphNodeSubNodeBase::OnMouseMove(const FGeometry& SenderGeometry, 
 				const TSharedRef<SGraphNode>& Node = SharedThis(this);
 
 				OnDragStarted();
+
+				//No property rows' tray during the drag.
+				if (Panel->GetType() == TEXT("SJointGraphPanel")) StaticCastSharedRef<SJointGraphPanel>(Panel)->SuppressPropertyTrays();
 
 				TSharedRef<FDragJointGraphNode> DragOperation_GraphNode = FDragJointGraphNode::New(Panel, Node);
 				return FReply::Handled().BeginDragDrop(DragOperation_GraphNode);
