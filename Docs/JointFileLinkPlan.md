@@ -681,7 +681,7 @@ Documents:
 - `Docs/JointAgentGuide.md`: the operations; the route table.
 - `Tools/README.md`: commandlet operations and options.
 - The online guide "Importing External Files As Joint Manager": replaced by a guide to file links and formats.
-- JointDSL `Docs/JointDsl.md` and `README.md`.
+- JointDSL `README.md` (its language document was replaced by the design `Docs/JointDslGrammar.md` on 2026-12-10).
 
 Users of the current API (updated in phase 2):
 
@@ -704,4 +704,4 @@ Users of the current API (updated in phase 2):
 | Text sync | `Private/Editor/Text/JointTextSync.*`, `JointTextSyncSubsystem.*` |
 | Text API and commandlet | `Public/Editor/Script/JointScriptingLibrary.h`, `Public/Editor/Script/JointScriptingTypes.h`, `Private/Commandlets/JointScriptCommandlet.cpp`, `Tools/JointScript.ps1`, `Content/Python/joint_scripting` |
 | Tests | `Private/Tests/JointScriptingTests.cpp`, `JointTextApplyTests.cpp`, `JointTextSyncTests.cpp`, `JointScriptingTestTypes.h` |
-| JointDSL (`Unreal-Joint-DSL`) | `Source/JointDSL/Public/JointDslLibrary.h`, `JointDslSubsystem.h`, `Private/JointDslCompiler.*`, `JointDslCommandlet.*`, `Tools/joint_dsl.py`, `Tools/JointDsl.ps1`, `Docs/JointDsl.md` |
+| JointDSL (`Unreal-Joint-DSL`) | `Source/JointDSL/Public/JointDslLibrary.h`, `JointDslSubsystem.h`, `Private/JointDslCompiler.*`, `JointDslCommandlet.*`, `Tools/joint_dsl.py`, `Tools/JointDsl.ps1`, `Docs/` (the language document then; now the design `Docs/JointDslGrammar.md`) |

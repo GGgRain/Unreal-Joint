@@ -687,7 +687,7 @@ JointDSL에는 둘 다 필요 없어서 일정에 넣지 않습니다. 인터페
 - `Docs/JointAgentGuide.md`: 연산과 작업 경로 표.
 - `Tools/README.md`: 커맨드릿 작업과 옵션.
 - 온라인 가이드 "Importing External Files As Joint Manager": 파일 연결과 형식 가이드로 대체.
-- JointDSL `Docs/JointDsl.md`와 `README.md`.
+- JointDSL `README.md`(언어 문서는 2026-12-10에 설계 문서 `Docs/JointDslGrammar.md`로 대체됨).
 
 현재 API의 사용처(2단계에서 함께 수정):
 
@@ -710,4 +710,4 @@ JointDSL에는 둘 다 필요 없어서 일정에 넣지 않습니다. 인터페
 | 텍스트 동기화 | `Private/Editor/Text/JointTextSync.*`, `JointTextSyncSubsystem.*` |
 | 텍스트 API와 커맨드릿 | `Public/Editor/Script/JointScriptingLibrary.h`, `Public/Editor/Script/JointScriptingTypes.h`, `Private/Commandlets/JointScriptCommandlet.cpp`, `Tools/JointScript.ps1`, `Content/Python/joint_scripting` |
 | 테스트 | `Private/Tests/JointScriptingTests.cpp`, `JointTextApplyTests.cpp`, `JointTextSyncTests.cpp`, `JointScriptingTestTypes.h` |
-| JointDSL (`Unreal-Joint-DSL`) | `Source/JointDSL/Public/JointDslLibrary.h`, `JointDslSubsystem.h`, `Private/JointDslCompiler.*`, `JointDslCommandlet.*`, `Tools/joint_dsl.py`, `Tools/JointDsl.ps1`, `Docs/JointDsl.md` |
+| JointDSL (`Unreal-Joint-DSL`) | `Source/JointDSL/Public/JointDslLibrary.h`, `JointDslSubsystem.h`, `Private/JointDslCompiler.*`, `JointDslCommandlet.*`, `Tools/joint_dsl.py`, `Tools/JointDsl.ps1`, `Docs/`(그때의 언어 문서. 지금은 설계 문서 `Docs/JointDslGrammar.md`) |
