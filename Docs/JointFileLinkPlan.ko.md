@@ -455,6 +455,8 @@ JointDSL 플러그인에 한 번만 쓰는 스크립트를 두어, Joint 매니�
 
 CookingGame에서는 `DM_*` Joint 매니저 7개가 해당합니다.
 
+이 스크립트와 `UJointDslLibrary::RelinkCompiledDocument(s)`는 `DM_*` 재연결(2026-12-08)을 마친 뒤 2026-12-10에 지웠습니다.
+
 ### 6.4 JointDSL이 인터페이스에 요구하는 것
 
 다음 요구가 4장과 5장의 모양을 정했고, JointDSL 테스트가 이를 확인합니다.

@@ -449,6 +449,8 @@ A one-time script in the JointDSL plugin relinks Joint managers from their compi
 
 In CookingGame this concerns the seven `DM_*` Joint managers.
 
+The script and `UJointDslLibrary::RelinkCompiledDocument(s)` were removed on 2026-12-10, after the `DM_*` were relinked (2026-12-08).
+
 ### 6.4 What JointDSL asks of the interface
 
 These needs shaped sections 4 and 5, and the JointDSL tests check them:
