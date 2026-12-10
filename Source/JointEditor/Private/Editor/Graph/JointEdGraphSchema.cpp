@@ -646,7 +646,7 @@ void UJointEdGraphSchema::GetContextMenuActions(UToolMenu* Menu, UGraphNodeConte
 		NodeActionSection.AddMenuEntry(FGraphEditorCommands::Get().ExpandNodes);
 		if (const UJointEdGraphNode* CastedNode = Cast<UJointEdGraphNode>(Context->Node); CastedNode && !CastedNode->IsSubNode()) NodeActionSection.AddMenuEntry(FGraphEditorCommands::Get().BreakNodeLinks);
 		if (Context->Node->bCanRenameNode) NodeActionSection.AddMenuEntry(FGenericCommands::Get().Rename);
-		if (const UJointEdGraphNode* CastedNode = Cast<UJointEdGraphNode>(Context->Node); CastedNode && CastedNode->GetNodeSource().IsSet()) NodeActionSection.AddMenuEntry(FJointEditorCommands::Get().OpenNodeSource);
+		if (const UJointEdGraphNode* CastedNode = Cast<UJointEdGraphNode>(Context->Node); CastedNode && CastedNode->GetNodeRecord().HasSource()) NodeActionSection.AddMenuEntry(FJointEditorCommands::Get().OpenNodeSource);
 		NodeActionSection.AddMenuEntry(FJointEditorCommands::Get().ArrangeNodes);
 	}
 

@@ -109,7 +109,7 @@ namespace JointTextReaderHelpers
 		{
 			static const TSet<FString> KnownFields = {
 				TEXT("id"), TEXT("kind"), TEXT("class"), TEXT("guid"), TEXT("edClass"), TEXT("graph"), TEXT("tunnel"), TEXT("pins"),
-				TEXT("comment"), TEXT("wraps"), TEXT("props"), TEXT("ed"), TEXT("layout"), TEXT("fragments")
+				TEXT("comment"), TEXT("wraps"), TEXT("meta"), TEXT("props"), TEXT("ed"), TEXT("layout"), TEXT("fragments")
 			};
 
 			static const TSet<FString> KnownKinds = {
@@ -197,6 +197,22 @@ namespace JointTextReaderHelpers
 					Ids.Add(WrapId);
 				}
 				OutNode.Wraps = Ids;
+			}
+
+			if (const TSharedPtr<FJsonObject> MetaObject = ReadObject(Object, TEXT("meta"), Path))
+			{
+				TMap<FString, FString> Meta;
+				for (const auto& Pair : MetaObject->Values)
+				{
+					FString Value;
+					if (!Pair.Value.IsValid() || !Pair.Value->TryGetString(Value) || Pair.Value->Type != EJson::String)
+					{
+						Error(Path + TEXT("/meta"), FString::Printf(TEXT("[%s] must be a string."), *FString(Pair.Key)));
+						continue;
+					}
+					Meta.Add(FString(Pair.Key), Value);
+				}
+				OutNode.Meta = Meta;
 			}
 
 			FString GuidText;

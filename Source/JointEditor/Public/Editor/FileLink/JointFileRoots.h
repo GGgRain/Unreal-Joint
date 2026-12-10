@@ -90,7 +90,7 @@ public:
 /**
  * Named roots for the files of links (Docs/JointFileRootsPlan.md).
  *
- * A stored path (FJointFileLink::File, FJointNodeSource::File) is one of:
+ * A stored path (FJointFileLink::File, FJointNodeOrigin::File) is one of:
  * - a path relative to the project directory: Scripts/JM_Intro.joint.json (the form of Joint 2.14.0, kept for every file inside the project);
  * - {Plugin:<Name>}/path: under the base directory of an enabled plugin;
  * - {<Root>}/path: under a root declared in the project settings (UJointFileRootSettings);

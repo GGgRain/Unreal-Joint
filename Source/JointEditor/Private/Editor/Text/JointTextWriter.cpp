@@ -136,11 +136,11 @@ namespace JointTextWriterHelpers
 
 			//Ids chosen by the author of the applied text are stored on the graph. They take precedence over the generated ids.
 			const UJointEdGraph* Graph = Cast<UJointEdGraph>(EdNode->GetGraph());
-			const FString* StoredId = Graph ? Graph->NodeTextIds.Find(EdNode->NodeGuid) : nullptr;
+			const FString StoredId = Graph ? Graph->FindNodeTextId(EdNode->NodeGuid) : FString();
 
-			if (StoredId && !StoredId->IsEmpty() && !UsedIds.Contains(*StoredId))
+			if (!StoredId.IsEmpty() && !UsedIds.Contains(StoredId))
 			{
-				Id = *StoredId;
+				Id = StoredId;
 			}
 			else if (Kind == JointTextNodeKind::Manager && !UsedIds.Contains(TEXT("manager")))
 			{
@@ -188,6 +188,12 @@ namespace JointTextWriterHelpers
 			Node.Id = EdNodeIds.FindRef(EdNode);
 			Node.Kind = GetKind(EdNode);
 			Node.Comment = EdNode->NodeComment;
+
+			//The data the format that wrote the node keeps on it.
+			if (const UJointEdGraph* RecordGraph = Cast<UJointEdGraph>(EdNode->GetGraph()))
+			{
+				if (const FJointNodeRecord* Record = RecordGraph->FindNodeRecord(EdNode->NodeGuid); Record && Record->Meta.Num() > 0) Node.Meta = Record->Meta;
+			}
 			Node.Ed = FJointPropertyCodec::ExportObjectDelta(EdNode, EdNode->GetClass()->GetDefaultObject(), &IsEdProperty, Context);
 
 			if (UJointEdGraphNode* JointEdNode = Cast<UJointEdGraphNode>(EdNode))

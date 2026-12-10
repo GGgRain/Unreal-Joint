@@ -121,14 +121,15 @@ public:
 	 */
 	static FJointScriptResult WriteFile(const UJointManager* Manager, const FString& FilePath, const FString& Document, FString& OutFileText, UClass* UnlinkedFormat = nullptr);
 
-	/**
-	 * After a file was applied, record the source of the nodes the plan created or changed: the file, the format, its version and the position the format reported.
-	 * Forgets the sources of the nodes that no longer exist. Marks the manager dirty when anything changed.
-	 */
-	static void RecordNodeSources(UJointManager* Manager, const FString& FilePath, UClass* Format, const FString& Plan, const TMap<FString, FJointSourceLocation>& SourceMap);
+	/** The origin the records of the nodes applied from a file name: the file as a link stores it, the format and its version. */
+	static FJointNodeOrigin MakeNodeOrigin(const UJointManager* Manager, const FString& FilePath, UClass* Format);
 
-	/** The source of a node, by its editor node guid or its node instance guid. Empty when the node has none. */
-	static FJointNodeSource GetNodeSource(const UJointManager* Manager, const FGuid& NodeGuid);
+	/**
+	 * The record of a node, by its editor node guid or its node instance guid, with its position in its file.
+	 * The position comes from the last read of the file in this session (ReadFile); with bReadIfChanged, the file is read again
+	 * through its format when it changed since. Positions are never stored on the asset.
+	 */
+	static FJointNodeRecordInfo GetNodeRecord(const UJointManager* Manager, const FGuid& NodeGuid, bool bReadIfChanged);
 
 	/**
 	 * After the linked file was applied, record the version of the format that read it. Marks the manager dirty when the version changed.

@@ -141,9 +141,9 @@ namespace JointGraphLayoutTests
 
 		for (UEdGraphNode* EdNode : Graph->Nodes)
 		{
-			const FString* Id = EdNode ? Graph->NodeTextIds.Find(EdNode->NodeGuid) : nullptr;
-			if (!Id) continue;
-			Boxes.Add(*Id, FJointLayoutItem(FVector2D(EdNode->NodePosX, EdNode->NodePosY), FJointGraphArranger::GetNodeSize(EdNode)));
+			const FString Id = EdNode ? Graph->FindNodeTextId(EdNode->NodeGuid) : FString();
+			if (Id.IsEmpty()) continue;
+			Boxes.Add(Id, FJointLayoutItem(FVector2D(EdNode->NodePosX, EdNode->NodePosY), FJointGraphArranger::GetNodeSize(EdNode)));
 		}
 
 		if (const UEdGraphNode* Entry = Graph->FindEntryNode(); Entry && !Boxes.Contains(TEXT("manager")))
@@ -314,14 +314,14 @@ bool FJointGraphLayoutApplyTest::RunTest(const FString& Parameters)
 	//Fixed size nodes made without a size are fitted to (an estimate of) their content, not left at the minimum size.
 	for (UEdGraphNode* EdNode : Graph->Nodes)
 	{
-		const FString* Id = EdNode ? Graph->NodeTextIds.Find(EdNode->NodeGuid) : nullptr;
+		const FString Id = EdNode ? Graph->FindNodeTextId(EdNode->NodeGuid) : FString();
 		const UJointEdGraphNode* JointNode = Cast<UJointEdGraphNode>(EdNode);
-		if (!Id || *Id == TEXT("manager") || !JointNode || !JointNode->GetUseFixedNodeSize()) continue;
+		if (Id.IsEmpty() || Id == TEXT("manager") || !JointNode || !JointNode->GetUseFixedNodeSize()) continue;
 
 		//Within the node's size limits.
 		const FVector2D Expected = FVector2D::Max(FJointGraphArranger::EstimateNodeSize(JointNode), JointNode->GetNodeMinimumSize());
-		TestEqual(*FString::Printf(TEXT("%s is fitted to its content"), **Id), JointNode->GetSize(), Expected);
-		TestTrue(*FString::Printf(TEXT("%s is recorded with an estimated size"), **Id), Graph->NodesWithEstimatedSize.Contains(JointNode->NodeGuid));
+		TestEqual(*FString::Printf(TEXT("%s is fitted to its content"), *Id), JointNode->GetSize(), Expected);
+		TestTrue(*FString::Printf(TEXT("%s is recorded with an estimated size"), *Id), Graph->NodesWithEstimatedSize.Contains(JointNode->NodeGuid));
 	}
 
 	//A node added later: the others stay where they are.
@@ -379,7 +379,8 @@ bool FJointGraphLayoutEstimateTest::RunTest(const FString& Parameters)
 	TMap<FString, UEdGraphNode*> ById;
 	for (UEdGraphNode* EdNode : Graph->Nodes)
 	{
-		if (const FString* Id = EdNode ? Graph->NodeTextIds.Find(EdNode->NodeGuid) : nullptr) ById.Add(*Id, EdNode);
+		const FString Id = EdNode ? Graph->FindNodeTextId(EdNode->NodeGuid) : FString();
+		if (!Id.IsEmpty()) ById.Add(Id, EdNode);
 	}
 
 	if (!ById.Contains(TEXT("plain")) || !ById.Contains(TEXT("two")) || !ById.Contains(TEXT("five")))
@@ -547,7 +548,7 @@ bool FJointGraphLayoutCommentWrapsTest::RunTest(const FString& Parameters)
 	{
 		UJointEdGraph* Graph = Manager->GetJointGraphAs<UJointEdGraph>();
 		TArray<FString> Inside;
-		for (const UEdGraphNode* EdNode : FJointGraphArranger::GetNodesInComment(Comment)) Inside.Add(Graph->NodeTextIds.FindRef(EdNode->NodeGuid));
+		for (const UEdGraphNode* EdNode : FJointGraphArranger::GetNodesInComment(Comment)) Inside.Add(Graph->FindNodeTextId(EdNode->NodeGuid));
 		TestEqual(TEXT("It goes around a and b, not c"), FString::Join(Inside, TEXT(",")), FString(TEXT("a,b")));
 	}
 

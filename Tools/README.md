@@ -169,7 +169,7 @@ js.status("/Game/Narrative/JM_Greeting")              # {"state", "in_sync", "op
 js.link("/Game/Narrative/JM_Greeting")                # links to the default document and saves; js.unlink(...)
 js.get_link("/Game/Narrative/JM_Greeting")            # {"file", "format", "format_version", "format_options", "read_only"}
 js.find_linked_managers()                             # {package: file} of the saved linked assets
-js.get_node_source("/Game/Narrative/JM_Greeting", guid)  # {"file", "format", "format_version", "line", "column", "node_id"} or None
+js.get_node_record("/Game/Narrative/JM_Greeting", guid)  # {"id", "file", "format", "format_version", "line", "column", "meta"} or None
 js.export(asset, "Docs/greeting.joint.json", overwrite=True)  # format=, overwrite= for files that aren't linked
 js.catalog()
 js.file_roots()                                       # [{"name", "folder", "source", "state", ...}]; js.resolve("{Dialogue}/a.jdsl")

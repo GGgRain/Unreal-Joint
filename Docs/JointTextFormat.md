@@ -44,7 +44,7 @@ An unknown field anywhere in the structure is an error, so a typo can't be silen
 
 | Field | Meaning |
 |---|---|
-| `id` | Required. Unique in the whole document, fragments included. Authors choose readable ids (`greet`, `greet.line`). The ids are stored in the asset, so later exports keep them. A node without a stored id gets `<Class>_<guid8>`. |
+| `id` | Required. Unique in the whole document, fragments included. Authors choose readable ids (`greet`, `greet.line`). The ids are stored in the asset (the node records, below), so later exports keep them and later applies find the nodes. A node without a stored id gets `<Class>_<guid8>`. |
 | `kind` | `node` (the default), `manager`, `connector`, `reroute`, `composite`, `tunnel`, `comment` or `unknown`. |
 | `class` | Node instance class path, ex) `/Script/Joint.JN_Foundation` or `/Game/Nodes/DF_Foo.DF_Foo_C`. Required for `node`. |
 | `guid` | Node instance guid. When missing, it is derived from the asset and the id (MD5 of `"<asset>\|<id>"`), so the same document always makes the same guid. |
@@ -54,6 +54,7 @@ An unknown field anywhere in the structure is an error, so a typo can't be silen
 | `pins` | The pins of a `composite` node: `{ "in": [names], "out": [names] }`. |
 | `comment` | The node comment, or the text of a `comment` node. |
 | `wraps` | The top level node ids a `comment` node goes around, only on comment nodes. Exports list the nodes whose whole box is inside the comment box. A comment written with `wraps` and without `layout` is fitted around those nodes after they are placed, and follows them when they are placed again. |
+| `meta` | Data of the format that wrote the node: an object of strings, ex) `{ "row": "Greeting_01" }`. Joint keeps it in the node's record and writes it back on export (so it reaches the format's `Write`), and never reads it. A document gives the whole meta of each node: none is the same as `{}`, and a change is an `update` of the node. Put in it only what the format can make again from its file. |
 | `props` | Node instance properties that differ from the class defaults (see [Values](#values)). |
 | `ed` | Editor node properties that differ from the editor class defaults, ex) `"SlateDetailLevel"`, or `"Direction"` of a connector. Like `layout`, a missing `ed` keeps the node's current values; `"ed": {}` resets them to the defaults. |
 | `layout` | `{ "x", "y", "w", "h" }` graph position and size, for top level nodes only. `w` and `h` come together, and only when the node has a size. A new node without `w` and `h` is fitted to its content (most nodes have a fixed size the editor draws them at). A new node without a layout is placed by its links and size: right of the node that links to it, where it overlaps nothing; the other nodes stay. A new graph (only its entry is left) is arranged as a whole. Without an open graph editor the sizes are estimated from the fragments, and the editor fits and places those nodes again with their real size when it shows the graph (one undo step). **Arrange Nodes** (graph editor toolbar and node menu, `joint_scripting.arrange`, `UJointScriptingLibrary::ArrangeNodes`) arranges a whole graph or the selected nodes the same way, and only enlarges nodes. |
@@ -194,6 +195,7 @@ The editor's namespace and collision rules then apply as they do for edits in th
 ## Applying
 
 - Nodes are matched by `guid`, then by `id`, then by the derived guid. A matched node is updated in place, so references to it from other assets keep working. A node whose `class` changed is replaced.
+- Every apply writes the **record** of every node of its document on the asset: its id, the file, format and version it was read from (none when it was applied from text), and its `meta`. Nodes made in the editor have none. Positions in the file are not stored: `GetNodeRecord` (and the graph editor's **Open Source**) reads them from the file as it is now.
 - Nodes that are not in the document are removed. Leaving out the manager node is an error: it can't be removed.
 - The apply first checks the whole document: fields, classes, properties, value types, attach rules and node references. When anything is wrong, nothing is changed and every error is reported.
 - Like the editor, attach rules are checked for the fragments that are attached or moved (new fragments, a new parent, a replaced class), not again for the attachments the asset already has. Rules are judged on the document's structure, so a rule that looks up the parent hierarchy sees the parents the fragment will have.
@@ -211,7 +213,7 @@ C++ tools that depend on the JointEditor module can include `Editor/Script/Joint
 | `CreateManager`, `Compile`, `Save` | Create an empty manager, compile it, compile and save it. |
 | `ExportText`, `ApplyText` | Export a manager as a document, or apply a document, in memory. |
 | `Export`, `Apply`, `Validate`, `Status` | The same with a file: the given file, else the linked file, else the default document. A linked file is read and written by the format on its link; another file by the only format of its extension (joint-text for `.json`). The files a format read with it (ex, imports) are its dependencies: the editor applies the link again when one changes. `Validate` checks and compiles without changing anything. `Status` compares without changing anything and reports `EJointLinkState`. `Export` never overwrites silently (`bOverwrite` to replace a file). |
-| `Link`, `Unlink`, `GetLink`, `FindLinkedManagers`, `GetNodeSource` | Link a manager to a file with its exact format and options, remove the link, read it, find the linked managers from the asset registry, and find the file, format and position a node was applied from. |
+| `Link`, `Unlink`, `GetLink`, `FindLinkedManagers`, `GetNodeRecord` | Link a manager to a file with its exact format and options, remove the link, read it, find the linked managers from the asset registry, and read a node's record: its id, the file, format and version that wrote it, its meta, and where it is written in the file now. |
 | `WriteCatalog`, `GetScriptsDirectory` | Write the class catalog and the JSON schema; the `JointScripts` directory. |
 
 `FJointApplyOptions` has `bDryRun`, `bSave`, `bCreateMissing`, `bAllowAssetMismatch`, `bAcceptFormatChange` and `bWriteBack`. A changed manager is always compiled.

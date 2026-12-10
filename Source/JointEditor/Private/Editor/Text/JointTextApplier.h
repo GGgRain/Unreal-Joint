@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Editor/Script/JointScriptingTypes.h"
 #include "Editor/Text/JointTextDocument.h"
+#include "Editor/Script/JointFileFormat.h"
 
 class UJointManager;
 
@@ -21,6 +22,9 @@ struct FJointTextApplyOptions
 
 	/** Compile after applying. Off only for internal plans and test setups. */
 	bool bCompile = true;
+
+	/** The file, format and version the document was read from, for the records of its nodes. Not set: applied from text. */
+	FJointNodeOrigin Origin;
 };
 
 /**

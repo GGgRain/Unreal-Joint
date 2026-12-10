@@ -132,10 +132,12 @@ namespace JointFileLinkTests
 	/** The editor node guid of the node with the document id. */
 	FGuid FindNodeGuid(const UJointManager* Manager, const FString& Id)
 	{
-		for (UJointEdGraph* Graph : UJointEdGraph::GetAllGraphsFrom(Manager))
+		const UJointEdGraph* RootGraph = Manager ? Manager->GetJointGraphAs<UJointEdGraph>() : nullptr;
+		if (!RootGraph) return FGuid();
+
+		for (const TPair<FGuid, FJointNodeRecord>& Pair : RootGraph->NodeRecords)
 		{
-			if (!Graph) continue;
-			if (const FGuid* Guid = Graph->NodeTextIds.FindKey(Id)) return *Guid;
+			if (Pair.Value.Id == Id) return Pair.Key;
 		}
 		return FGuid();
 	}
@@ -327,7 +329,7 @@ bool FJointScriptingValidateTest::RunTest(const FString& Parameters)
 		TestEqual(What + TEXT(": the graph is unchanged"), ExportText(Manager), ManagerText);
 		TestFalse(What + TEXT(": the package stays clean"), Manager->GetPackage()->IsDirty());
 		TestEqual(What + TEXT(": the file is unchanged"), ReadText(File), FileText);
-		TestEqual(What + TEXT(": no node source is recorded"), Manager->GetJointGraphAs<UJointEdGraph>()->NodeSources.Num(), 0);
+		TestEqual(What + TEXT(": no node record is written"), Manager->GetJointGraphAs<UJointEdGraph>()->NodeRecords.Num(), 0);
 	};
 
 	//A document that doesn't compile.
@@ -494,8 +496,9 @@ bool FJointFileFormatOptionsTest::RunTest(const FString& Parameters)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointNodeSourceTest, "Joint.Editor.Scripting.Sources.RecordedOnApply", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointNodeSourceTest, "Joint.Editor.Scripting.Records.WrittenOnApply", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
+/** Every apply records its nodes: id, origin (file, format, version); the position comes from the file as it is now. */
 bool FJointNodeSourceTest::RunTest(const FString& Parameters)
 {
 	using namespace JointFileLinkTests;
@@ -514,13 +517,20 @@ bool FJointNodeSourceTest::RunTest(const FString& Parameters)
 	const FGuid NodeGuid = FindNodeGuid(Manager, TEXT("a"));
 	TestTrue(TEXT("The node was created"), NodeGuid.IsValid());
 
-	const FJointNodeSource Source = UJointScriptingLibrary::GetNodeSource(Manager, NodeGuid);
-	TestTrue(TEXT("The node has a source"), Source.IsSet());
-	TestTrue(TEXT("Its file"), Source.File.EndsWith(TEXT("JM_SourcesTest.jointopt")));
-	TestTrue(TEXT("Its format"), Source.Format == TSoftClassPtr<UJointFileFormat>(UJointScriptingTestFormat_Options::StaticClass()));
-	TestEqual(TEXT("Its format version"), Source.FormatVersion, GetDefault<UJointScriptingTestFormat_Options>()->FormatVersion);
-	TestEqual(TEXT("Its id"), Source.NodeId, FString(TEXT("a")));
-	TestEqual(TEXT("Its line, from the source map"), Source.Location.Line, 3);
+	const FJointNodeRecordInfo Record = UJointScriptingLibrary::GetNodeRecord(Manager, NodeGuid);
+	TestTrue(TEXT("The node has a record from a file"), Record.HasSource());
+	TestTrue(TEXT("Its file"), Record.Origin.File.EndsWith(TEXT("JM_SourcesTest.jointopt")));
+	TestTrue(TEXT("Its format"), Record.Origin.Format == TSoftClassPtr<UJointFileFormat>(UJointScriptingTestFormat_Options::StaticClass()));
+	TestEqual(TEXT("Its format version"), Record.Origin.FormatVersion, GetDefault<UJointScriptingTestFormat_Options>()->FormatVersion);
+	TestEqual(TEXT("Its id"), Record.Id, FString(TEXT("a")));
+	TestEqual(TEXT("Its line, from the source map"), Record.Location.Line, 3);
+	TestEqual(TEXT("One origin for all the nodes"), Manager->GetJointGraphAs<UJointEdGraph>()->NodeOrigins.Num(), 1);
+
+	//A line inserted above the node moves it in the file, not in the document: the position follows without an apply.
+	Manager->GetPackage()->SetDirtyFlag(false);
+	WriteText(File, TEXT("\n") + MakeDocument(Asset, FoundationNode(TEXT("a"))));
+	TestEqual(TEXT("The position is where the node is now"), UJointScriptingLibrary::GetNodeRecord(Manager, NodeGuid).Location.Line, 4);
+	TestFalse(TEXT("Asking doesn't change the asset"), Manager->GetPackage()->IsDirty());
 
 	//The guid of the node instance finds the same source.
 	for (UEdGraphNode* Node : Manager->GetJointGraphAs<UJointEdGraph>()->Nodes)
@@ -529,16 +539,21 @@ bool FJointNodeSourceTest::RunTest(const FString& Parameters)
 		if (!JointNode || JointNode->NodeGuid != NodeGuid) continue;
 
 		const UJointNodeBase* Instance = JointNode->GetCastedNodeInstance();
-		TestTrue(TEXT("The node instance guid finds it"), Instance && UJointScriptingLibrary::GetNodeSource(Manager, Instance->GetNodeGuid()).NodeId == TEXT("a"));
+		TestTrue(TEXT("The node instance guid finds it"), Instance && UJointScriptingLibrary::GetNodeRecord(Manager, Instance->GetNodeGuid()).Id == TEXT("a"));
 	}
 
-	TestFalse(TEXT("An unknown guid has none"), UJointScriptingLibrary::GetNodeSource(Manager, FGuid::NewGuid()).IsSet());
+	TestFalse(TEXT("An unknown guid has none"), UJointScriptingLibrary::GetNodeRecord(Manager, FGuid::NewGuid()).bHasRecord);
 
-	//The source of a removed node is forgotten.
+	//The record of a removed node goes. The manager's record stays.
 	WriteText(File, MakeDocument(Asset));
 	TestTrue(TEXT("Apply the removal"), ApplyLinkedFile(Manager).bSucceeded);
-	TestFalse(TEXT("The removed node has no source"), UJointScriptingLibrary::GetNodeSource(Manager, NodeGuid).IsSet());
-	TestEqual(TEXT("No source is left"), Manager->GetJointGraphAs<UJointEdGraph>()->NodeSources.Num(), 0);
+	TestFalse(TEXT("The removed node has no record"), UJointScriptingLibrary::GetNodeRecord(Manager, NodeGuid).bHasRecord);
+	TestEqual(TEXT("Only the manager's record is left"), Manager->GetJointGraphAs<UJointEdGraph>()->NodeRecords.Num(), 1);
+
+	//A node made in the editor has no record, and an apply from text records no file.
+	TestTrue(TEXT("Apply text"), UJointScriptingLibrary::ApplyText(Manager, MakeDocument(Asset, FoundationNode(TEXT("b"))), FJointApplyOptions()).bSucceeded);
+	const FJointNodeRecordInfo FromText = UJointScriptingLibrary::GetNodeRecord(Manager, FindNodeGuid(Manager, TEXT("b")));
+	TestTrue(TEXT("Applied from text: a record without a file"), FromText.bHasRecord && !FromText.HasSource());
 
 	UJointScriptingLibrary::Unlink(Manager);
 	IFileManager::Get().Delete(*File, false, true, true);
@@ -859,6 +874,42 @@ bool FJointFileLinkUiPluginActionsTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("And is announced"), Changes, 5);
 
 	FJointFileLinkActions::OnActionsChanged().Remove(Handle);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointNodeMetaTest, "Joint.Editor.Scripting.Records.Meta", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+/** A node's meta is kept in its record and written back on export; a change of it is an update. Joint never reads it. */
+bool FJointNodeMetaTest::RunTest(const FString& Parameters)
+{
+	using namespace JointFileLinkTests;
+
+	UJointManager* Manager = CreateManager(TEXT("JM_MetaTest"));
+	const FString Asset = Manager->GetPackage()->GetName();
+
+	auto WithMeta = [&](const FString& Meta)
+	{
+		return MakeDocument(Asset, FString::Printf(TEXT("{ \"id\": \"a\", \"class\": \"%s\", \"meta\": %s }"), *UJN_Foundation::StaticClass()->GetPathName(), *Meta));
+	};
+
+	TestTrue(TEXT("Apply"), UJointScriptingLibrary::ApplyText(Manager, WithMeta(TEXT("{ \"row\": \"Greeting_01\" }")), FJointApplyOptions()).bSucceeded);
+
+	const FJointNodeRecordInfo Record = UJointScriptingLibrary::GetNodeRecord(Manager, FindNodeGuid(Manager, TEXT("a")));
+	TestEqual(TEXT("The record keeps it"), Record.Meta.FindRef(TEXT("row")), FString(TEXT("Greeting_01")));
+	TestTrue(TEXT("The export writes it back"), ExportText(Manager).Contains(TEXT("\"row\": \"Greeting_01\"")));
+
+	FJointApplyOptions DryRun;
+	DryRun.bDryRun = true;
+
+	TestEqual(TEXT("The same meta plans nothing"), UJointScriptingLibrary::ApplyText(Manager, WithMeta(TEXT("{ \"row\": \"Greeting_01\" }")), DryRun).CountOperations(), 0);
+
+	const FJointScriptResult Changed = UJointScriptingLibrary::ApplyText(Manager, WithMeta(TEXT("{ \"row\": \"Greeting_02\" }")), DryRun);
+	TestTrue(TEXT("A changed meta is an update of the node"), Changed.CountOperations() == 1 && Changed.Plan.Contains(TEXT("\"meta\"")));
+
+	TestEqual(TEXT("No meta is the same as an empty one: an update"), UJointScriptingLibrary::ApplyText(Manager, MakeDocument(Asset, FoundationNode(TEXT("a"))), DryRun).CountOperations(), 1);
+	TestFalse(TEXT("Meta values are strings"), UJointScriptingLibrary::ApplyText(Manager, WithMeta(TEXT("{ \"row\": 1 }")), DryRun).bSucceeded);
+
+	DestroyManager(Manager);
 	return true;
 }
 

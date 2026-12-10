@@ -93,6 +93,12 @@ struct FJointTextNode
 	 */
 	TOptional<TArray<FString>> Wraps;
 
+	/**
+	 * Data of the format that wrote the node, as strings ("meta"). Joint keeps it in the node's record and writes it back, and never reads it.
+	 * Unset is the same as empty: a document gives the whole meta of each node.
+	 */
+	TOptional<TMap<FString, FString>> Meta;
+
 	/** Id of the sub graph. Only for the 'composite' kind. */
 	FString Graph;
 

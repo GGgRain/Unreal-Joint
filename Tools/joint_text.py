@@ -34,7 +34,7 @@ ROOT_GRAPH_ID = "root"
 
 DOCUMENT_FIELDS = {"format", "version", "asset", "props", "graphs"}
 GRAPH_FIELDS = {"id", "nodes", "links"}
-NODE_FIELDS = {"id", "kind", "class", "guid", "edClass", "graph", "tunnel", "pins", "comment", "wraps", "props", "ed", "layout", "fragments"}
+NODE_FIELDS = {"id", "kind", "class", "guid", "edClass", "graph", "tunnel", "pins", "comment", "wraps", "meta", "props", "ed", "layout", "fragments"}
 LINK_FIELDS = {"from", "fromPin", "to", "toPin", "via"}
 LINK_REQUIRED = ("from", "fromPin", "to", "toPin")
 LAYOUT_FIELDS = {"x", "y", "w", "h"}
@@ -570,6 +570,16 @@ class Validator:
         for field in ("props", "ed"):
             if field in node and not isinstance(node[field], dict):
                 self.report.error(path, "field [%s] must be an object." % field)
+
+        # The format's own data: strings only. Joint keeps it and never reads it.
+        meta = node.get("meta")
+        if meta is not None:
+            if not isinstance(meta, dict):
+                self.report.error(path, "field [meta] must be an object.")
+            else:
+                for key, value in meta.items():
+                    if not isinstance(value, str):
+                        self.report.error(path + "/meta", "[%s] must be a string." % key)
 
         if is_fragment and kind != "node":
             self.report.error(path, "a fragment must be a [node], not a [%s]." % kind)

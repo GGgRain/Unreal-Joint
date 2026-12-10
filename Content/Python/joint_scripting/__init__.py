@@ -406,25 +406,28 @@ def call(function, **args):
     return json.loads(outputs)
 
 
-def get_node_source(asset, guid):
-    """Where a node was written: {"file", "format", "format_version", "line", "column", "node_id"}, or None.
+def get_node_record(asset, guid):
+    """The record of a node: {"id", "file", "format", "format_version", "line", "column", "meta"}, or None for a node made in the editor.
 
     guid: the editor node guid or the node instance guid (a string or unreal.Guid).
-    Recorded by a saved or unsaved apply of a file for the nodes it changed.
+    Every apply records its nodes. "file" is None for a node applied from text. "line" and "column" are where the node is
+    written in its file now (the file is read again when it changed; positions are not stored), 0 when the format doesn't tell.
     """
     if not isinstance(guid, unreal.Guid):
         parsed, ok = unreal.GuidLibrary.parse_string_to_guid(str(guid))
         if not ok:
             raise JointScriptError("InvalidInput", "[%s] is not a guid." % guid)
         guid = parsed
-    source = _lib.get_node_source(load(asset), guid)
-    if not source.file:
+    record = _lib.get_node_record(load(asset), guid)
+    if not record.has_record:
         return None
+    origin = record.origin
     return {
-        "file": source.file,
-        "format": source.format.get_path_name() if source.format else None,
-        "format_version": source.format_version,
-        "line": source.location.line,
-        "column": source.location.column,
-        "node_id": source.node_id,
+        "id": record.id,
+        "file": origin.file or None,
+        "format": origin.format.get_path_name() if origin.format else None,
+        "format_version": origin.format_version,
+        "line": record.location.line,
+        "column": record.location.column,
+        "meta": dict(record.meta),
     }

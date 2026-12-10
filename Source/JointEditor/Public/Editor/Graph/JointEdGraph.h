@@ -33,13 +33,6 @@ public:
 public:
 
 	/**
-	 * Ids of the nodes of this graph in the Joint text document they were applied from, keyed by the editor node Guid.
-	 * Keeps the ids an author chose (ex, "greet") across the exports. Nodes without an entry get a generated id.
-	 */
-	UPROPERTY()
-	TMap<FGuid, FString> NodeTextIds;
-
-	/**
 	 * The file this Joint manager is linked to, with the exact format that reads it. Only set on the root graph.
 	 * A linked manager is kept in sync with its file: the editor applies the file when it changes, and writes the manager to it when the manager is saved and the link can be written.
 	 * Exposed as the asset registry tag "JointFileLink".
@@ -48,11 +41,24 @@ public:
 	FJointFileLink FileLink;
 
 	/**
-	 * Where each node came from: the file, format and version of the apply that created or last changed it, keyed by the editor node Guid.
-	 * Only set on the root graph, for the nodes of every graph. Nodes made in the editor have no entry.
+	 * The records of the nodes of every graph of the Joint manager, by editor node Guid: their id in the document they were applied from
+	 * (their identity), the file that wrote them and their meta. Only set on the root graph. Every apply writes them for all the nodes
+	 * of its document; nodes made in the editor have none, and an export gives them generated ids. See FindNodeRecord.
 	 */
 	UPROPERTY()
-	TMap<FGuid, FJointNodeSource> NodeSources;
+	TMap<FGuid, FJointNodeRecord> NodeRecords;
+
+	/** The files, formats and versions the records point at (FJointNodeRecord::Origin). Only set on the root graph. */
+	UPROPERTY()
+	TArray<FJointNodeOrigin> NodeOrigins;
+
+public:
+
+	/** The record of an editor node of any graph of the Joint manager (kept on the root graph). Null when the node has none. */
+	const FJointNodeRecord* FindNodeRecord(const FGuid& EdNodeGuid) const;
+
+	/** The id of an editor node of any graph in the document it was applied from. Empty when it has no record. */
+	FString FindNodeTextId(const FGuid& EdNodeGuid) const;
 
 	/**
 	 * The editor node Guids of the fixed size nodes of this graph that were fitted to an estimate of their content (FJointGraphArranger):

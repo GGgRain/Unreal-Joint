@@ -116,17 +116,16 @@ public:
 };
 
 /**
- * Where a node came from: the file, format and format version of the apply that created or last changed it.
- * Stored on the root graph (UJointEdGraph::NodeSources). Nodes made in the editor have none.
+ * A file, format and format version that wrote nodes of a Joint manager (UJointEdGraph::NodeOrigins).
  */
 USTRUCT(BlueprintType)
-struct JOINTEDITOR_API FJointNodeSource
+struct JOINTEDITOR_API FJointNodeOrigin
 {
 	GENERATED_BODY()
 
 public:
 
-	/** The file, relative to the project directory (absolute when it is outside the project). Empty: the node has no source. */
+	/** The file, as a link stores it: relative to the project or to a file root, else absolute. Empty: no file. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
 	FString File;
 
@@ -136,17 +135,75 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
 	int32 FormatVersion = 0;
 
-	/** Where the node is written in the file, when the format reported it (FJointFormatResult::SourceMap). */
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
-	FJointSourceLocation Location;
-
-	/** The id of the node in the document. */
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
-	FString NodeId;
-
 public:
 
 	bool IsSet() const { return !File.IsEmpty(); }
+
+	bool operator==(const FJointNodeOrigin& Other) const
+	{
+		return File == Other.File && Format == Other.Format && FormatVersion == Other.FormatVersion;
+	}
+};
+
+/**
+ * What a Joint manager keeps about a node of the document it was applied from (UJointEdGraph::NodeRecords).
+ * Every apply writes the record of every node of its document. Nodes made in the editor have none.
+ * Only what the file can't give back is kept: the position of the node in its file is read from the file when asked.
+ */
+USTRUCT(BlueprintType)
+struct JOINTEDITOR_API FJointNodeRecord
+{
+	GENERATED_BODY()
+
+public:
+
+	/** The id of the node in the document: its identity across applies and exports. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	FString Id;
+
+	/** The index of the file, format and version that wrote the node in UJointEdGraph::NodeOrigins. INDEX_NONE: applied from text, not from a file. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	int32 Origin = INDEX_NONE;
+
+	/** The "meta" of the node in the document: data of the format that wrote it. Joint keeps it and writes it back, and never reads it. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	TMap<FString, FString> Meta;
+};
+
+/**
+ * A node's record as tools see it (UJointScriptingLibrary::GetNodeRecord): its id, the file, format and version that wrote it,
+ * its position in that file (read from the file, never stored) and its meta.
+ */
+USTRUCT(BlueprintType)
+struct JOINTEDITOR_API FJointNodeRecordInfo
+{
+	GENERATED_BODY()
+
+public:
+
+	/** False for a node made in the editor: it has no record. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	bool bHasRecord = false;
+
+	/** The id of the node in the document. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	FString Id;
+
+	/** The file, format and version that wrote the node. Not set when it was applied from text. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	FJointNodeOrigin Origin;
+
+	/** Where the node is written in its file now, when the format reports positions (FJointFormatResult::SourceMap). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	FJointSourceLocation Location;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	TMap<FString, FString> Meta;
+
+public:
+
+	/** Whether the node came from a file. */
+	bool HasSource() const { return bHasRecord && Origin.IsSet(); }
 };
 
 /**

@@ -1,6 +1,7 @@
 ﻿//Copyright 2022~2024 DevGrain. All Rights Reserved.
 
 #include "Node/JointEdGraphNode.h"
+#include "Editor/Text/JointTextSync.h"
 #include "GraphNode/JointTreeNodeStyle.h"
 
 #include "JointEdGraph.h"
@@ -2015,11 +2016,9 @@ TSubclassOf<UJointNodeBase> UJointEdGraphNode::SupportedNodeClass()
 }
 
 
-FJointNodeSource UJointEdGraphNode::GetNodeSource() const
+FJointNodeRecordInfo UJointEdGraphNode::GetNodeRecord(const bool bReadIfChanged) const
 {
-	const UJointManager* Manager = GetJointManager();
-	const UJointEdGraph* RootGraph = Manager ? Manager->GetJointGraphAs<UJointEdGraph>() : nullptr;
-	return RootGraph ? RootGraph->NodeSources.FindRef(NodeGuid) : FJointNodeSource();
+	return FJointTextSync::GetNodeRecord(GetJointManager(), NodeGuid, bReadIfChanged);
 }
 
 void UJointEdGraphNode::ModifyGraphNodeSlate(const TSharedPtr<SJointGraphNodeBase>& InGraphNodeSlate)

@@ -720,6 +720,8 @@ namespace JointTextApplierHelpers
 				//Like the layout, no "ed" in the text means "keep the current editor node values". An empty object resets them.
 				if (Node.Ed.IsValid() && !JsonObjectEquals(Node.Ed, Current.Ed)) ChangedFields.Add(MakeShared<FJsonValueString>(TEXT("ed")));
 				if (Node.Comment != Current.Comment) ChangedFields.Add(MakeShared<FJsonValueString>(TEXT("comment")));
+				//A document gives the whole meta of each node: none is the same as empty.
+				if (!MetaEquals(Node.Meta, Current.Meta)) ChangedFields.Add(MakeShared<FJsonValueString>(TEXT("meta")));
 				if (Node.Wraps.IsSet() && Node.Wraps.GetValue() != GetCurrentWrapsAsTextIds(Current))
 				{
 					ChangedFields.Add(MakeShared<FJsonValueString>(TEXT("wraps")));
@@ -761,6 +763,12 @@ namespace JointTextApplierHelpers
 				TArray<TSharedPtr<FJsonValue>> ChangedFields = {MakeShared<FJsonValueString>(TEXT("props"))};
 				AddOperation(TEXT("update"), TEXT("$manager"))->SetArrayField(TEXT("fields"), ChangedFields);
 			}
+		}
+
+		static bool MetaEquals(const TOptional<TMap<FString, FString>>& A, const TOptional<TMap<FString, FString>>& B)
+		{
+			static const TMap<FString, FString> Empty;
+			return (A.IsSet() ? A.GetValue() : Empty).OrderIndependentCompareEqual(B.IsSet() ? B.GetValue() : Empty);
 		}
 
 		/** The nodes a current comment box wraps, by the ids the document gives them. */
@@ -1168,18 +1176,26 @@ namespace JointTextApplierHelpers
 				JointEdNode->SetNodeInstanceGuid(DesiredGuid);
 			}
 
-			//Store the ids of the document, so the next export writes the same ids.
-			for (const TPair<FString, UJointEdGraph*>& Pair : GraphsById)
+			//The records of the nodes, written again for every node of the document: its id (so the next export writes the same ids
+			//and the next apply finds the node), the file that wrote it and its meta.
+			if (UJointEdGraph* RootGraph = Manager->GetJointGraphAs<UJointEdGraph>())
 			{
-				Pair.Value->Modify();
-				Pair.Value->NodeTextIds.Reset();
-			}
+				RootGraph->Modify();
+				RootGraph->NodeRecords.Reset();
+				RootGraph->NodeOrigins.Reset();
 
-			for (const TPair<FString, UEdGraphNode*>& Pair : NodesById)
-			{
-				if (UJointEdGraph* Graph = Cast<UJointEdGraph>(Pair.Value->GetGraph()))
+				const int32 OriginIndex = Options.Origin.IsSet() ? RootGraph->NodeOrigins.Add(Options.Origin) : INDEX_NONE;
+
+				for (const TPair<FString, UEdGraphNode*>& Pair : NodesById)
 				{
-					Graph->NodeTextIds.Add(Pair.Value->NodeGuid, Pair.Key);
+					const FNodeInfo* Info = TextInfoById.Find(Pair.Key);
+
+					FJointNodeRecord Record;
+					Record.Id = Pair.Key;
+					Record.Origin = OriginIndex;
+					if (Info && Info->Node->Meta.IsSet()) Record.Meta = Info->Node->Meta.GetValue();
+
+					RootGraph->NodeRecords.Add(Pair.Value->NodeGuid, MoveTemp(Record));
 				}
 			}
 

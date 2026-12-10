@@ -66,6 +66,16 @@ namespace JointTextDocumentHelpers
 			for (const FString& Id : Node.Wraps.GetValue()) Ids.Add(MakeShared<FJsonValueString>(Id));
 			Object->SetArrayField(TEXT("wraps"), Ids);
 		}
+		if (Node.Meta.IsSet() && Node.Meta->Num() > 0)
+		{
+			TArray<FString> Keys;
+			Node.Meta->GetKeys(Keys);
+			Keys.Sort();
+
+			TSharedRef<FJsonObject> Meta = MakeShared<FJsonObject>();
+			for (const FString& Key : Keys) Meta->SetStringField(Key, Node.Meta->FindChecked(Key));
+			Object->SetObjectField(TEXT("meta"), Meta);
+		}
 		if (HasValues(Node.Props)) Object->SetObjectField(TEXT("props"), Node.Props);
 		if (HasValues(Node.Ed)) Object->SetObjectField(TEXT("ed"), Node.Ed);
 		if (Node.Layout.IsSet()) Object->SetObjectField(TEXT("layout"), LayoutToJson(Node.Layout.GetValue()));

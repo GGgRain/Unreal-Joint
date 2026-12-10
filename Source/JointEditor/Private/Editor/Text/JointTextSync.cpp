@@ -523,6 +523,27 @@ UClass* FJointTextSync::FindUnlinkedFormat(const FString& FilePath, FString& Out
 	return nullptr;
 }
 
+namespace JointTextSyncHelpers
+{
+	/** The positions the last read of each file reported, with the hash of the text they were read from. For this session only. */
+	struct FReadPositions
+	{
+		FString Hash;
+		TMap<FString, FJointSourceLocation> SourceMap;
+	};
+
+	TMap<FString, FReadPositions>& GetReadPositions()
+	{
+		static TMap<FString, FReadPositions> ReadPositions;
+		return ReadPositions;
+	}
+
+	FString PositionsKey(const FString& FilePath)
+	{
+		return FJointTextSync::NormalizePath(FilePath).ToLower();
+	}
+}
+
 FJointScriptResult FJointTextSync::ReadFile(const UJointManager* Manager, const FString& FilePath, FJointFileRead& Out, const bool bAcceptFormatChange, UClass* UnlinkedFormat)
 {
 	Out = FJointFileRead();
@@ -602,6 +623,11 @@ FJointScriptResult FJointTextSync::ReadFile(const UJointManager* Manager, const 
 	}
 	Out.Dependencies.Sort();
 
+	//The positions are kept for this session, so a node shows where it is written now (GetNodeRecord).
+	JointTextSyncHelpers::FReadPositions& Positions = JointTextSyncHelpers::GetReadPositions().FindOrAdd(JointTextSyncHelpers::PositionsKey(FilePath));
+	Positions.Hash = HashText(Out.FileText);
+	Positions.SourceMap = Out.SourceMap;
+
 	FJointScriptResult Result = FJointScriptResult::Success();
 	Result.Messages = MoveTemp(FormatResult.Messages);
 	return Result;
@@ -645,112 +671,35 @@ FJointScriptResult FJointTextSync::WriteFile(const UJointManager* Manager, const
 	return Result;
 }
 
-void FJointTextSync::RecordNodeSources(UJointManager* Manager, const FString& FilePath, UClass* Format, const FString& Plan, const TMap<FString, FJointSourceLocation>& SourceMap)
+FJointNodeOrigin FJointTextSync::MakeNodeOrigin(const UJointManager* Manager, const FString& FilePath, UClass* Format)
 {
-	UJointEdGraph* RootGraph = Manager ? Manager->GetJointGraphAs<UJointEdGraph>() : nullptr;
-	if (!RootGraph) return;
-
-	//The nodes the apply created or changed.
-	TSet<FString> ChangedIds;
-	TSharedPtr<FJsonObject> PlanObject;
-	const TArray<TSharedPtr<FJsonValue>>* Operations = nullptr;
-
-	if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Plan), PlanObject) && PlanObject.IsValid() && PlanObject->TryGetArrayField(TEXT("operations"), Operations))
-	{
-		static const TSet<FString> NodeOperations = {TEXT("create"), TEXT("replace"), TEXT("update"), TEXT("move"), TEXT("rename"), TEXT("reorder")};
-
-		for (const TSharedPtr<FJsonValue>& Value : *Operations)
-		{
-			const TSharedPtr<FJsonObject> Operation = Value->AsObject();
-			FString Op;
-			FString Id;
-			if (Operation.IsValid() && Operation->TryGetStringField(TEXT("op"), Op) && Operation->TryGetStringField(TEXT("id"), Id)
-				&& NodeOperations.Contains(Op) && !Id.StartsWith(TEXT("$")))
-			{
-				ChangedIds.Add(Id);
-			}
-		}
-	}
+	FJointNodeOrigin Origin;
+	if (FilePath.IsEmpty()) return Origin;
 
 	//The file is stored like the link: the link's own path for the linked file, else relative to the project or to a root, else absolute.
-	const FJointFileLink& Link = RootGraph->FileLink;
-	const FString File = Link.IsLinked() && FPaths::IsSamePath(JointTextSyncHelpers::ToAbsolute(Link.File), FilePath)
+	const FJointFileLink Link = GetLink(Manager);
+	Origin.File = Link.IsLinked() && FPaths::IsSamePath(JointTextSyncHelpers::ToAbsolute(Link.File), FilePath)
 		? Link.File
 		: FJointFileRoots::MakeStoredPathOrAbsolute(FilePath);
-
-	const int32 FormatVersion = Format ? Format->GetDefaultObject<UJointFileFormat>()->FormatVersion : 0;
-
-	TMap<FGuid, FJointNodeSource> Sources = RootGraph->NodeSources;
-	TSet<FGuid> ExistingNodes;
-
-	for (UJointEdGraph* Graph : UJointEdGraph::GetAllGraphsFrom(Manager))
-	{
-		if (!Graph) continue;
-
-		for (UEdGraphNode* Node : Graph->Nodes)
-		{
-			if (!Node) continue;
-			ExistingNodes.Add(Node->NodeGuid);
-
-			if (const UJointEdGraphNode* JointNode = Cast<UJointEdGraphNode>(Node))
-			{
-				for (const UJointEdGraphNode* SubNode : JointNode->GetAllSubNodesInHierarchy())
-				{
-					if (SubNode) ExistingNodes.Add(SubNode->NodeGuid);
-				}
-			}
-		}
-
-		for (const TPair<FGuid, FString>& Pair : Graph->NodeTextIds)
-		{
-			if (!ChangedIds.Contains(Pair.Value)) continue;
-
-			FJointNodeSource Source;
-			Source.File = File;
-			Source.Format = Format;
-			Source.FormatVersion = FormatVersion;
-			Source.NodeId = Pair.Value;
-			if (const FJointSourceLocation* Location = SourceMap.Find(Pair.Value)) Source.Location = *Location;
-			Sources.Add(Pair.Key, Source);
-		}
-	}
-
-	//The sources of removed nodes are forgotten.
-	for (auto It = Sources.CreateIterator(); It; ++It)
-	{
-		if (!ExistingNodes.Contains(It.Key())) It.RemoveCurrent();
-	}
-
-	auto IsSame = [](const FJointNodeSource& A, const FJointNodeSource& B)
-	{
-		return A.File == B.File && A.Format == B.Format && A.FormatVersion == B.FormatVersion && A.NodeId == B.NodeId
-			&& A.Location.File == B.Location.File && A.Location.Line == B.Location.Line && A.Location.Column == B.Location.Column;
-	};
-
-	bool bChanged = Sources.Num() != RootGraph->NodeSources.Num();
-	for (const TPair<FGuid, FJointNodeSource>& Pair : Sources)
-	{
-		const FJointNodeSource* Current = RootGraph->NodeSources.Find(Pair.Key);
-		if (!Current || !IsSame(*Current, Pair.Value)) bChanged = true;
-	}
-	if (!bChanged) return;
-
-	RootGraph->Modify();
-	RootGraph->NodeSources = MoveTemp(Sources);
-	Manager->MarkPackageDirty();
+	Origin.Format = Format;
+	Origin.FormatVersion = Format ? Format->GetDefaultObject<UJointFileFormat>()->FormatVersion : 0;
+	return Origin;
 }
 
-FJointNodeSource FJointTextSync::GetNodeSource(const UJointManager* Manager, const FGuid& NodeGuid)
+
+FJointNodeRecordInfo FJointTextSync::GetNodeRecord(const UJointManager* Manager, const FGuid& NodeGuid, const bool bReadIfChanged)
 {
+	FJointNodeRecordInfo Info;
+
 	const UJointEdGraph* RootGraph = Manager ? Manager->GetJointGraphAs<UJointEdGraph>() : nullptr;
-	if (!RootGraph || !NodeGuid.IsValid()) return FJointNodeSource();
+	if (!RootGraph || !NodeGuid.IsValid()) return Info;
 
-	if (const FJointNodeSource* Source = RootGraph->NodeSources.Find(NodeGuid)) return *Source;
+	//The editor node guid, or a node instance guid: find its editor node.
+	const FJointNodeRecord* Record = RootGraph->NodeRecords.Find(NodeGuid);
 
-	//A node instance guid: find its editor node.
 	for (UJointEdGraph* Graph : UJointEdGraph::GetAllGraphsFrom(Manager))
 	{
-		if (!Graph) continue;
+		if (Record || !Graph) break;
 
 		for (UEdGraphNode* Node : Graph->Nodes)
 		{
@@ -763,12 +712,40 @@ FJointNodeSource FJointTextSync::GetNodeSource(const UJointManager* Manager, con
 			for (const UJointEdGraphNode* Candidate : Nodes)
 			{
 				const UJointNodeBase* Instance = Candidate ? Candidate->GetCastedNodeInstance() : nullptr;
-				if (Instance && Instance->GetNodeGuid() == NodeGuid) return RootGraph->NodeSources.FindRef(Candidate->NodeGuid);
+				if (Instance && Instance->GetNodeGuid() == NodeGuid) Record = RootGraph->NodeRecords.Find(Candidate->NodeGuid);
+				if (Record) break;
 			}
+			if (Record) break;
 		}
 	}
 
-	return FJointNodeSource();
+	if (!Record) return Info;
+
+	Info.bHasRecord = true;
+	Info.Id = Record->Id;
+	Info.Meta = Record->Meta;
+	if (RootGraph->NodeOrigins.IsValidIndex(Record->Origin)) Info.Origin = RootGraph->NodeOrigins[Record->Origin];
+	if (!Info.Origin.IsSet()) return Info;
+
+	//The position of the node in its file, as the file is now.
+	using namespace JointTextSyncHelpers;
+	const FString FilePath = ToAbsolute(Info.Origin.File);
+	const FReadPositions* Positions = GetReadPositions().Find(PositionsKey(FilePath));
+
+	if (bReadIfChanged && (!Positions || Positions->Hash != HashFile(FilePath)) && IFileManager::Get().FileExists(*FilePath))
+	{
+		UClass* Format = Info.Origin.Format.LoadSynchronous();
+		FJointFileRead Read;
+		ReadFile(Manager, FilePath, Read, false, Format);
+		Positions = GetReadPositions().Find(PositionsKey(FilePath));
+	}
+
+	if (Positions)
+	{
+		if (const FJointSourceLocation* Location = Positions->SourceMap.Find(Info.Id)) Info.Location = *Location;
+	}
+
+	return Info;
 }
 
 void FJointTextSync::RecordFormatVersion(UJointManager* Manager)

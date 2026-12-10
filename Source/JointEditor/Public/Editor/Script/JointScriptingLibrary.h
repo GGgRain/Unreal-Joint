@@ -147,12 +147,13 @@ public:
 	static FJointFileLink GetLink(const UJointManager* Manager);
 
 	/**
-	 * Where a node came from: the file, format and format version of the apply that created or last changed it, and its position in the file when the format reported it.
-	 * Empty (File is empty) for a node made in the editor.
+	 * The record of a node: its id in the document it was applied from, the file, format and version that wrote it, its meta,
+	 * and where it is written in that file now (read from the file when it changed since it was last read; positions are never stored).
+	 * bHasRecord is false for a node made in the editor.
 	 * @param NodeGuid The guid of the node instance (as in FJointScriptMessage::NodeGuid), or of its editor node.
 	 */
-	UFUNCTION(BlueprintPure, Category = "Joint Scripting|Link")
-	static FJointNodeSource GetNodeSource(const UJointManager* Manager, const FGuid& NodeGuid);
+	UFUNCTION(BlueprintCallable, Category = "Joint Scripting|Link")
+	static FJointNodeRecordInfo GetNodeRecord(const UJointManager* Manager, const FGuid& NodeGuid);
 
 	/**
 	 * The saved Joint managers linked to the file, or every linked one when File is empty, from the asset registry (without loading them).

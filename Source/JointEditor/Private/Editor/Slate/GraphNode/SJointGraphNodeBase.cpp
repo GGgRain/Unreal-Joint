@@ -2230,7 +2230,7 @@ bool SJointGraphNodeBase::CheckHasExternalLink() const
 {
 	if (GetCastedGraphNode())
 	{
-		return GetCastedGraphNode()->GetNodeSource().IsSet();
+		return GetCastedGraphNode()->GetNodeRecord().HasSource();
 	}
 	
 	return false;
@@ -2776,12 +2776,13 @@ TSharedRef<SWidget> SJointGraphNodeBase::CreateImportedNodeIndication()
 	.Visibility(EVisibility::Visible)
 	.ToolTipText_Lambda([this]()
 	{
-		const FJointNodeSource Source = GetCastedGraphNode() ? GetCastedGraphNode()->GetNodeSource() : FJointNodeSource();
-		const FString Position = Source.Location.Line > 0 ? FString::Printf(TEXT(", line %d"), Source.Location.Line) : FString();
+		//The position known from the last read of the file in this session; the tooltip doesn't read the file.
+		const FJointNodeRecordInfo Record = GetCastedGraphNode() ? GetCastedGraphNode()->GetNodeRecord() : FJointNodeRecordInfo();
+		const FString Position = Record.Location.Line > 0 ? FString::Printf(TEXT(", line %d"), Record.Location.Line) : FString();
 
 		return FText::Format(
 			LOCTEXT("ImportedIndicatorToolTip", "This node came from a file.\nFile: {0}{1}\nFormat: {2} (version {3})\nEdit the file to keep them consistent: the next change of the file overwrites edits made here. Right click the node and choose Open Source to open it."),
-			FText::FromString(Source.File), FText::FromString(Position), FText::FromString(Source.Format.GetAssetName()), FText::AsNumber(Source.FormatVersion));
+			FText::FromString(Record.Origin.File), FText::FromString(Position), FText::FromString(Record.Origin.Format.GetAssetName()), FText::AsNumber(Record.Origin.FormatVersion));
 	})
 	+ SHorizontalBox::Slot()
 	.AutoWidth()

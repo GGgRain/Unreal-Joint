@@ -746,6 +746,7 @@ FString FJointCatalogExporter::GetTextSchema()
 				},
 				"comment": { "type": "string" },
 				"wraps": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "The top level nodes a 'comment' box goes around. A box without a layout is fitted around them." },
+				"meta": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Data of the format that wrote the node. Joint keeps it and writes it back, and never reads it." },
 				"props": { "type": "object", "description": "Node instance properties that differ from the class defaults." },
 				"ed": { "type": "object", "description": "Editor node properties that differ from the editor class defaults." },
 				"layout": { "$ref": "#/$defs/layout" },

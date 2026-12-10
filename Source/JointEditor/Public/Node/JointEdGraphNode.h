@@ -174,11 +174,12 @@ public:
 
 public:
 	/**
-	 * Where this node came from: the file, format and version of the apply that created or last changed it.
-	 * Not set (IsSet() is false) for a node made in the editor.
+	 * The record of this node: its id in the document it was applied from, the file, format and version that wrote it, its meta and,
+	 * when the file was read in this session, where it is written there. bHasRecord is false for a node made in the editor.
+	 * @param bReadIfChanged Read the file again (through its format) when it changed since it was last read, for an exact position.
 	 */
-	UFUNCTION(BlueprintPure, Category="Joint Editor Node")
-	FJointNodeSource GetNodeSource() const;
+	UFUNCTION(BlueprintCallable, Category="Joint Editor Node")
+	FJointNodeRecordInfo GetNodeRecord(bool bReadIfChanged = false) const;
 
 public:
 	//Slate Action

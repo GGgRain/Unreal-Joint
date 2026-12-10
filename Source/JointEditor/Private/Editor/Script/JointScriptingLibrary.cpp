@@ -303,6 +303,9 @@ namespace JointScriptingLibraryHelpers
 		const FString Target = bTransient ? DocumentPackage : Manager->GetPathName();
 
 		//A dry run applies, compiles and restores in one transaction that leaves the undo history as it was.
+		//The nodes' records name the file, format and version they were read from.
+		if (Read && !File.IsEmpty()) TextOptions.Origin = FJointTextSync::MakeNodeOrigin(Manager, File, Read->Format);
+
 		FString Plan;
 		FJointScriptResult Result = FJointTextApplier::Apply(Manager, Document, TextOptions, Plan, Options.bDryRun);
 		Result.Messages.Insert(ReadMessages, 0);
@@ -329,9 +332,6 @@ namespace JointScriptingLibraryHelpers
 		}
 
 		if (!File.IsEmpty() && FJointTextSync::IsLinkedFile(Manager, File)) FJointTextSync::RecordFormatVersion(Manager);
-
-		//Where the created and changed nodes came from.
-		if (Read && !File.IsEmpty()) FJointTextSync::RecordNodeSources(Manager, File, Read->Format, Result.Plan, Read->SourceMap);
 
 		if (Options.bSave && (OperationCount > 0 || bCreated || Manager->GetPackage()->IsDirty()))
 		{
@@ -917,9 +917,9 @@ FJointFileLink UJointScriptingLibrary::GetLink(const UJointManager* Manager)
 	return FJointTextSync::GetLink(Manager);
 }
 
-FJointNodeSource UJointScriptingLibrary::GetNodeSource(const UJointManager* Manager, const FGuid& NodeGuid)
+FJointNodeRecordInfo UJointScriptingLibrary::GetNodeRecord(const UJointManager* Manager, const FGuid& NodeGuid)
 {
-	return FJointTextSync::GetNodeSource(Manager, NodeGuid);
+	return FJointTextSync::GetNodeRecord(Manager, NodeGuid, true);
 }
 
 TArray<FJointLinkedManager> UJointScriptingLibrary::FindLinkedManagers(const FString& File)

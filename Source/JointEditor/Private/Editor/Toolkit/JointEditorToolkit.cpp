@@ -3627,12 +3627,13 @@ void FJointEditorToolkit::OnOpenNodeSource()
 	for (UObject* Obj : GetSelectedNodes())
 	{
 		const UJointEdGraphNode* SelectedNode = Cast<UJointEdGraphNode>(Obj);
-		const FJointNodeSource Source = SelectedNode ? SelectedNode->GetNodeSource() : FJointNodeSource();
-		if (!Source.IsSet()) continue;
+		//Reads the file again when it changed since it was last read, so the position is where the node is written now.
+		const FJointNodeRecordInfo Record = SelectedNode ? SelectedNode->GetNodeRecord(true) : FJointNodeRecordInfo();
+		if (!Record.HasSource()) continue;
 
-		//The position the format reported, else the file of the source.
-		const bool bHasLocation = !Source.Location.File.IsEmpty() && Source.Location.Line > 0;
-		FJointFileLinkUI::OpenFile(bHasLocation ? Source.Location.File : Source.File, bHasLocation ? Source.Location.Line : 0, Source.Location.Column);
+		//The position the format reported, else the file the node came from.
+		const bool bHasLocation = !Record.Location.File.IsEmpty() && Record.Location.Line > 0;
+		FJointFileLinkUI::OpenFile(bHasLocation ? Record.Location.File : Record.Origin.File, bHasLocation ? Record.Location.Line : 0, Record.Location.Column);
 		return;
 	}
 }
@@ -3665,7 +3666,7 @@ bool FJointEditorToolkit::CanOpenNodeSource()
 	for (UObject* Obj : GetSelectedNodes())
 	{
 		const UJointEdGraphNode* SelectedNode = Cast<UJointEdGraphNode>(Obj);
-		if (SelectedNode && SelectedNode->GetNodeSource().IsSet()) return true;
+		if (SelectedNode && SelectedNode->GetNodeRecord().HasSource()) return true;
 	}
 
 	return false;

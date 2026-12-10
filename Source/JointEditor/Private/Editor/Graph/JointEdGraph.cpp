@@ -213,6 +213,21 @@ UJointEdGraph* UJointEdGraph::GetRootGraph() const
 	return CurrentGraph;
 }
 
+const FJointNodeRecord* UJointEdGraph::FindNodeRecord(const FGuid& EdNodeGuid) const
+{
+	//The records of every graph are kept on the root graph of the Joint manager.
+	const UJointEdGraph* RootGraph = JointManager ? JointManager->GetJointGraphAs<UJointEdGraph>() : nullptr;
+	if (!RootGraph) RootGraph = GetRootGraph();
+
+	return RootGraph ? RootGraph->NodeRecords.Find(EdNodeGuid) : nullptr;
+}
+
+FString UJointEdGraph::FindNodeTextId(const FGuid& EdNodeGuid) const
+{
+	const FJointNodeRecord* Record = FindNodeRecord(EdNodeGuid);
+	return Record ? Record->Id : FString();
+}
+
 bool UJointEdGraph::IsRootGraph() const
 {
 	return GetRootGraph() == this;
