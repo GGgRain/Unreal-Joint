@@ -8,6 +8,31 @@ This guide is for coding agents and scripts that create or change Joint graphs (
 
 Before you edit a graph, check what its source is: `JointScript.ps1 -Op status -Asset <package>` reports its document. A document that is linked read only is generated from another source: edit that source instead.
 
+## 0. The idea: logic hung on a tree
+
+Read this first. Every other part of Joint, and every text form of a graph, follows from it.
+
+**Foundations hold the place, fragments hold the logic.** A Joint graph (a Joint manager asset) is a flow of base nodes linked by pins. The usual base node, the foundation (`JN_Foundation`), does nothing by itself: it is a point in the flow. What happens at that point is decided by the fragments stacked on it. A fragment is a small object with one job (show a text, name the speaker, wait, play a montage, test a condition, pick a branch), attached to the foundation or to another fragment, in order, to any depth. A foundation and its fragments form a tree.
+
+```text
+greet (JN_Foundation)                      a point in the flow
+└─ greet.seq (DF_Sequence)                 begins the fragments under it one after another
+   ├─ greet.who (DF_SpeakerAndListener)    who speaks to whom
+   ├─ greet.text (DF_Text)                 the line
+   └─ greet.wait (DF_ServerClient_WaitSkip) waits until the players skip
+```
+
+**Playing a node is walking its tree.** When a foundation begins, its fragments begin in pre-order: depth first, in the order they are attached, each one firing its logic as it begins. They run side by side; a fragment that sequences or selects its children (`DF_Sequence`, a branch, a random pick) changes that default for its subtree. Each fragment decides when its work is over (it becomes pending); when the whole tree is, the node ends, and the same tree is asked, in the same order, which node comes next. The foundation's `Out` link is the answer when no fragment gives one. [How a graph plays](#5-how-a-graph-plays) has the details.
+
+**A narrative is a decision about where to hang which logic.** Dialogue, barks, cutscenes, quests and state machines are all the same thing to Joint: trees of fragments on foundations, linked into a flow. So:
+
+- To make a graph, arrange existing fragments. A line of dialogue is not a node class: it is a sequence of a speaker, a text and a wait. A condition is a branch holding condition fragments, combined with AND, OR and NOT fragments.
+- To add a kind of logic that no fragment has, write one fragment class (C++ or Blueprint, [Write a C++ fragment](#7-write-a-c-fragment)) that does that one job, and attach it where it is needed. Don't write a fragment that does what several existing fragments do together.
+- What the whole graph shares (participants, the dialogue widget, text styles) goes on the manager as manager fragments. They begin first and end last, and other fragments point at them with node references (`FJointNodePointer`, `{"$node": id}`).
+- Comment boxes, connectors, reroutes and positions are for people reading the graph. They never change how it plays.
+
+**Every text form writes this model, one to one.** joint-text (this guide, [Text format](JointTextFormat.md)) writes each node with its `fragments` tree, its links by pin and its node references. Languages built on joint-text through a file format (`UJointFileFormat`), ex) the Joint DSL plugin, write the same nodes and trees in a shorter form and compile to joint-text. Whatever the form, the question to answer is the same: which fragments, on which foundation, in which order, linked to what.
+
 ## 1. Choose the route
 
 | Situation | Route |
