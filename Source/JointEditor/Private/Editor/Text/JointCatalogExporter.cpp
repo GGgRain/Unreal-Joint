@@ -745,6 +745,7 @@ FString FJointCatalogExporter::GetTextSchema()
 					}
 				},
 				"comment": { "type": "string" },
+				"wraps": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "The top level nodes a 'comment' box goes around. A box without a layout is fitted around them." },
 				"props": { "type": "object", "description": "Node instance properties that differ from the class defaults." },
 				"ed": { "type": "object", "description": "Editor node properties that differ from the editor class defaults." },
 				"layout": { "$ref": "#/$defs/layout" },
@@ -770,7 +771,12 @@ FString FJointCatalogExporter::GetTextSchema()
 				"from": { "type": "string", "description": "Id of the node that owns the output pin (a fragment id when the pin comes from a fragment)." },
 				"fromPin": { "type": "string", "description": "Pin name. '#index' is appended when the name repeats on the same node." },
 				"to": { "type": "string" },
-				"toPin": { "type": "string" }
+				"toPin": { "type": "string" },
+				"via": {
+					"type": "array",
+					"items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+					"description": "The points of the link: the positions of the reroute nodes the layout placed on it. Missing: the link keeps its route."
+				}
 			}
 		}
 	}

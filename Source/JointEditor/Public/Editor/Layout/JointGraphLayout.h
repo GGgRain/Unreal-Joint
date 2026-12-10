@@ -65,4 +65,14 @@ public:
 
 	/** Whether two items overlap, with a gap that counts as overlapping. */
 	static bool Overlaps(const FJointLayoutItem& A, const FJointLayoutItem& B, const FVector2D& Gap = FVector2D::ZeroVector);
+
+	/**
+	 * The points a link goes through so it doesn't cross the other items: none when it goes right and crosses nothing. Else two points,
+	 * out to the right of the item it leaves and in to the left of the item it enters, on a line above or below every item between
+	 * them (the side nearer to its ends). A link that goes back (a loop) always gets them.
+	 * @param Start The start of the link, on the right edge of the item From.
+	 * @param End The end of the link, on the left edge of the item To.
+	 */
+	static TArray<FVector2D> RouteLink(const TArray<FJointLayoutItem>& Items, int32 From, int32 To, const FVector2D& Start, const FVector2D& End,
+		const FJointLayoutSettings& Settings = FJointLayoutSettings());
 };

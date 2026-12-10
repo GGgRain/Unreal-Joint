@@ -87,6 +87,12 @@ struct FJointTextNode
 	/** Comment text of the editor node (the text shown on the comment node or the comment bubble). */
 	FString Comment;
 
+	/**
+	 * The top level nodes a 'comment' box goes around, by id, in the order of the graph. Unset: the box keeps the nodes it has.
+	 * A box written without a layout is fitted around them after the nodes are placed; the export lists the nodes inside the box.
+	 */
+	TOptional<TArray<FString>> Wraps;
+
 	/** Id of the sub graph. Only for the 'composite' kind. */
 	FString Graph;
 
@@ -108,6 +114,13 @@ struct FJointTextLink
 	FString FromPin;
 	FString To;
 	FString ToPin;
+
+	/**
+	 * The points the link goes through: the reroute nodes the layout placed on it (UJointEdGraphNode_Reroute::bPlacedByLayout),
+	 * which are a part of the link, not nodes of the document. Unset: the link keeps its route (or gets one from the layout when it is new).
+	 * Empty: a straight link.
+	 */
+	TOptional<TArray<FVector2D>> Via;
 };
 
 struct FJointTextGraph

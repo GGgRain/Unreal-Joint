@@ -1,13 +1,18 @@
 //Copyright 2022~2024 DevGrain. All Rights Reserved.
 
 #include "JointEdGraph.h"
+#include "EdGraphNode_Comment.h"
 #include "JointEdGraphNode.h"
+#include "Node/JointEdGraphNode_Reroute.h"
 #include "JointManager.h"
 #include "JointManagerFactory.h"
 #include "Editor/Layout/JointGraphArranger.h"
 #include "Editor/Layout/JointGraphLayout.h"
 #include "Editor/Script/JointScriptingLibrary.h"
 #include "Misc/AutomationTest.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonReader.h"
+#include "Dom/JsonObject.h"
 #include "Node/Derived/JN_Foundation.h"
 #include "Tests/JointScriptingTestTypes.h"
 
@@ -81,6 +86,51 @@ namespace JointGraphLayoutTests
 		for (const FJointScriptMessage& Message : Result.Messages) Messages += TEXT(" | ") + Message.Message;
 		Test.AddError(TEXT("Apply failed: ") + Messages);
 		return false;
+	}
+
+	/** The reroutes the layout placed in the root graph. */
+	TArray<UEdGraphNode*> GetLayoutReroutes(UJointManager* Manager)
+	{
+		TArray<UEdGraphNode*> Reroutes;
+		for (UEdGraphNode* EdNode : Manager->GetJointGraphAs<UJointEdGraph>()->Nodes)
+		{
+			if (FJointGraphArranger::IsLayoutReroute(EdNode)) Reroutes.Add(EdNode);
+		}
+		return Reroutes;
+	}
+
+	/** The exported document as JSON. */
+	TSharedPtr<FJsonObject> Export(UJointManager* Manager)
+	{
+		FString Text;
+		UJointScriptingLibrary::ExportText(Manager, FJointExportOptions(), Text);
+		TSharedPtr<FJsonObject> Object;
+		FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Object);
+		return Object;
+	}
+
+	/** The link of the exported root graph from the node, and the ids of its nodes. */
+	TSharedPtr<FJsonObject> FindLink(const TSharedPtr<FJsonObject>& Document, const FString& From, TArray<FString>* OutNodeIds = nullptr)
+	{
+		const TSharedPtr<FJsonObject> Root = Document->GetArrayField(TEXT("graphs"))[0]->AsObject();
+		if (OutNodeIds)
+		{
+			for (const TSharedPtr<FJsonValue>& Node : Root->GetArrayField(TEXT("nodes"))) OutNodeIds->Add(Node->AsObject()->GetStringField(TEXT("id")));
+		}
+		for (const TSharedPtr<FJsonValue>& Link : Root->GetArrayField(TEXT("links")))
+		{
+			if (Link->AsObject()->GetStringField(TEXT("from")) == From) return Link->AsObject();
+		}
+		return nullptr;
+	}
+
+	/** The number of operations a dry run of the document plans. */
+	int32 CountPlanned(UJointManager* Manager, const FString& Text)
+	{
+		FJointApplyOptions Options;
+		Options.bWriteBack = false;
+		Options.bDryRun = true;
+		return UJointScriptingLibrary::ApplyText(Manager, Text, Options).CountOperations();
 	}
 
 	/** The top nodes of the root graph as layout items, with the sizes the arranger uses, by text id. */
@@ -159,6 +209,32 @@ bool FJointGraphLayoutLoopsTest::RunTest(const FString& Parameters)
 	const float FirstBottom = FMath::Max3(Items[0].Bottom(), Items[1].Bottom(), Items[2].Bottom());
 	TestTrue(TEXT("The other part is below"), Items[3].Position.Y >= FirstBottom && Items[4].Position.Y >= FirstBottom);
 	TestTrue(TEXT("And laid out the same way"), Items[4].Position.X > Items[3].Position.X);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointGraphLayoutSourcesTest, "Joint.Editor.Scripting.Layout.SourcesNearTheirTargets", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+/** A box nothing links to (the connector a jump comes out of) goes one column left of the box it links to, also on a loop. */
+bool FJointGraphLayoutSourcesTest::RunTest(const FString& Parameters)
+{
+	using namespace JointGraphLayoutTests;
+
+	TArray<FJointLayoutItem> Items;
+	for (int32 Index = 0; Index < 6; ++Index) Items.Emplace(FVector2D::ZeroVector, FVector2D(200, 100));
+
+	//0 -> 1 -> 2 -> 3, and 4 -> 3: 4 is a source of a box deep in the graph.
+	const TArray<FJointLayoutEdge> Edges = {{0, 1}, {1, 2}, {2, 3}, {4, 3}};
+	FJointGraphLayout::Arrange(Items, Edges, FJointLayoutSettings(), 0);
+	TestEqual(TEXT("4 is in the column of 2, just left of 3"), Items[4].Position.X, Items[2].Position.X);
+
+	TArray<FJointLayoutItem> Loop;
+	for (int32 Index = 0; Index < 5; ++Index) Loop.Emplace(FVector2D::ZeroVector, FVector2D(200, 100));
+	//0 -> 1 -> 2 -> 3 (a connector the loop goes into), 4 (its pair) -> 1.
+	const TArray<FJointLayoutEdge> LoopEdges = {{0, 1}, {1, 2}, {2, 3}, {4, 1}};
+	FJointGraphLayout::Arrange(Loop, LoopEdges, FJointLayoutSettings(), 0);
+	TestTrue(TEXT("The connector the loop comes out of is left of where it goes"), Loop[4].Right() < Loop[1].Position.X);
+	TestTrue(TEXT("The connector the loop goes into is right of the last box"), Loop[3].Position.X > Loop[2].Right());
+	TestFalse(TEXT("Nothing overlaps"), AnyOverlap(Loop));
 	return true;
 }
 
@@ -343,6 +419,149 @@ bool FJointGraphLayoutEstimateTest::RunTest(const FString& Parameters)
 	{
 		AddError(TEXT("The foundation nodes were expected to have a fixed size."));
 	}
+
+	DestroyManager(Manager);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointGraphLayoutRouteLinkTest, "Joint.Editor.Scripting.Layout.RouteLink", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+/** A link that goes right past nothing is straight; one that crosses a box or goes back passes above or below the boxes in its way. */
+bool FJointGraphLayoutRouteLinkTest::RunTest(const FString& Parameters)
+{
+	const TArray<FJointLayoutItem> Items = {
+		FJointLayoutItem(FVector2D(0, 0), FVector2D(200, 100)),     //0
+		FJointLayoutItem(FVector2D(320, 0), FVector2D(200, 100)),   //1 between 0 and 2
+		FJointLayoutItem(FVector2D(640, 0), FVector2D(200, 100)),   //2
+		FJointLayoutItem(FVector2D(320, 300), FVector2D(200, 100)), //3 below 1
+	};
+	const auto Start = [&Items](const int32 Index) { return FVector2D(Items[Index].Right(), Items[Index].Position.Y + 40); };
+	const auto End = [&Items](const int32 Index) { return FVector2D(Items[Index].Position.X, Items[Index].Position.Y + 40); };
+
+	TestEqual(TEXT("Next column: straight"), FJointGraphLayout::RouteLink(Items, 0, 1, Start(0), End(1)).Num(), 0);
+	TestEqual(TEXT("Down to a box nothing is in front of: straight"), FJointGraphLayout::RouteLink(Items, 0, 3, Start(0), End(3)).Num(), 0);
+
+	const TArray<FVector2D> Over = FJointGraphLayout::RouteLink(Items, 0, 2, Start(0), End(2));
+	if (TestEqual(TEXT("Across 1: two points"), Over.Num(), 2))
+	{
+		TestTrue(TEXT("Above the boxes (nearer than below)"), Over[0].Y < 0 && Over[1].Y == Over[0].Y);
+		TestTrue(TEXT("Out right of 0, in left of 2"), Over[0].X > Items[0].Right() && Over[1].X < Items[2].Position.X);
+	}
+
+	const TArray<FVector2D> Back = FJointGraphLayout::RouteLink(Items, 2, 0, Start(2), End(0));
+	if (TestEqual(TEXT("Back: two points"), Back.Num(), 2))
+	{
+		TestTrue(TEXT("Out right of 2, in left of 0"), Back[0].X > Items[2].Right() && Back[1].X < Items[0].Position.X);
+		TestTrue(TEXT("Clear of the boxes"), Back[0].Y < 0 || Back[0].Y > Items[3].Bottom());
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointGraphLayoutRoutesApplyTest, "Joint.Editor.Scripting.Layout.RoutesOnApply", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+/**
+ * An apply without a layout routes a link back around the nodes with reroutes of the layout. They are a part of the link: the export
+ * writes them as its points ("via"), the document without them plans nothing, a document can give the points, and they go with the link.
+ */
+bool FJointGraphLayoutRoutesApplyTest::RunTest(const FString& Parameters)
+{
+	using namespace JointGraphLayoutTests;
+
+	const FString Name = TEXT("JM_LayoutRoutesTest");
+	const FString Asset = TEXT("/Game/JointScriptingTests/") + Name;
+	UJointManager* Manager = CreateManager(Name);
+
+	const TArray<FString> Nodes = {Node(TEXT("a")), Node(TEXT("b")), Node(TEXT("c"))};
+	TArray<FString> Links = {Link(TEXT("manager"), TEXT("Start"), TEXT("a")), Link(TEXT("a"), TEXT("Out"), TEXT("b")), Link(TEXT("b"), TEXT("Out"), TEXT("c")), Link(TEXT("c"), TEXT("Out"), TEXT("a"))};
+	const FString Text = Document(Asset, Nodes, Links);
+
+	if (!Apply(*this, Manager, Text))
+	{
+		DestroyManager(Manager);
+		return false;
+	}
+
+	TestEqual(TEXT("The link back got two reroutes"), GetLayoutReroutes(Manager).Num(), 2);
+
+	TArray<FString> Ids;
+	const TSharedPtr<FJsonObject> Exported = Export(Manager);
+	const TSharedPtr<FJsonObject> Back = Exported.IsValid() ? FindLink(Exported, TEXT("c"), &Ids) : nullptr;
+	if (TestTrue(TEXT("The export has the link back"), Back.IsValid()))
+	{
+		TestEqual(TEXT("To a"), Back->GetStringField(TEXT("to")), FString(TEXT("a")));
+		TestEqual(TEXT("Its points are the reroutes"), Back->HasField(TEXT("via")) ? Back->GetArrayField(TEXT("via")).Num() : 0, 2);
+	}
+	TestEqual(TEXT("The reroutes are not nodes of the document"), Ids.Num(), 4);
+	TestEqual(TEXT("The document without points plans nothing"), CountPlanned(Manager, Text), 0);
+
+	//The points a document gives.
+	Links[3] = TEXT("{ \"from\": \"c\", \"fromPin\": \"Out\", \"to\": \"a\", \"toPin\": \"In\", \"via\": [[100, -400], [900, -400], [500, -500]] }");
+	if (Apply(*this, Manager, Document(Asset, Nodes, Links)))
+	{
+		const TArray<UEdGraphNode*> Reroutes = GetLayoutReroutes(Manager);
+		TestEqual(TEXT("Three points: three reroutes"), Reroutes.Num(), 3);
+		bool bAt = false;
+		for (const UEdGraphNode* Reroute : Reroutes) bAt |= Reroute->NodePosX == 500 && Reroute->NodePosY == -500;
+		TestTrue(TEXT("At the points"), bAt);
+	}
+
+	//Without the link, its reroutes go.
+	Links.RemoveAt(3);
+	if (Apply(*this, Manager, Document(Asset, Nodes, Links)))
+	{
+		TestEqual(TEXT("No reroute without the link"), GetLayoutReroutes(Manager).Num(), 0);
+	}
+
+	DestroyManager(Manager);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointGraphLayoutCommentWrapsTest, "Joint.Editor.Scripting.Layout.CommentWraps", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+/** A comment box written with the nodes it wraps and no layout goes around them, and the export lists them. */
+bool FJointGraphLayoutCommentWrapsTest::RunTest(const FString& Parameters)
+{
+	using namespace JointGraphLayoutTests;
+
+	const FString Name = TEXT("JM_LayoutWrapsTest");
+	const FString Asset = TEXT("/Game/JointScriptingTests/") + Name;
+	UJointManager* Manager = CreateManager(Name);
+
+	const FString Note = TEXT("{ \"id\": \"note\", \"kind\": \"comment\", \"comment\": \"The greeting\", \"wraps\": [\"a\", \"b\"] }");
+	const FString Text = Document(Asset, {Node(TEXT("a")), Node(TEXT("b"), 3), Node(TEXT("c")), Note},
+		{Link(TEXT("manager"), TEXT("Start"), TEXT("a")), Link(TEXT("a"), TEXT("Out"), TEXT("b")), Link(TEXT("b"), TEXT("Out"), TEXT("c"))});
+
+	if (!Apply(*this, Manager, Text))
+	{
+		DestroyManager(Manager);
+		return false;
+	}
+
+	UEdGraphNode_Comment* Comment = nullptr;
+	for (UEdGraphNode* EdNode : Manager->GetJointGraphAs<UJointEdGraph>()->Nodes)
+	{
+		if (UEdGraphNode_Comment* Found = Cast<UEdGraphNode_Comment>(EdNode)) Comment = Found;
+	}
+
+	if (TestNotNull(TEXT("The comment box"), Comment))
+	{
+		UJointEdGraph* Graph = Manager->GetJointGraphAs<UJointEdGraph>();
+		TArray<FString> Inside;
+		for (const UEdGraphNode* EdNode : FJointGraphArranger::GetNodesInComment(Comment)) Inside.Add(Graph->NodeTextIds.FindRef(EdNode->NodeGuid));
+		TestEqual(TEXT("It goes around a and b, not c"), FString::Join(Inside, TEXT(",")), FString(TEXT("a,b")));
+	}
+
+	TArray<FString> Wraps;
+	if (const TSharedPtr<FJsonObject> Exported = Export(Manager))
+	{
+		for (const TSharedPtr<FJsonValue>& Node : Exported->GetArrayField(TEXT("graphs"))[0]->AsObject()->GetArrayField(TEXT("nodes")))
+		{
+			if (Node->AsObject()->GetStringField(TEXT("id")) != TEXT("note") || !Node->AsObject()->HasField(TEXT("wraps"))) continue;
+			for (const TSharedPtr<FJsonValue>& Id : Node->AsObject()->GetArrayField(TEXT("wraps"))) Wraps.Add(Id->AsString());
+		}
+	}
+	TestEqual(TEXT("The export lists them"), FString::Join(Wraps, TEXT(",")), FString(TEXT("a,b")));
+	TestEqual(TEXT("The document plans nothing more"), CountPlanned(Manager, Text), 0);
 
 	DestroyManager(Manager);
 	return true;

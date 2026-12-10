@@ -53,6 +53,7 @@ An unknown field anywhere in the structure is an error, so a typo can't be silen
 | `tunnel` | `entry` or `exit`: the side of its sub graph a `tunnel` node is. |
 | `pins` | The pins of a `composite` node: `{ "in": [names], "out": [names] }`. |
 | `comment` | The node comment, or the text of a `comment` node. |
+| `wraps` | The top level node ids a `comment` node goes around, only on comment nodes. Exports list the nodes whose whole box is inside the comment box. A comment written with `wraps` and without `layout` is fitted around those nodes after they are placed, and follows them when they are placed again. |
 | `props` | Node instance properties that differ from the class defaults (see [Values](#values)). |
 | `ed` | Editor node properties that differ from the editor class defaults, ex) `"SlateDetailLevel"`, or `"Direction"` of a connector. Like `layout`, a missing `ed` keeps the node's current values; `"ed": {}` resets them to the defaults. |
 | `layout` | `{ "x", "y", "w", "h" }` graph position and size, for top level nodes only. `w` and `h` come together, and only when the node has a size. A new node without `w` and `h` is fitted to its content (most nodes have a fixed size the editor draws them at). A new node without a layout is placed by its links and size: right of the node that links to it, where it overlaps nothing; the other nodes stay. A new graph (only its entry is left) is arranged as a whole. Without an open graph editor the sizes are estimated from the fragments, and the editor fits and places those nodes again with their real size when it shows the graph (one undo step). **Arrange Nodes** (graph editor toolbar and node menu, `joint_scripting.arrange`, `UJointScriptingLibrary::ArrangeNodes`) arranges a whole graph or the selected nodes the same way, and only enlarges nodes. |
@@ -64,7 +65,7 @@ Node kinds:
 |---|---|
 | `manager` | The entry node of the root graph. Exactly one, with `"id": "manager"`. Its fragments are the manager fragments. It has no `class` or `props`; the manager's properties are in the document's `props`. |
 | `node` | A Joint node or fragment, with a `class`. A top level node must be a base node class, and an entry of `fragments` must be a fragment class (the catalog's `kind`). |
-| `reroute`, `connector` | Editor-only routing nodes. Connectors jump across the graph (see [Connectors](#connectors)). |
+| `reroute`, `connector` | Editor-only routing nodes. Connectors jump across the graph (see [Connectors](#connectors)). Reroutes placed by the layout are not nodes of the document; they are a link's `via` points (see [Links](#links)). |
 | `comment` | A comment box. |
 | `composite`, `tunnel` | A node that holds a sub graph, and the entry and exit nodes of that sub graph (see [Sub graphs](#sub-graphs)). |
 | `unknown` | An editor node the format doesn't know. It is kept as it is. |
@@ -80,6 +81,7 @@ Node kinds:
 - When a node has several pins with the same name and direction, `#index` is appended in their order, ex) `Option#0`, `Option#1`.
 - Default pins: a foundation node has `In` and `Out`, and the manager has `Start`. The catalog lists the pins each class has when it is placed (`classes[].pins`, `nodeKinds`). Nodes can add pins from their properties. A foundation node hides `Out` when a fragment provides outputs (ex, a select's `Out`, a branch's `True`); with `"ed": { "bMakeOutputPinAlways": true }` it keeps `Out` as well, for the way out when no fragment answers.
 - Links are applied after the nodes, and a link to a missing pin fails the whole apply (it is reverted).
+- `via`: `[[x, y], ...]` graph points the link passes through, written only with the layout. The apply puts a layout reroute (`bPlacedByLayout`) on each point. When the layout places nodes, it routes links that go back to the left or cross a node through two such reroutes, above or below the nodes in the way. A link without `via` keeps its current route; layout reroutes left on no link are removed. Reroutes placed by hand are ordinary `reroute` nodes.
 
 ## Connectors
 
@@ -99,6 +101,7 @@ Connectors replace a long wire with a jump. An output connector and the input co
 - Give each output connector a new guid of your own; any unique guid works. Its input connectors repeat it. Several input connectors can share one output connector.
 - `ConnectorName` is the label the graph editor shows on the output connector and its inputs. It is cosmetic.
 - Connectors are loops' usual way back: the last node of a loop links to an input connector, and the output connector links to the first node.
+- When the layout places nodes, a node nothing links to (an output connector) goes one column left of the node it links to, and an input connector goes right of the node that links to it.
 
 ## Sub graphs
 
@@ -182,9 +185,9 @@ Each class of the catalog has a `view`: how the Tree style of the graph draws it
 
 Keys follow the editor's rules, so localization stays stable:
 
-1. The `key` in the document wins.
+1. The `key` in the document wins. Written without `ns`, the key the text already has keeps the text's namespace, so writing a text's key into a document changes nothing.
 2. Without one, a text whose source changed keeps the key it had.
-3. A new text without a key gets a key derived from the asset, the node id and the property path.
+3. A new text without a key gets a key derived from the asset, the node id and the property path: the 32 digits of the MD5 of `"<package>|<id>|<path>"` (UTF-8, read as four little-endian uint32; `joint_text.deterministic_guid_digits`). The manager's id is `$manager`. The path is the property name, `.Field` for a struct field or a map entry by name, `[index]` for an array element or a map entry of a pair list. Tools can compute it and write it into their sources (ex, `joint_dsl.py keys`).
 
 The editor's namespace and collision rules then apply as they do for edits in the editor. A key that collides inside the package fails the apply instead of being replaced with a random key. After the first save, the exported document carries the keys explicitly.
 

@@ -62,4 +62,45 @@ public:
 
 	/** A graph editor was made for the graph: resolve the estimated sizes once it shows them, now and after each change of the graph. */
 	static void WatchGraphEditor(UEdGraph* Graph, const TSharedRef<SGraphEditor>& GraphEditor);
+
+	//Routes: the reroute nodes the layout places on a link (UJointEdGraphNode_Reroute::bPlacedByLayout) are a part of that link.
+
+	/** Whether the node is a reroute the layout placed on a link. */
+	static bool IsLayoutReroute(const UEdGraphNode* Node);
+
+	/**
+	 * Follow a link through the layout's reroutes: the pin it ends at (not a layout reroute's), and the reroutes on the way in order.
+	 * @param LinkedPin A pin the output pin is linked to.
+	 */
+	static UEdGraphPin* FollowRoute(UEdGraphPin* LinkedPin, TArray<UEdGraphNode*>* OutReroutes = nullptr);
+
+	/** Whether the output pin is linked to the input pin, directly or through the layout's reroutes. */
+	static bool AreLinked(UEdGraphPin* From, UEdGraphPin* To);
+
+	/** Break the link from the output pin to the input pin, and remove the layout's reroutes on it. */
+	static bool BreakLink(UEdGraphPin* From, UEdGraphPin* To);
+
+	/**
+	 * Link the output pin to the input pin through layout reroutes at the points (their positions; none: a straight link), in place of
+	 * the route it had. Called inside the caller's undo step.
+	 */
+	static bool SetRoute(UEdGraphPin* From, UEdGraphPin* To, const TArray<FVector2D>& Points);
+
+	/**
+	 * Route the links into and out of the nodes (and their fragments) around the other nodes (FJointGraphLayout::RouteLink): a link
+	 * that goes back or crosses other nodes gets layout reroutes, and the routes the links had are replaced. Links out of the pins of
+	 * KeepRoutes keep theirs. Called inside the caller's undo step.
+	 */
+	static void RouteLinks(UEdGraph* Graph, const TArray<UEdGraphNode*>& Nodes, const TSet<const UEdGraphPin*>& KeepRoutes = TSet<const UEdGraphPin*>());
+
+	/** Remove the layout's reroutes that no longer carry a link (no link in or out). Called inside the caller's undo step. */
+	static void RemoveLooseReroutes(UEdGraph* Graph);
+
+	/**
+	 * Fit a comment box around the nodes (a margin, and room for its title above them).
+	 */
+	static void FitCommentAround(class UEdGraphNode_Comment* Comment, const TArray<UEdGraphNode*>& Nodes);
+
+	/** The top level nodes inside a comment box (their whole box), in the order of the graph. Comments and layout reroutes aren't counted. */
+	static TArray<UEdGraphNode*> GetNodesInComment(const class UEdGraphNode_Comment* Comment);
 };

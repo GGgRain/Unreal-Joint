@@ -11,6 +11,8 @@
 #include "JointEdGraphNode_Fragment.h"
 #include "JointEdGraphNode_Manager.h"
 #include "JointEdGraphNode_Reroute.h"
+#include "EdGraphNode_Comment.h"
+#include "Editor/Layout/JointGraphArranger.h"
 #include "JointEdGraphNode_Tunnel.h"
 #include "JointEdUtils.h"
 #include "JointManager.h"
@@ -126,7 +128,8 @@ namespace JointTextWriterHelpers
 
 		void AssignIds(UEdGraphNode* EdNode)
 		{
-			if (!EdNode) return;
+			//The layout's reroutes are a part of their links ("via"), not nodes of the document.
+			if (!EdNode || FJointGraphArranger::IsLayoutReroute(EdNode)) return;
 
 			const FString Kind = GetKind(EdNode);
 			FString Id;
@@ -237,6 +240,17 @@ namespace JointTextWriterHelpers
 				Warn(FString::Printf(TEXT("Editor node [%s] of class [%s] is not a Joint node type. Only its class is written."), *Node.Id, *Node.Class));
 			}
 
+			//The nodes a comment box goes around: the nodes inside it.
+			if (const UEdGraphNode_Comment* CommentNode = Cast<UEdGraphNode_Comment>(EdNode))
+			{
+				TArray<FString> Ids;
+				for (const UEdGraphNode* Inside : FJointGraphArranger::GetNodesInComment(CommentNode))
+				{
+					if (const FString* InsideId = EdNodeIds.Find(Inside)) Ids.Add(*InsideId);
+				}
+				if (Ids.Num() > 0) Node.Wraps = Ids;
+			}
+
 			if (bIsTopLevel && Options.bIncludeLayout)
 			{
 				FJointTextLayout Layout;
@@ -269,17 +283,30 @@ namespace JointTextWriterHelpers
 		{
 			for (const UEdGraphNode* EdNode : Graph->Nodes)
 			{
-				if (!EdNode) continue;
+				//The links out of the layout's reroutes are written as the links they are a part of.
+				if (!EdNode || FJointGraphArranger::IsLayoutReroute(EdNode)) continue;
 
 				for (const UEdGraphPin* Pin : EdNode->Pins)
 				{
 					if (!Pin || Pin->Direction != EGPD_Output) continue;
 
-					for (const UEdGraphPin* LinkedPin : Pin->LinkedTo)
+					for (UEdGraphPin* Linked : Pin->LinkedTo)
 					{
-						if (!LinkedPin) continue;
+						if (!Linked) continue;
+
+						//A link through the layout's reroutes ends where they lead; their positions are its points.
+						TArray<UEdGraphNode*> Reroutes;
+						const UEdGraphPin* LinkedPin = FJointGraphArranger::FollowRoute(Linked, &Reroutes);
+						if (!LinkedPin) LinkedPin = Linked;
 
 						FJointTextLink Link;
+
+						if (Options.bIncludeLayout && Reroutes.Num() > 0 && LinkedPin != Linked)
+						{
+							TArray<FVector2D> Points;
+							for (const UEdGraphNode* Reroute : Reroutes) Points.Add(FVector2D(Reroute->NodePosX, Reroute->NodePosY));
+							Link.Via = Points;
+						}
 
 						if (!ResolvePin(Pin, Link.From, Link.FromPin) || !ResolvePin(LinkedPin, Link.To, Link.ToPin))
 						{
@@ -337,7 +364,7 @@ bool FJointTextWriter::BuildDocument(
 
 		for (UEdGraphNode* EdNode : Graph->Nodes)
 		{
-			if (EdNode) TextGraph.Nodes.Add(Writer.BuildNode(EdNode, true));
+			if (EdNode && !FJointGraphArranger::IsLayoutReroute(EdNode)) TextGraph.Nodes.Add(Writer.BuildNode(EdNode, true));
 		}
 
 		Writer.BuildLinks(Graph, TextGraph.Links);

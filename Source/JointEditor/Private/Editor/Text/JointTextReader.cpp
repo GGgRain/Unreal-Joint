@@ -109,7 +109,7 @@ namespace JointTextReaderHelpers
 		{
 			static const TSet<FString> KnownFields = {
 				TEXT("id"), TEXT("kind"), TEXT("class"), TEXT("guid"), TEXT("edClass"), TEXT("graph"), TEXT("tunnel"), TEXT("pins"),
-				TEXT("comment"), TEXT("props"), TEXT("ed"), TEXT("layout"), TEXT("fragments")
+				TEXT("comment"), TEXT("wraps"), TEXT("props"), TEXT("ed"), TEXT("layout"), TEXT("fragments")
 			};
 
 			static const TSet<FString> KnownKinds = {
@@ -180,6 +180,25 @@ namespace JointTextReaderHelpers
 			}
 			ReadString(Object, TEXT("comment"), OutNode.Comment, Path, false);
 
+			if (const TArray<TSharedPtr<FJsonValue>>* WrapValues = ReadArray(Object, TEXT("wraps"), Path))
+			{
+				if (OutNode.Kind != JointTextNodeKind::Comment) Error(Path, TEXT("only a comment node has [wraps]."));
+
+				TArray<FString> Ids;
+				for (const TSharedPtr<FJsonValue>& Value : *WrapValues)
+				{
+					FString WrapId;
+					if (!Value->TryGetString(WrapId) || WrapId.IsEmpty())
+					{
+						Error(Path, TEXT("[wraps] must be node ids."));
+						continue;
+					}
+					if (Ids.Contains(WrapId)) Error(Path, FString::Printf(TEXT("[wraps] has [%s] twice."), *WrapId));
+					Ids.Add(WrapId);
+				}
+				OutNode.Wraps = Ids;
+			}
+
 			FString GuidText;
 			if (ReadString(Object, TEXT("guid"), GuidText, Path, false) && !FGuid::Parse(GuidText, OutNode.Guid))
 			{
@@ -217,12 +236,31 @@ namespace JointTextReaderHelpers
 
 		void ReadLink(const FJsonObject& Object, FJointTextLink& OutLink, const FString& Path) const
 		{
-			CheckKnownFields(Object, {TEXT("from"), TEXT("fromPin"), TEXT("to"), TEXT("toPin")}, Path);
+			CheckKnownFields(Object, {TEXT("from"), TEXT("fromPin"), TEXT("to"), TEXT("toPin"), TEXT("via")}, Path);
 
 			ReadString(Object, TEXT("from"), OutLink.From, Path, true);
 			ReadString(Object, TEXT("fromPin"), OutLink.FromPin, Path, true);
 			ReadString(Object, TEXT("to"), OutLink.To, Path, true);
 			ReadString(Object, TEXT("toPin"), OutLink.ToPin, Path, true);
+
+			if (const TArray<TSharedPtr<FJsonValue>>* Points = ReadArray(Object, TEXT("via"), Path))
+			{
+				TArray<FVector2D> Via;
+				for (const TSharedPtr<FJsonValue>& Point : *Points)
+				{
+					const TArray<TSharedPtr<FJsonValue>>* Pair = nullptr;
+					double X = 0;
+					double Y = 0;
+					if (!Point->TryGetArray(Pair) || Pair->Num() != 2 || !(*Pair)[0]->TryGetNumber(X) || !(*Pair)[1]->TryGetNumber(Y)
+						|| X < MIN_int32 || X > MAX_int32 || Y < MIN_int32 || Y > MAX_int32)
+					{
+						Error(Path, TEXT("[via] must be points: [x, y] within the graph coordinate range."));
+						continue;
+					}
+					Via.Add(FVector2D(X, Y));
+				}
+				OutLink.Via = Via;
+			}
 		}
 	};
 }

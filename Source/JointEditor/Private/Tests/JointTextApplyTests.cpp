@@ -280,6 +280,11 @@ bool FJointTextApplyAuthoringTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("Text source"), Text->GetStringField(TEXT("$text")), FString(TEXT("Hello there")));
 		TestEqual(TEXT("New text gets the deterministic key"), Text->GetStringField(TEXT("key")),
 			FJointPropertyCodec::MakeDeterministicGuid(Asset + TEXT("|greet.line|LocalizedText")).ToString(EGuidFormats::Digits));
+
+		//Tools outside the engine derive the same key (joint_text.py deterministic_guid_digits; Joint DSL writes it into the source).
+		TestEqual(TEXT("The derived key is the one of the tools"),
+			FJointPropertyCodec::MakeDeterministicGuid(TEXT("/Game/JointScriptingTests/JM_Keys|greet.line|LocalizedText")).ToString(EGuidFormats::Digits),
+			FString(TEXT("01725E1732F8C71ADE9AD404561DAFF2")));
 	}
 
 	//Change the source only: the existing key must stay.
@@ -319,6 +324,48 @@ bool FJointTextApplyAuthoringTest::RunTest(const FString& Parameters)
 		const TSharedPtr<FJsonObject> Text = AfterFragments[0]->AsObject()->GetObjectField(TEXT("props"))->GetObjectField(TEXT("LocalizedText"));
 		TestEqual(TEXT("Changed source"), Text->GetStringField(TEXT("$text")), FString(TEXT("Hi!")));
 		TestEqual(TEXT("Key stays when only the source changes"), Text->GetStringField(TEXT("key")), KeyBefore);
+	}
+
+	//Writing the key the text has, without its namespace, keeps the namespace.
+	const auto ApplyLineText = [&](const FString& TextJson) -> TSharedPtr<FJsonObject>
+	{
+		const FString Current = Export(Manager);
+		const TSharedPtr<FJsonObject> Changed = ParseJson(Current);
+		for (const TSharedPtr<FJsonValue>& Value : Changed->GetArrayField(TEXT("graphs"))[0]->AsObject()->GetArrayField(TEXT("nodes")))
+		{
+			if (Value->AsObject()->GetStringField(TEXT("id")) != TEXT("greet")) continue;
+			Value->AsObject()->GetArrayField(TEXT("fragments"))[0]->AsObject()->GetObjectField(TEXT("props"))->SetObjectField(TEXT("LocalizedText"), ParseJson(TextJson));
+		}
+
+		FString ChangedText;
+		FJsonSerializer::Serialize(Changed.ToSharedRef(), TJsonWriterFactory<>::Create(&ChangedText));
+
+		FString ChangedPlan;
+		const FJointScriptResult ChangedResult = ApplyText(Manager, ChangedText, FJointTextApplyOptions(), ChangedPlan);
+		TestTrue(TEXT("Apply succeeds: ") + DescribeMessages(ChangedResult), ChangedResult.bSucceeded);
+
+		const TSharedPtr<FJsonObject> After = ParseJson(Export(Manager));
+		for (const TSharedPtr<FJsonValue>& Value : After->GetArrayField(TEXT("graphs"))[0]->AsObject()->GetArrayField(TEXT("nodes")))
+		{
+			if (Value->AsObject()->GetStringField(TEXT("id")) != TEXT("greet")) continue;
+			return Value->AsObject()->GetArrayField(TEXT("fragments"))[0]->AsObject()->GetObjectField(TEXT("props"))->GetObjectField(TEXT("LocalizedText"));
+		}
+		return nullptr;
+	};
+
+	const TSharedPtr<FJsonObject> WithNamespace = ApplyLineText(FString::Printf(TEXT("{ \"$text\": \"Hi!\", \"ns\": \"Dialogue\", \"key\": \"%s\" }"), *KeyBefore));
+	if (TestNotNull(TEXT("The text with a namespace"), WithNamespace.Get()))
+	{
+		TestEqual(TEXT("The namespace of the document"), WithNamespace->GetStringField(TEXT("ns")), FString(TEXT("Dialogue")));
+	}
+
+	const TSharedPtr<FJsonObject> KeyOnly = ApplyLineText(FString::Printf(TEXT("{ \"$text\": \"Hi!\", \"key\": \"%s\" }"), *KeyBefore));
+	if (TestNotNull(TEXT("The text with its key only"), KeyOnly.Get()))
+	{
+		FString Namespace;
+		KeyOnly->TryGetStringField(TEXT("ns"), Namespace);
+		TestEqual(TEXT("Its key without a namespace keeps the namespace"), Namespace, FString(TEXT("Dialogue")));
+		TestEqual(TEXT("And the key"), KeyOnly->GetStringField(TEXT("key")), KeyBefore);
 	}
 
 	DestroyManager(Manager);

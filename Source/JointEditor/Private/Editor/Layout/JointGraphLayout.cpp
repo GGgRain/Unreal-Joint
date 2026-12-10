@@ -167,6 +167,20 @@ namespace JointGraphLayoutHelpers
 			}
 		}
 
+		//An item nothing links to (other than the anchor), like the connector a jump comes out of, goes one column left of the
+		//nearest item it links to, not at the far left.
+		for (const int32 Item : Discovery)
+		{
+			if (Item == Anchor || OutForwardIn[Item].Num() > 0) continue;
+
+			int32 Nearest = MAX_int32;
+			for (const int32 Next : Adjacency.Out[Item])
+			{
+				if (!LoopLinks.Contains(TPair<int32, int32>(Item, Next))) Nearest = FMath::Min(Nearest, ColumnOf.FindRef(Next));
+			}
+			if (Nearest != MAX_int32 && Nearest > 0) ColumnOf.Add(Item, Nearest - 1);
+		}
+
 		TArray<TArray<int32>> Columns;
 		for (const int32 Item : Discovery)
 		{
@@ -383,4 +397,88 @@ bool FJointGraphLayout::Overlaps(const FJointLayoutItem& A, const FJointLayoutIt
 {
 	return A.Position.X < B.Right() + Gap.X && B.Position.X < A.Right() + Gap.X
 		&& A.Position.Y < B.Bottom() + Gap.Y && B.Position.Y < A.Bottom() + Gap.Y;
+}
+
+namespace JointGraphLayoutRouteHelpers
+{
+	/** Whether the segment crosses the box (Liang-Barsky clipping). */
+	bool SegmentCrossesBox(const FVector2D& A, const FVector2D& B, const FBox2D& Box)
+	{
+		const FVector2D Delta = B - A;
+		double Enter = 0;
+		double Exit = 1;
+
+		const auto Clip = [&Enter, &Exit](const double P, const double Q)
+		{
+			if (FMath::IsNearlyZero(P)) return Q >= 0;
+			const double R = Q / P;
+			if (P < 0)
+			{
+				if (R > Exit) return false;
+				Enter = FMath::Max(Enter, R);
+			}
+			else
+			{
+				if (R < Enter) return false;
+				Exit = FMath::Min(Exit, R);
+			}
+			return true;
+		};
+
+		return Clip(-Delta.X, A.X - Box.Min.X) && Clip(Delta.X, Box.Max.X - A.X)
+			&& Clip(-Delta.Y, A.Y - Box.Min.Y) && Clip(Delta.Y, Box.Max.Y - A.Y) && Enter <= Exit;
+	}
+}
+
+TArray<FVector2D> FJointGraphLayout::RouteLink(const TArray<FJointLayoutItem>& Items, const int32 From, const int32 To, const FVector2D& Start, const FVector2D& End,
+	const FJointLayoutSettings& Settings)
+{
+	using namespace JointGraphLayoutRouteHelpers;
+
+	//How far the link goes out of and into its items, and how far it passes from the items in its way.
+	const double Out = Settings.Spacing.X / 3;
+	const double Clearance = Settings.Spacing.Y / 2;
+	const FVector2D Gap(4, 4);
+
+	const auto BoxOf = [&Items](const int32 Index, const FVector2D& Inflate)
+	{
+		return FBox2D(Items[Index].Position - Inflate, Items[Index].Position + Items[Index].Size + Inflate);
+	};
+
+	const bool bForward = End.X >= Start.X + 2 * Out;
+
+	if (bForward)
+	{
+		bool bCrosses = false;
+		for (int32 Index = 0; Index < Items.Num() && !bCrosses; ++Index)
+		{
+			if (Index != From && Index != To) bCrosses = SegmentCrossesBox(Start, End, BoxOf(Index, Gap));
+		}
+		if (!bCrosses) return {};
+	}
+
+	const double OutX = Start.X + Out;
+	const double InX = End.X - Out;
+	const double Left = FMath::Min(OutX, InX);
+	const double Right = FMath::Max(OutX, InX);
+
+	//Every item the line between the two points passes over or under, and the two items of the link.
+	double Top = FMath::Min(Start.Y, End.Y);
+	double Bottom = FMath::Max(Start.Y, End.Y);
+	for (int32 Index = 0; Index < Items.Num(); ++Index)
+	{
+		const FJointLayoutItem& Item = Items[Index];
+		const bool bInSpan = Item.Right() >= Left && Item.Position.X <= Right;
+		if (!bInSpan && Index != From && Index != To) continue;
+
+		Top = FMath::Min(Top, Item.Position.Y);
+		Bottom = FMath::Max(Bottom, Item.Bottom());
+	}
+
+	const double Above = Top - Clearance;
+	const double Below = Bottom + Clearance;
+	const auto Distance = [&Start, &End](const double Y) { return FMath::Abs(Y - Start.Y) + FMath::Abs(Y - End.Y); };
+	const double Y = Distance(Above) <= Distance(Below) ? Above : Below;
+
+	return {FVector2D(OutX, Y), FVector2D(InX, Y)};
 }

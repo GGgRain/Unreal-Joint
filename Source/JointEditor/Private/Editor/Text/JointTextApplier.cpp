@@ -169,6 +169,9 @@ namespace JointTextApplierHelpers
 		/** Nodes created without a size: fitted to their content before the nodes are placed. */
 		TArray<FString> NodesToFit;
 
+		/** Comment boxes written without a layout whose wrapped nodes changed: fitted around them after the nodes are placed. */
+		TSet<FString> CommentsToFit;
+
 		/** The composite node of each sub graph of the document. */
 		TMap<FString, FString> CompositeOfGraph;
 
@@ -717,6 +720,12 @@ namespace JointTextApplierHelpers
 				//Like the layout, no "ed" in the text means "keep the current editor node values". An empty object resets them.
 				if (Node.Ed.IsValid() && !JsonObjectEquals(Node.Ed, Current.Ed)) ChangedFields.Add(MakeShared<FJsonValueString>(TEXT("ed")));
 				if (Node.Comment != Current.Comment) ChangedFields.Add(MakeShared<FJsonValueString>(TEXT("comment")));
+				if (Node.Wraps.IsSet() && Node.Wraps.GetValue() != GetCurrentWrapsAsTextIds(Current))
+				{
+					ChangedFields.Add(MakeShared<FJsonValueString>(TEXT("wraps")));
+					//A box written without a layout is fitted around its nodes again.
+					if (!Node.Layout.IsSet()) CommentsToFit.Add(Id);
+				}
 				if (!LayoutEquals(Node.Layout, Current.Layout)) ChangedFields.Add(MakeShared<FJsonValueString>(TEXT("layout")));
 				if (Node.Pins.IsSet() && (!Current.Pins.IsSet() || Node.Pins.GetValue() != Current.Pins.GetValue())) ChangedFields.Add(MakeShared<FJsonValueString>(TEXT("pins")));
 				if (Node.Kind == JointTextNodeKind::Composite && Node.Graph != Current.Graph) ChangedFields.Add(MakeShared<FJsonValueString>(TEXT("graph")));
@@ -754,6 +763,19 @@ namespace JointTextApplierHelpers
 			}
 		}
 
+		/** The nodes a current comment box wraps, by the ids the document gives them. */
+		TArray<FString> GetCurrentWrapsAsTextIds(const FJointTextNode& Current) const
+		{
+			TArray<FString> Ids;
+			if (!Current.Wraps.IsSet()) return Ids;
+			for (const FString& CurrentId : Current.Wraps.GetValue())
+			{
+				const FString TextId = FindTextIdOfCurrent(CurrentId);
+				Ids.Add(TextId.IsEmpty() ? CurrentId : TextId);
+			}
+			return Ids;
+		}
+
 		/** Text id of the node that currently has the current id. Empty if no text node matched it. */
 		FString FindTextIdOfCurrent(const FString& CurrentId) const
 		{
@@ -780,7 +802,7 @@ namespace JointTextApplierHelpers
 					const FString* To = StateIdToTextId.Find(Link.To);
 					if (!From || !To) continue;
 
-					FJointTextLink Remapped{*From, Link.FromPin, *To, Link.ToPin};
+					FJointTextLink Remapped{*From, Link.FromPin, *To, Link.ToPin, Link.Via};
 					const FString Key = LinkKey(Remapped);
 					Links.Add(Key, MoveTemp(Remapped));
 				}
@@ -820,6 +842,30 @@ namespace JointTextApplierHelpers
 
 			for (const FString& Key : MissingLinkKeys(CurrentLinks, DesiredLinks)) AddOperation(TEXT("unlink"), Key);
 			for (const FString& Key : MissingLinkKeys(DesiredLinks, CurrentLinks)) AddOperation(TEXT("link"), Key);
+
+			//A kept link whose points the document changes: its layout reroutes are placed again.
+			TArray<FString> Keys;
+			DesiredLinks.GetKeys(Keys);
+			Keys.Sort();
+			for (const FString& Key : Keys)
+			{
+				const FJointTextLink& Desired = DesiredLinks[Key];
+				const FJointTextLink* Current = CurrentLinks.Find(Key);
+				if (Current && Desired.Via.IsSet() && !ViaEquals(Desired.Via.GetValue(), Current->Via.Get(TArray<FVector2D>())))
+				{
+					AddOperation(TEXT("route"), Key);
+				}
+			}
+		}
+
+		static bool ViaEquals(const TArray<FVector2D>& A, const TArray<FVector2D>& B)
+		{
+			if (A.Num() != B.Num()) return false;
+			for (int32 Index = 0; Index < A.Num(); ++Index)
+			{
+				if (FMath::RoundToInt(A[Index].X) != FMath::RoundToInt(B[Index].X) || FMath::RoundToInt(A[Index].Y) != FMath::RoundToInt(B[Index].Y)) return false;
+			}
+			return true;
 		}
 
 		//------------------------------------------------------------------------------------------------------------
@@ -1080,6 +1126,9 @@ namespace JointTextApplierHelpers
 			{
 				if (RemovedGraphs.Contains(It.Value())) It.RemoveCurrent();
 			}
+
+			//The layout's reroutes on the links of the removed nodes.
+			for (const TPair<FString, UJointEdGraph*>& Pair : GraphsById) FJointGraphArranger::RemoveLooseReroutes(Pair.Value);
 
 			return true;
 		}
@@ -1344,11 +1393,8 @@ namespace JointTextApplierHelpers
 					return false;
 				}
 
-				FromPin->GetOwningNode()->Modify();
-				ToPin->GetOwningNode()->Modify();
-				FromPin->BreakLinkTo(ToPin);
-				FromPin->GetOwningNode()->NodeConnectionListChanged();
-				ToPin->GetOwningNode()->NodeConnectionListChanged();
+				//With the layout's reroutes on it.
+				FJointGraphArranger::BreakLink(FromPin, ToPin);
 			}
 
 			for (const FString& Key : MissingLinkKeys(DesiredLinks, CurrentLinks))
@@ -1364,13 +1410,32 @@ namespace JointTextApplierHelpers
 					return false;
 				}
 
-				if (!UJointEditorFunctionLibrary::TryMakeConnectionBetweenPins(FromPin, ToPin))
+				const bool bLinked = Link.Via.IsSet()
+					? FJointGraphArranger::SetRoute(FromPin, ToPin, Link.Via.GetValue())
+					: UJointEditorFunctionLibrary::TryMakeConnectionBetweenPins(FromPin, ToPin);
+
+				if (!bLinked)
 				{
 					Error(FString::Printf(TEXT("link %s.%s -> %s.%s is not allowed by the graph schema."), *Link.From, *Link.FromPin, *Link.To, *Link.ToPin));
 					return false;
 				}
 			}
 
+			//The kept links whose points the document gives.
+			for (const TPair<FString, FJointTextLink>& Pair : DesiredLinks)
+			{
+				if (!Pair.Value.Via.IsSet() || !CurrentLinks.Contains(Pair.Key)) continue;
+
+				UEdGraphPin* FromPin = ResolvePin(Pair.Value.From, Pair.Value.FromPin, EGPD_Output);
+				UEdGraphPin* ToPin = ResolvePin(Pair.Value.To, Pair.Value.ToPin, EGPD_Input);
+				if (FromPin && ToPin && !FJointGraphArranger::SetRoute(FromPin, ToPin, Pair.Value.Via.GetValue()))
+				{
+					Error(FString::Printf(TEXT("link %s.%s -> %s.%s can't take the points of [via]."), *Pair.Value.From, *Pair.Value.FromPin, *Pair.Value.To, *Pair.Value.ToPin));
+					return false;
+				}
+			}
+
+			for (const TPair<FString, UJointEdGraph*>& Pair : GraphsById) FJointGraphArranger::RemoveLooseReroutes(Pair.Value);
 			return true;
 		}
 
@@ -1382,7 +1447,7 @@ namespace JointTextApplierHelpers
 				{
 					const UEdGraphPin* FromPin = ResolvePin(Link.From, Link.FromPin, EGPD_Output);
 					const UEdGraphPin* ToPin = ResolvePin(Link.To, Link.ToPin, EGPD_Input);
-					if (FromPin && ToPin && FromPin->LinkedTo.Contains(ToPin)) continue;
+					if (FJointGraphArranger::AreLinked(const_cast<UEdGraphPin*>(FromPin), const_cast<UEdGraphPin*>(ToPin))) continue;
 
 					Error(FString::Printf(TEXT("The graph schema did not retain link %s.%s -> %s.%s."),
 						*Link.From, *Link.FromPin, *Link.To, *Link.ToPin));
@@ -1423,6 +1488,43 @@ namespace JointTextApplierHelpers
 			}
 
 			for (const TPair<UEdGraph*, TArray<UEdGraphNode*>>& Pair : NodesByGraph) FJointGraphArranger::PlaceNewNodes(Pair.Key, Pair.Value);
+
+			//The links of the placed nodes go around the other nodes, but for the links whose points the document gives.
+			TSet<const UEdGraphPin*> KeepRoutes;
+			for (const FJointTextGraph& Graph : Document.Graphs)
+			{
+				for (const FJointTextLink& Link : Graph.Links)
+				{
+					if (!Link.Via.IsSet()) continue;
+					if (const UEdGraphPin* Pin = FJointPinNames::ResolvePin(NodesById.FindRef(Link.From), Link.FromPin, EGPD_Output, nullptr)) KeepRoutes.Add(Pin);
+				}
+			}
+			for (const TPair<UEdGraph*, TArray<UEdGraphNode*>>& Pair : NodesByGraph) FJointGraphArranger::RouteLinks(Pair.Key, Pair.Value, KeepRoutes);
+
+			//A comment box written without a layout but with the nodes it wraps goes around them: when it is new, when it wraps other
+			//nodes now, and when one of its nodes was placed.
+			TSet<UEdGraphNode*> Placed;
+			for (const TPair<UEdGraph*, TArray<UEdGraphNode*>>& Pair : NodesByGraph) Placed.Append(Pair.Value);
+
+			for (const FString& Id : TextOrder)
+			{
+				const FJointTextNode& Node = *TextInfoById[Id].Node;
+				UEdGraphNode_Comment* Comment = Cast<UEdGraphNode_Comment>(NodesById.FindRef(Id));
+				if (!Comment || !Node.Wraps.IsSet() || Node.Layout.IsSet()) continue;
+
+				TArray<UEdGraphNode*> Wrapped;
+				bool bMoved = CommentsToFit.Contains(Id) || Comments.Contains(Comment);
+				for (const FString& WrappedId : Node.Wraps.GetValue())
+				{
+					UEdGraphNode* WrappedNode = NodesById.FindRef(WrappedId);
+					if (!WrappedNode) continue;
+					Wrapped.Add(WrappedNode);
+					bMoved |= Placed.Contains(WrappedNode);
+				}
+
+				Comments.Remove(Comment);
+				if (bMoved && Wrapped.Num() > 0) FJointGraphArranger::FitCommentAround(Comment, Wrapped);
+			}
 
 			for (UEdGraphNode_Comment* Comment : Comments)
 			{
@@ -1471,8 +1573,33 @@ namespace JointTextApplierHelpers
 		 * Import every value into temporary objects of the same classes and check the attachment rules of the fragments,
 		 * so the property errors (names, types, enums, tags, references) and the attachment errors are reported before the manager is touched - on a dry run too.
 		 */
+		/** The nodes a comment box wraps: top level nodes of its own graph, not comments. */
+		void ValidateWraps()
+		{
+			for (const FString& Id : TextOrder)
+			{
+				const FNodeInfo& Info = TextInfoById[Id];
+				if (!Info.Node->Wraps.IsSet()) continue;
+
+				for (const FString& Wrapped : Info.Node->Wraps.GetValue())
+				{
+					const FNodeInfo* WrappedInfo = TextInfoById.Find(Wrapped);
+					if (!WrappedInfo)
+					{
+						Error(FString::Printf(TEXT("[%s] wraps [%s], which the document doesn't have."), *Id, *Wrapped));
+					}
+					else if (WrappedInfo->GraphId != Info.GraphId || !WrappedInfo->ParentId.IsEmpty() || WrappedInfo->Node->Kind == JointTextNodeKind::Comment)
+					{
+						Error(FString::Printf(TEXT("[%s] wraps [%s]: a comment box wraps top level nodes of its own graph, not fragments or comments."), *Id, *Wrapped));
+					}
+				}
+			}
+		}
+
 		void ValidateValues()
 		{
+			ValidateWraps();
+
 			TMap<FString, UObject*> Instances;
 			TArray<UObject*> Temporaries;
 

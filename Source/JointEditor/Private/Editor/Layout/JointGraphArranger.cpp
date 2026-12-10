@@ -9,6 +9,8 @@
 #include "ScopedTransaction.h"
 #include "SGraphPanel.h"
 #include "GraphNode/SJointGraphNodeBase.h"
+#include "JointEditorFunctionLibrary.h"
+#include "JointEdGraphSchemaActions.h"
 #include "Node/JointEdGraphNode_Connector.h"
 #include "Node/JointEdGraphNode_Reroute.h"
 
@@ -124,7 +126,7 @@ namespace JointGraphArrangerHelpers
 		{
 			for (UEdGraphNode* Node : Graph->Nodes)
 			{
-				if (!Node || Node->IsA<UEdGraphNode_Comment>()) continue;
+				if (!Node || Node->IsA<UEdGraphNode_Comment>() || FJointGraphArranger::IsLayoutReroute(Node)) continue;
 				if (Only && !Only->Contains(Node)) continue;
 
 				bool bEstimated = false;
@@ -151,9 +153,11 @@ namespace JointGraphArrangerHelpers
 			{
 				if (!Pin || Pin->Direction != EGPD_Output) continue;
 
-				for (const UEdGraphPin* Linked : Pin->LinkedTo)
+				for (UEdGraphPin* Linked : Pin->LinkedTo)
 				{
-					const int32 To = Linked ? Find(GetTopNode(Linked->GetOwningNodeUnchecked())) : INDEX_NONE;
+					//Through the layout's reroutes, to the node the link goes to.
+					const UEdGraphPin* End = Linked ? FJointGraphArranger::FollowRoute(Linked) : nullptr;
+					const int32 To = End ? Find(GetTopNode(End->GetOwningNodeUnchecked())) : INDEX_NONE;
 					if (To != INDEX_NONE && To != From) Edges.Emplace(From, To);
 				}
 			}
@@ -225,6 +229,25 @@ namespace JointGraphArrangerHelpers
 
 		ApplyPositions(Collected, Placed);
 		return Placed;
+	}
+
+	UEdGraphPin* FindPin(UEdGraphNode* Node, const EEdGraphPinDirection Direction)
+	{
+		if (!Node) return nullptr;
+		for (UEdGraphPin* Pin : Node->Pins)
+		{
+			if (Pin && Pin->Direction == Direction) return Pin;
+		}
+		return nullptr;
+	}
+
+	/** A reroute is drawn as a point: its position is that far from the point of the route. */
+	const FVector2D RerouteHalfSize(10, 10);
+
+	/** Where a link leaves (the right edge) or enters (the left edge) a node's box: a row down, or the middle of a small box. */
+	FVector2D LinkPoint(const FJointLayoutItem& Item, const bool bLeave)
+	{
+		return FVector2D(bLeave ? Item.Right() : Item.Position.X, Item.Position.Y + FMath::Min(Item.Size.Y / 2, 40.0));
 	}
 
 	/** Comment boxes and the nodes inside them, to make the boxes follow the nodes after an arrange. */
@@ -411,6 +434,7 @@ int32 FJointGraphArranger::ArrangeNodes(UEdGraph* Graph, const TArray<UEdGraphNo
 
 	ApplyPositions(Collected, All);
 	FitComments(CommentContents, Collected);
+	RouteLinks(Graph, Collected.Nodes);
 
 	Graph->NotifyGraphChanged();
 	return Collected.Nodes.Num();
@@ -461,6 +485,25 @@ bool FJointGraphArranger::ResolveEstimatedSizes(UEdGraph* Graph)
 	const FScopedTransaction Transaction(LOCTEXT("ResolveEstimates", "Fit and Place Nodes by Their Content"));
 	JointGraph->Modify();
 
+	//The comment boxes follow the nodes in them (the nodes' corners: their estimated boxes may stick out of the comment).
+	TMap<UEdGraphNode_Comment*, TArray<UEdGraphNode*>> CommentContents;
+	for (UEdGraphNode* Node : Graph->Nodes)
+	{
+		UEdGraphNode_Comment* Comment = Cast<UEdGraphNode_Comment>(Node);
+		if (!Comment) continue;
+
+		const FBox2D Box(FVector2D(Comment->NodePosX, Comment->NodePosY), FVector2D(Comment->NodePosX + Comment->NodeWidth, Comment->NodePosY + Comment->NodeHeight));
+		TArray<UEdGraphNode*> Inside;
+		bool bMoves = false;
+		for (UEdGraphNode* Other : Graph->Nodes)
+		{
+			if (!Other || Other->IsA<UEdGraphNode_Comment>() || IsLayoutReroute(Other) || !Box.IsInside(FVector2D(Other->NodePosX, Other->NodePosY))) continue;
+			Inside.Add(Other);
+			bMoves |= ToPlace.Contains(Other) || ToFit.Contains(Other);
+		}
+		if (bMoves) CommentContents.Add(Comment, Inside);
+	}
+
 	//Also forgets the nodes that were deleted since.
 	JointGraph->NodesWithEstimatedSize.Reset();
 	FitNodeSizes(Graph, ToFit, false);
@@ -471,6 +514,12 @@ bool FJointGraphArranger::ResolveEstimatedSizes(UEdGraph* Graph)
 		FCollected Collected(Graph, nullptr);
 		PlaceSet(Graph, Collected, ToPlace, GetDefaultSettings());
 	}
+
+	for (const TPair<UEdGraphNode_Comment*, TArray<UEdGraphNode*>>& Pair : CommentContents) FitCommentAround(Pair.Key, Pair.Value);
+
+	TArray<UEdGraphNode*> Moved = ToPlace.Array();
+	for (UEdGraphNode* Node : ToFit) Moved.AddUnique(Node);
+	RouteLinks(Graph, Moved);
 
 	Graph->NotifyGraphChanged();
 	return true;
@@ -493,6 +542,246 @@ void FJointGraphArranger::WatchGraphEditor(UEdGraph* Graph, const TSharedRef<SGr
 	}
 
 	ScheduleResolve(Graph);
+}
+
+bool FJointGraphArranger::IsLayoutReroute(const UEdGraphNode* Node)
+{
+	const UJointEdGraphNode_Reroute* Reroute = Cast<UJointEdGraphNode_Reroute>(Node);
+	return Reroute && Reroute->bPlacedByLayout;
+}
+
+UEdGraphPin* FJointGraphArranger::FollowRoute(UEdGraphPin* LinkedPin, TArray<UEdGraphNode*>* OutReroutes)
+{
+	using namespace JointGraphArrangerHelpers;
+
+	UEdGraphPin* Pin = LinkedPin;
+	TSet<UEdGraphNode*> Seen;
+
+	while (Pin && IsLayoutReroute(Pin->GetOwningNodeUnchecked()))
+	{
+		UEdGraphNode* Reroute = Pin->GetOwningNodeUnchecked();
+		if (Seen.Contains(Reroute)) return nullptr;
+		Seen.Add(Reroute);
+		if (OutReroutes) OutReroutes->Add(Reroute);
+
+		const UEdGraphPin* Out = FindPin(Reroute, EGPD_Output);
+		if (!Out || Out->LinkedTo.Num() != 1) return nullptr;
+		Pin = Out->LinkedTo[0];
+	}
+
+	return Pin;
+}
+
+bool FJointGraphArranger::AreLinked(UEdGraphPin* From, UEdGraphPin* To)
+{
+	if (!From || !To) return false;
+
+	for (UEdGraphPin* Linked : From->LinkedTo)
+	{
+		if (FollowRoute(Linked) == To) return true;
+	}
+	return false;
+}
+
+bool FJointGraphArranger::BreakLink(UEdGraphPin* From, UEdGraphPin* To)
+{
+	if (!From || !To) return false;
+
+	for (UEdGraphPin* Linked : TArray<UEdGraphPin*>(From->LinkedTo))
+	{
+		if (FollowRoute(Linked) != To) continue;
+
+		UEdGraphNode* FromNode = From->GetOwningNode();
+		UEdGraphNode* LinkedNode = Linked->GetOwningNode();
+		FromNode->Modify();
+		LinkedNode->Modify();
+		From->BreakLinkTo(Linked);
+		FromNode->NodeConnectionListChanged();
+		LinkedNode->NodeConnectionListChanged();
+
+		//A reroute of the route that no other link goes through has no link in now.
+		if (LinkedNode != To->GetOwningNode()) RemoveLooseReroutes(FromNode->GetGraph());
+		return true;
+	}
+
+	return false;
+}
+
+bool FJointGraphArranger::SetRoute(UEdGraphPin* From, UEdGraphPin* To, const TArray<FVector2D>& Points)
+{
+	using namespace JointGraphArrangerHelpers;
+
+	if (!From || !To) return false;
+	UEdGraph* Graph = From->GetOwningNode()->GetGraph();
+
+	//The same route already: nothing to do.
+	TArray<UEdGraphNode*> Current;
+	for (UEdGraphPin* Linked : From->LinkedTo)
+	{
+		TArray<UEdGraphNode*> Reroutes;
+		if (FollowRoute(Linked, &Reroutes) != To) continue;
+
+		bool bSame = Reroutes.Num() == Points.Num();
+		for (int32 Index = 0; bSame && Index < Points.Num(); ++Index)
+		{
+			bSame = FMath::RoundToInt(Points[Index].X) == Reroutes[Index]->NodePosX && FMath::RoundToInt(Points[Index].Y) == Reroutes[Index]->NodePosY;
+		}
+		if (bSame) return true;
+	}
+
+	BreakLink(From, To);
+
+	//From the end back: a reroute learns the nodes after it when it is linked (UJointEdGraphNode_Reroute::NodeConnectionListChanged).
+	UEdGraphPin* Next = To;
+	bool bRouted = true;
+	for (int32 Index = Points.Num() - 1; Index >= 0 && bRouted; --Index)
+	{
+		UJointEdGraphNode_Reroute* Reroute = FJointSchemaAction_NewNode::SpawnNode<UJointEdGraphNode_Reroute>(Graph, nullptr, Points[Index], false);
+		if (!Reroute)
+		{
+			bRouted = false;
+			break;
+		}
+
+		//As the schema's own reroutes (UJointEdGraphSchema::OnPinConnectionDoubleCicked): the pins are made from the pin data.
+		Reroute->UpdatePins();
+		Reroute->bPlacedByLayout = true;
+		Reroute->NodePosX = FMath::RoundToInt(Points[Index].X);
+		Reroute->NodePosY = FMath::RoundToInt(Points[Index].Y);
+
+		UEdGraphPin* In = FindPin(Reroute, EGPD_Input);
+		UEdGraphPin* Out = FindPin(Reroute, EGPD_Output);
+		bRouted = In && Out && UJointEditorFunctionLibrary::TryMakeConnectionBetweenPins(Out, Next);
+		Next = In;
+	}
+
+	if (bRouted && UJointEditorFunctionLibrary::TryMakeConnectionBetweenPins(From, Next)) return true;
+
+	//No route: the link stays, straight.
+	RemoveLooseReroutes(Graph);
+	return UJointEditorFunctionLibrary::TryMakeConnectionBetweenPins(From, To) && Points.Num() == 0;
+}
+
+void FJointGraphArranger::RouteLinks(UEdGraph* Graph, const TArray<UEdGraphNode*>& Nodes, const TSet<const UEdGraphPin*>& KeepRoutes)
+{
+	using namespace JointGraphArrangerHelpers;
+
+	if (!Graph || Nodes.Num() == 0) return;
+
+	TSet<UEdGraphNode*> Tops;
+	for (UEdGraphNode* Node : Nodes)
+	{
+		if (Node && !Node->IsA<UEdGraphNode_Comment>() && !IsLayoutReroute(Node)) Tops.Add(GetTopNode(Node));
+	}
+
+	const FCollected Collected(Graph, nullptr);
+	const FJointLayoutSettings Settings = GetDefaultSettings();
+
+	struct FRoute
+	{
+		UEdGraphPin* From;
+		UEdGraphPin* To;
+		TArray<FVector2D> Points;
+	};
+	TArray<FRoute> Routes;
+
+	const auto AddRoutes = [&](const int32 FromIndex, UEdGraphNode* Node)
+	{
+		for (UEdGraphPin* Pin : Node->Pins)
+		{
+			if (!Pin || Pin->Direction != EGPD_Output || KeepRoutes.Contains(Pin)) continue;
+
+			for (UEdGraphPin* Linked : Pin->LinkedTo)
+			{
+				TArray<UEdGraphNode*> Reroutes;
+				UEdGraphPin* End = FollowRoute(Linked, &Reroutes);
+				const int32 ToIndex = End ? Collected.Find(GetTopNode(End->GetOwningNode())) : INDEX_NONE;
+				if (ToIndex == INDEX_NONE) continue;
+				if (!Tops.Contains(Collected.Nodes[FromIndex]) && !Tops.Contains(Collected.Nodes[ToIndex])) continue;
+
+				TArray<FVector2D> Points = FJointGraphLayout::RouteLink(Collected.Items, FromIndex, ToIndex,
+					LinkPoint(Collected.Items[FromIndex], true), LinkPoint(Collected.Items[ToIndex], false), Settings);
+				for (FVector2D& Point : Points) Point -= RerouteHalfSize;
+
+				if (Points.Num() > 0 || Reroutes.Num() > 0) Routes.Add(FRoute{Pin, End, MoveTemp(Points)});
+			}
+		}
+	};
+
+	const TFunction<void(int32, UEdGraphNode*)> AddNodeRoutes = [&](const int32 FromIndex, UEdGraphNode* Node)
+	{
+		AddRoutes(FromIndex, Node);
+		if (const UJointEdGraphNode* JointNode = Cast<UJointEdGraphNode>(Node))
+		{
+			for (UJointEdGraphNode* SubNode : JointNode->SubNodes)
+			{
+				if (SubNode) AddNodeRoutes(FromIndex, SubNode);
+			}
+		}
+	};
+
+	for (int32 Index = 0; Index < Collected.Nodes.Num(); ++Index) AddNodeRoutes(Index, Collected.Nodes[Index]);
+
+	for (const FRoute& Route : Routes) SetRoute(Route.From, Route.To, Route.Points);
+	RemoveLooseReroutes(Graph);
+}
+
+void FJointGraphArranger::RemoveLooseReroutes(UEdGraph* Graph)
+{
+	using namespace JointGraphArrangerHelpers;
+
+	if (!Graph) return;
+
+	for (bool bRemoved = true; bRemoved;)
+	{
+		bRemoved = false;
+		for (UEdGraphNode* Node : TArray<UEdGraphNode*>(Graph->Nodes))
+		{
+			if (!IsLayoutReroute(Node)) continue;
+
+			const UEdGraphPin* In = FindPin(Node, EGPD_Input);
+			const UEdGraphPin* Out = FindPin(Node, EGPD_Output);
+			if (In && Out && In->LinkedTo.Num() > 0 && Out->LinkedTo.Num() > 0) continue;
+
+			bRemoved |= UJointEditorFunctionLibrary::RemoveNode(Node);
+		}
+	}
+}
+
+void FJointGraphArranger::FitCommentAround(UEdGraphNode_Comment* Comment, const TArray<UEdGraphNode*>& Nodes)
+{
+	using namespace JointGraphArrangerHelpers;
+
+	FBox2D Bounds(ForceInit);
+	for (const UEdGraphNode* Node : Nodes)
+	{
+		if (!Node) continue;
+		const FVector2D Position(Node->NodePosX, Node->NodePosY);
+		Bounds += Position;
+		Bounds += Position + GetNodeSize(Node);
+	}
+	if (!Comment || !Bounds.bIsValid) return;
+
+	Comment->Modify();
+	Comment->SetBounds(FSlateRect(Bounds.Min.X - CommentPadding, Bounds.Min.Y - CommentTitleHeight, Bounds.Max.X + CommentPadding, Bounds.Max.Y + CommentPadding));
+}
+
+TArray<UEdGraphNode*> FJointGraphArranger::GetNodesInComment(const UEdGraphNode_Comment* Comment)
+{
+	TArray<UEdGraphNode*> Inside;
+	if (!Comment || !Comment->GetGraph()) return Inside;
+
+	const FBox2D Box(FVector2D(Comment->NodePosX, Comment->NodePosY), FVector2D(Comment->NodePosX + Comment->NodeWidth, Comment->NodePosY + Comment->NodeHeight));
+
+	for (UEdGraphNode* Node : Comment->GetGraph()->Nodes)
+	{
+		if (!Node || Node->IsA<UEdGraphNode_Comment>() || IsLayoutReroute(Node)) continue;
+
+		const FVector2D Position(Node->NodePosX, Node->NodePosY);
+		if (Box.IsInside(Position) && Box.IsInside(Position + GetNodeSize(Node))) Inside.Add(Node);
+	}
+
+	return Inside;
 }
 
 #undef LOCTEXT_NAMESPACE

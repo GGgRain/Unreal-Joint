@@ -60,6 +60,12 @@ namespace JointTextDocumentHelpers
 			Object->SetObjectField(TEXT("pins"), Pins);
 		}
 		if (!Node.Comment.IsEmpty()) Object->SetStringField(TEXT("comment"), Node.Comment);
+		if (Node.Wraps.IsSet())
+		{
+			TArray<TSharedPtr<FJsonValue>> Ids;
+			for (const FString& Id : Node.Wraps.GetValue()) Ids.Add(MakeShared<FJsonValueString>(Id));
+			Object->SetArrayField(TEXT("wraps"), Ids);
+		}
 		if (HasValues(Node.Props)) Object->SetObjectField(TEXT("props"), Node.Props);
 		if (HasValues(Node.Ed)) Object->SetObjectField(TEXT("ed"), Node.Ed);
 		if (Node.Layout.IsSet()) Object->SetObjectField(TEXT("layout"), LayoutToJson(Node.Layout.GetValue()));
@@ -86,6 +92,18 @@ namespace JointTextDocumentHelpers
 		Object->SetStringField(TEXT("fromPin"), Link.FromPin);
 		Object->SetStringField(TEXT("to"), Link.To);
 		Object->SetStringField(TEXT("toPin"), Link.ToPin);
+
+		if (Link.Via.IsSet())
+		{
+			TArray<TSharedPtr<FJsonValue>> Points;
+			for (const FVector2D& Point : Link.Via.GetValue())
+			{
+				TArray<TSharedPtr<FJsonValue>> Pair = {FJointPropertyCodec::MakeNumberValue(Point.X), FJointPropertyCodec::MakeNumberValue(Point.Y)};
+				Points.Add(MakeShared<FJsonValueArray>(Pair));
+			}
+			Object->SetArrayField(TEXT("via"), Points);
+		}
+
 		return Object;
 	}
 

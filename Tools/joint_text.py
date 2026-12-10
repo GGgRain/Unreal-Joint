@@ -34,8 +34,9 @@ ROOT_GRAPH_ID = "root"
 
 DOCUMENT_FIELDS = {"format", "version", "asset", "props", "graphs"}
 GRAPH_FIELDS = {"id", "nodes", "links"}
-NODE_FIELDS = {"id", "kind", "class", "guid", "edClass", "graph", "tunnel", "pins", "comment", "props", "ed", "layout", "fragments"}
-LINK_FIELDS = {"from", "fromPin", "to", "toPin"}
+NODE_FIELDS = {"id", "kind", "class", "guid", "edClass", "graph", "tunnel", "pins", "comment", "wraps", "props", "ed", "layout", "fragments"}
+LINK_FIELDS = {"from", "fromPin", "to", "toPin", "via"}
+LINK_REQUIRED = ("from", "fromPin", "to", "toPin")
 LAYOUT_FIELDS = {"x", "y", "w", "h"}
 KINDS = {"node", "manager", "connector", "reroute", "composite", "tunnel", "comment", "unknown"}
 
@@ -175,6 +176,20 @@ class _PrettyWriter:
                 self.out.append(" ")
             self.out.append("true" if value is True else "false" if value is False else "null")
             self.previous = token
+
+
+def deterministic_guid_digits(seed):
+    """The guid FJointPropertyCodec::MakeDeterministicGuid makes from a text, as 32 digits (EGuidFormats::Digits): the MD5 of
+    the UTF-8 text read as four little-endian uint32. Joint derives node guids and text keys this way."""
+    import hashlib
+    digest = hashlib.md5(seed.encode("utf-8")).digest()
+    return "".join("%08X" % int.from_bytes(digest[index:index + 4], "little") for index in range(0, 16, 4))
+
+
+def deterministic_guid(seed):
+    """The same guid as "XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX": the same text always gives the same guid."""
+    digits = deterministic_guid_digits(seed)
+    return "%s-%s-%s-%s-%s" % (digits[:8], digits[8:12], digits[12:16], digits[16:20], digits[20:])
 
 
 def to_canonical_text(document):
@@ -662,7 +677,10 @@ class Validator:
             self.report.error(path, "links must be objects.")
             return
         self.check_fields(link, LINK_FIELDS, path)
-        for field in LINK_FIELDS:
+        via = link.get("via")
+        if via is not None and not (isinstance(via, list) and all(isinstance(point, list) and len(point) == 2 for point in via)):
+            self.report.error(path, "[via] must be points: [x, y].")
+        for field in LINK_REQUIRED:
             if not isinstance(link.get(field), str) or not link.get(field):
                 self.report.error(path, "missing field [%s]." % field)
                 return

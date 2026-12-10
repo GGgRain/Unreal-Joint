@@ -624,6 +624,7 @@ namespace JointPropertyCodecImportHelpers
 			FString Source;
 			FString Namespace;
 			FString Key;
+			bool bNamespaceFromDocument = false;
 
 			const TSharedPtr<FJsonObject>* Object = nullptr;
 
@@ -656,7 +657,7 @@ namespace JointPropertyCodecImportHelpers
 					return true;
 				}
 
-				(*Object)->TryGetStringField(TEXT("ns"), Namespace);
+				bNamespaceFromDocument = (*Object)->TryGetStringField(TEXT("ns"), Namespace);
 				(*Object)->TryGetStringField(TEXT("key"), Key);
 			}
 			else
@@ -677,6 +678,10 @@ namespace JointPropertyCodecImportHelpers
 
 			const bool bKeyFromDocument = !Key.IsEmpty();
 			const FString DerivedKey = FJointPropertyCodec::MakeDeterministicGuid(Context.AssetPath + TEXT("|") + Context.CurrentNodeId + TEXT("|") + Path).ToString(EGuidFormats::Digits);
+
+			//The key the text has, written without a namespace, keeps the text's namespace: writing a text's key into the source
+			//(ex, `"Hello"#KEY` of Joint DSL) changes nothing.
+			if (bKeyFromDocument && !bNamespaceFromDocument && Key == CurrentKey) Namespace = CurrentNamespace;
 
 			if (Key.IsEmpty() && !CurrentKey.IsEmpty())
 			{
