@@ -214,18 +214,30 @@ bool FJointGraphLayoutLoopsTest::RunTest(const FString& Parameters)
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointGraphLayoutSourcesTest, "Joint.Editor.Scripting.Layout.SourcesNearTheirTargets", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
-/** A box nothing links to (the connector a jump comes out of) goes one column left of the box it links to, also on a loop. */
+/**
+ * A box nothing links to (the connector a jump comes out of) goes in a column of its own just left of the box it links to, at the
+ * height of its links (a straight link that crosses nothing), also on a loop. The box it links to follows its other inputs.
+ */
 bool FJointGraphLayoutSourcesTest::RunTest(const FString& Parameters)
 {
 	using namespace JointGraphLayoutTests;
 
 	TArray<FJointLayoutItem> Items;
 	for (int32 Index = 0; Index < 6; ++Index) Items.Emplace(FVector2D::ZeroVector, FVector2D(200, 100));
+	Items[2].Size = FVector2D(200, 400);
 
-	//0 -> 1 -> 2 -> 3, and 4 -> 3: 4 is a source of a box deep in the graph.
+	//0 -> 1 -> 2 (tall) -> 3, and 4 -> 3: 4 is a source of a box deep in the graph.
 	const TArray<FJointLayoutEdge> Edges = {{0, 1}, {1, 2}, {2, 3}, {4, 3}};
-	FJointGraphLayout::Arrange(Items, Edges, FJointLayoutSettings(), 0);
-	TestEqual(TEXT("4 is in the column of 2, just left of 3"), Items[4].Position.X, Items[2].Position.X);
+	const FJointLayoutSettings Settings;
+	FJointGraphLayout::Arrange(Items, Edges, Settings, 0);
+	TestTrue(TEXT("4 is right of 2"), Items[4].Position.X >= Items[2].Right() + Settings.Spacing.X - 0.5f);
+	TestTrue(TEXT("3 is right of 4"), Items[3].Position.X >= Items[4].Right() + Settings.Spacing.X - 0.5f);
+	TestEqual(TEXT("4 is at the height of 3's links"), Items[4].Position.Y + FJointGraphLayout::LinkRow(Items[4]), Items[3].Position.Y + FJointGraphLayout::LinkRow(Items[3]));
+	TestEqual(TEXT("3 follows 2, not 4"), Items[3].Position.Y + Items[3].Size.Y * 0.5f, Items[2].Position.Y + Items[2].Size.Y * 0.5f);
+	TestTrue(TEXT("4's link crosses nothing"), FJointGraphLayout::RouteLink(Items, 4, 3,
+		FVector2D(Items[4].Right(), Items[4].Position.Y + FJointGraphLayout::LinkRow(Items[4])),
+		FVector2D(Items[3].Position.X, Items[3].Position.Y + FJointGraphLayout::LinkRow(Items[3])), Settings).Num() == 0);
+	TestFalse(TEXT("Nothing overlaps (sources)"), AnyOverlap(Items));
 
 	TArray<FJointLayoutItem> Loop;
 	for (int32 Index = 0; Index < 5; ++Index) Loop.Emplace(FVector2D::ZeroVector, FVector2D(200, 100));
@@ -235,6 +247,66 @@ bool FJointGraphLayoutSourcesTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("The connector the loop comes out of is left of where it goes"), Loop[4].Right() < Loop[1].Position.X);
 	TestTrue(TEXT("The connector the loop goes into is right of the last box"), Loop[3].Position.X > Loop[2].Right());
 	TestFalse(TEXT("Nothing overlaps"), AnyOverlap(Loop));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointGraphLayoutGroupsTest, "Joint.Editor.Scripting.Layout.GroupsApart", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+/** Boxes of a column in different groups (comment boxes) are GroupSpacing apart, boxes of one group or of none Spacing apart; also when placed one by one. */
+bool FJointGraphLayoutGroupsTest::RunTest(const FString& Parameters)
+{
+	using namespace JointGraphLayoutTests;
+
+	const FJointLayoutSettings Settings;
+	const TArray<FJointLayoutEdge> Edges = {{0, 1}, {0, 2}, {0, 3}};
+
+	TArray<FJointLayoutItem> Items;
+	for (int32 Index = 0; Index < 4; ++Index) Items.Emplace(FVector2D::ZeroVector, FVector2D(200, 100));
+	Items[1].Group = 0;
+	Items[2].Group = 1;
+	Items[3].Group = 1;
+	FJointGraphLayout::Arrange(Items, Edges, Settings, 0);
+
+	TArray<FJointLayoutItem> Column = {Items[1], Items[2], Items[3]};
+	Column.Sort([](const FJointLayoutItem& A, const FJointLayoutItem& B) { return A.Position.Y < B.Position.Y; });
+	for (int32 Index = 1; Index < Column.Num(); ++Index)
+	{
+		const float Gap = Column[Index].Position.Y - Column[Index - 1].Bottom();
+		const float Expected = Column[Index].Group != Column[Index - 1].Group ? Settings.GroupSpacing : Settings.Spacing.Y;
+		TestTrue(*FString::Printf(TEXT("Gap %d is %.0f, at least %.0f"), Index, Gap, Expected), Gap >= Expected - 0.5f);
+	}
+
+	//Groups over two columns: 1 -> 2 (tall) and 3 -> 4. The boxes of the groups don't overlap, also where the tall box is.
+	TArray<FJointLayoutItem> Wide;
+	for (int32 Index = 0; Index < 5; ++Index) Wide.Emplace(FVector2D::ZeroVector, FVector2D(200, 100));
+	Wide[2].Size = FVector2D(200, 500);
+	Wide[1].Group = Wide[2].Group = 0;
+	Wide[3].Group = Wide[4].Group = 1;
+	FJointGraphLayout::Arrange(Wide, {{0, 1}, {1, 2}, {0, 3}, {3, 4}}, Settings, 0);
+
+	FBox2D First(ForceInit);
+	FBox2D Second(ForceInit);
+	for (int32 Index = 1; Index < 5; ++Index)
+	{
+		FBox2D& Box = Wide[Index].Group == 0 ? First : Second;
+		Box += Wide[Index].Position;
+		Box += Wide[Index].Position + Wide[Index].Size;
+	}
+	const bool bFirstAbove = First.Min.Y <= Second.Min.Y;
+	const float Between = bFirstAbove ? Second.Min.Y - First.Max.Y : First.Min.Y - Second.Max.Y;
+	TestTrue(*FString::Printf(TEXT("The groups are %.0f apart, at least the group spacing"), Between), Between >= Settings.GroupSpacing - 0.5f);
+	TestFalse(TEXT("Nothing overlaps (groups)"), AnyOverlap(Wide));
+
+	//Placed one by one: 2 (another group) goes below 1 with the group spacing.
+	TArray<FJointLayoutItem> Movable = {
+		FJointLayoutItem(FVector2D(0, 0), FVector2D(200, 100), false),
+		FJointLayoutItem(FVector2D(320, 0), FVector2D(200, 100), false),
+		FJointLayoutItem(FVector2D::ZeroVector, FVector2D(200, 100)),
+	};
+	Movable[1].Group = 0;
+	Movable[2].Group = 1;
+	FJointGraphLayout::PlaceMovable(Movable, {{0, 1}, {0, 2}}, Settings);
+	TestTrue(TEXT("2 went below 1 with the group spacing"), Movable[2].Position.Y >= Movable[1].Bottom() + Settings.GroupSpacing - 0.5f);
 	return true;
 }
 
@@ -346,6 +418,22 @@ bool FJointGraphLayoutApplyTest::RunTest(const FString& Parameters)
 	Boxes.GenerateValueArray(Items);
 	TestFalse(TEXT("d overlaps nothing"), AnyOverlap(Items));
 
+	//A comment box around a and tall, with tall smaller than its content: Arrange enlarges tall, and the box keeps both.
+	UJointEdGraphNode* Tall = nullptr;
+	TArray<UEdGraphNode*> Wrapped;
+	for (UEdGraphNode* EdNode : Graph->Nodes)
+	{
+		const FString Id = EdNode ? Graph->FindNodeTextId(EdNode->NodeGuid) : FString();
+		if (Id == TEXT("tall")) Tall = Cast<UJointEdGraphNode>(EdNode);
+		if (Id == TEXT("a") || Id == TEXT("tall")) Wrapped.Add(EdNode);
+	}
+	if (Tall && Tall->GetUseFixedNodeSize()) Tall->ResizeNode(Tall->GetNodeMinimumSize());
+
+	UEdGraphNode_Comment* Comment = NewObject<UEdGraphNode_Comment>(Graph);
+	Comment->CreateNewGuid();
+	Graph->AddNode(Comment, false, false);
+	FJointGraphArranger::FitCommentAround(Comment, Wrapped);
+
 	//Arrange Nodes moves them all, and the manager stays.
 	const FVector2D ManagerPosition = Boxes[TEXT("manager")].Position;
 	TestTrue(TEXT("Arrange"), UJointScriptingLibrary::ArrangeNodes(Manager).bSucceeded);
@@ -354,6 +442,13 @@ bool FJointGraphLayoutApplyTest::RunTest(const FString& Parameters)
 	Items.Reset();
 	Boxes.GenerateValueArray(Items);
 	TestFalse(TEXT("Arranged nodes overlap nothing"), AnyOverlap(Items));
+
+	const TArray<UEdGraphNode*> Inside = FJointGraphArranger::GetNodesInComment(Comment);
+	for (UEdGraphNode* EdNode : Wrapped)
+	{
+		TestTrue(*FString::Printf(TEXT("%s is still in the comment box"), *Graph->FindNodeTextId(EdNode->NodeGuid)), Inside.Contains(EdNode));
+	}
+	TestEqual(TEXT("The comment box has only its nodes"), Inside.Num(), Wrapped.Num());
 
 	DestroyManager(Manager);
 	return true;
@@ -400,19 +495,25 @@ bool FJointGraphLayoutEstimateTest::RunTest(const FString& Parameters)
 	FJointGraphArranger::GetNodeSize(ById[TEXT("plain")], &bEstimated);
 	TestTrue(TEXT("No graph editor: estimated"), bEstimated);
 
-	//Arrange makes a node at least as large as its content, and keeps a larger size the user chose.
+	//Arrange makes a node whose size is an estimate at least as large as its content, and keeps a larger size the user chose. Without a
+	//graph editor, a size that isn't an estimate (an editor measured it, or the user set it) stays: the estimate is rougher.
 	UJointEdGraphNode* Small = Cast<UJointEdGraphNode>(ById[TEXT("five")]);
 	UJointEdGraphNode* Large = Cast<UJointEdGraphNode>(ById[TEXT("two")]);
-	if (Small && Large && Small->GetUseFixedNodeSize() && Large->GetUseFixedNodeSize())
+	UJointEdGraphNode* Measured = Cast<UJointEdGraphNode>(ById[TEXT("plain")]);
+	if (Small && Large && Measured && Small->GetUseFixedNodeSize() && Large->GetUseFixedNodeSize() && Measured->GetUseFixedNodeSize())
 	{
 		Small->ResizeNode(FVector2D(100, 100));
 		Large->ResizeNode(FVector2D(900, 900));
+		Measured->ResizeNode(Measured->GetNodeMinimumSize());
+		const FVector2D MeasuredSize = Measured->GetSize();
 		Graph->NodesWithEstimatedSize.Reset();
+		Graph->NodesWithEstimatedSize.Add(Small->NodeGuid);
 
 		FJointGraphArranger::ArrangeNodes(Graph);
 
 		TestTrue(TEXT("A node smaller than its content is enlarged"), Small->GetSize().X >= Five.X - 0.5 && Small->GetSize().Y >= Five.Y - 0.5);
 		TestEqual(TEXT("A node larger than its content keeps its size"), Large->GetSize(), FVector2D(900, 900));
+		TestEqual(TEXT("A size that isn't an estimate stays"), Measured->GetSize(), MeasuredSize);
 		TestTrue(TEXT("The enlarged node is recorded with an estimated size"), Graph->NodesWithEstimatedSize.Contains(Small->NodeGuid));
 		TestFalse(TEXT("The kept one isn't"), Graph->NodesWithEstimatedSize.Contains(Large->NodeGuid));
 	}

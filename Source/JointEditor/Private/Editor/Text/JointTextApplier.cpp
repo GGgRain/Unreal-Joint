@@ -1503,7 +1503,23 @@ namespace JointTextApplierHelpers
 				else NodesByGraph.FindOrAdd(EdNode->GetGraph()).Add(EdNode);
 			}
 
-			for (const TPair<UEdGraph*, TArray<UEdGraphNode*>>& Pair : NodesByGraph) FJointGraphArranger::PlaceNewNodes(Pair.Key, Pair.Value);
+			//The comment boxes the document wraps nodes in: the nodes of different boxes go further apart, so the boxes don't overlap.
+			TMap<const UEdGraphNode*, int32> Groups;
+			int32 Group = 0;
+			for (const FString& Id : TextOrder)
+			{
+				const FJointTextNode& Node = *TextInfoById[Id].Node;
+				if (!Node.Wraps.IsSet()) continue;
+
+				for (const FString& WrappedId : Node.Wraps.GetValue())
+				{
+					const UEdGraphNode* WrappedNode = NodesById.FindRef(WrappedId);
+					if (WrappedNode && !Groups.Contains(WrappedNode)) Groups.Add(WrappedNode, Group);
+				}
+				++Group;
+			}
+
+			for (const TPair<UEdGraph*, TArray<UEdGraphNode*>>& Pair : NodesByGraph) FJointGraphArranger::PlaceNewNodes(Pair.Key, Pair.Value, FJointGraphArranger::GetDefaultSettings(), &Groups);
 
 			//The links of the placed nodes go around the other nodes, but for the links whose points the document gives.
 			TSet<const UEdGraphPin*> KeepRoutes;

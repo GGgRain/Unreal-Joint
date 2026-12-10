@@ -51,8 +51,11 @@ public:
 	/**
 	 * Place new nodes (ex, nodes an apply made without a layout) and keep the others: right of a node that links to them, where they
 	 * overlap nothing. A graph whose other nodes are only its entry is arranged as a whole. Called inside the caller's undo step.
+	 * @param Groups The comment box of each node that will be in one (ex, the wraps of a document), by any number: nodes of different
+	 * boxes are placed further apart, so the boxes don't overlap. Without it, the comment boxes the nodes are in now.
 	 */
-	static void PlaceNewNodes(UEdGraph* Graph, const TArray<UEdGraphNode*>& NewNodes, const FJointLayoutSettings& Settings = GetDefaultSettings());
+	static void PlaceNewNodes(UEdGraph* Graph, const TArray<UEdGraphNode*>& NewNodes, const FJointLayoutSettings& Settings = GetDefaultSettings(),
+		const TMap<const UEdGraphNode*, int32>* Groups = nullptr);
 
 	/**
 	 * Fit and place again the nodes recorded with an estimated size, now that an open graph editor measures them.

@@ -26,6 +26,9 @@ namespace JointGraphArrangerHelpers
 	constexpr float EstimatedFragmentGap = 8;
 	constexpr float EstimatedFragmentPadding = 16;
 
+	/** The width at which an estimate wraps the fragments of a horizontal fragment box to the next row: two fragments. */
+	constexpr float EstimatedRowWidth = 2 * 240 + EstimatedFragmentGap;
+
 	/** Around the nodes of a comment box: the sides, and the title above them. */
 	constexpr float CommentPadding = 30;
 	constexpr float CommentTitleHeight = 70;
@@ -51,6 +54,16 @@ namespace JointGraphArrangerHelpers
 		FVector2D Children = FVector2D::ZeroVector;
 		int32 Count = 0;
 
+		//A horizontal fragment box wraps its fragments in rows (a wrap box), not one long row.
+		FVector2D Row = FVector2D::ZeroVector;
+		const auto EndRow = [&Children, &Row]()
+		{
+			if (Row.X <= 0) return;
+			Children.X = FMath::Max(Children.X, Row.X);
+			Children.Y += (Children.Y > 0 ? EstimatedFragmentGap : 0) + Row.Y;
+			Row = FVector2D::ZeroVector;
+		};
+
 		for (UJointEdGraphNode* SubNode : Node->SubNodes)
 		{
 			if (!SubNode) continue;
@@ -58,20 +71,21 @@ namespace JointGraphArrangerHelpers
 			const FVector2D Size = EstimateJointNode(SubNode, false);
 			if (bHorizontal)
 			{
-				Children.X += Size.X;
-				Children.Y = FMath::Max(Children.Y, Size.Y);
+				if (Row.X > 0 && Row.X + EstimatedFragmentGap + Size.X > EstimatedRowWidth) EndRow();
+				Row.X += (Row.X > 0 ? EstimatedFragmentGap : 0) + Size.X;
+				Row.Y = FMath::Max(Row.Y, Size.Y);
 			}
 			else
 			{
-				Children.Y += Size.Y;
+				Children.Y += (Count > 0 ? EstimatedFragmentGap : 0) + Size.Y;
 				Children.X = FMath::Max(Children.X, Size.X);
 			}
 			++Count;
 		}
+		EndRow();
 
 		if (Count == 0) return Base;
 
-		(bHorizontal ? Children.X : Children.Y) += EstimatedFragmentGap * (Count - 1);
 		return FVector2D(FMath::Max(Base.X, Children.X + EstimatedFragmentPadding * 2), Base.Y + Children.Y + EstimatedFragmentPadding);
 	}
 
@@ -122,7 +136,7 @@ namespace JointGraphArrangerHelpers
 		TArray<FJointLayoutEdge> Edges;
 		TMap<UEdGraphNode*, int32> IndexOf;
 
-		FCollected(UEdGraph* Graph, const TSet<UEdGraphNode*>* Only)
+		FCollected(UEdGraph* Graph, const TSet<UEdGraphNode*>* Only, const TMap<const UEdGraphNode*, int32>* Groups = nullptr)
 		{
 			for (UEdGraphNode* Node : Graph->Nodes)
 			{
@@ -132,6 +146,7 @@ namespace JointGraphArrangerHelpers
 				bool bEstimated = false;
 				IndexOf.Add(Node, Nodes.Add(Node));
 				Items.Emplace(FVector2D(Node->NodePosX, Node->NodePosY), FJointGraphArranger::GetNodeSize(Node, &bEstimated));
+				if (const int32* Group = Groups ? Groups->Find(Node) : nullptr) Items.Last().Group = *Group;
 				Estimated.Add(bEstimated);
 			}
 
@@ -247,47 +262,38 @@ namespace JointGraphArrangerHelpers
 	/** Where a link leaves (the right edge) or enters (the left edge) a node's box: a row down, or the middle of a small box. */
 	FVector2D LinkPoint(const FJointLayoutItem& Item, const bool bLeave)
 	{
-		return FVector2D(bLeave ? Item.Right() : Item.Position.X, Item.Position.Y + FMath::Min(Item.Size.Y / 2, 40.0));
+		return FVector2D(bLeave ? Item.Right() : Item.Position.X, Item.Position.Y + FJointGraphLayout::LinkRow(Item));
 	}
 
-	/** Comment boxes and the nodes inside them, to make the boxes follow the nodes after an arrange. */
-	TMap<UEdGraphNode_Comment*, TArray<int32>> FindCommentContents(UEdGraph* Graph, const FCollected& Collected)
+	/** The comment boxes of a graph and the nodes inside them (FJointGraphArranger::GetNodesInComment), to make the boxes follow the nodes. */
+	TMap<UEdGraphNode_Comment*, TArray<UEdGraphNode*>> FindCommentContents(UEdGraph* Graph)
 	{
-		TMap<UEdGraphNode_Comment*, TArray<int32>> Contents;
-
+		TMap<UEdGraphNode_Comment*, TArray<UEdGraphNode*>> Contents;
 		for (UEdGraphNode* Node : Graph->Nodes)
 		{
 			UEdGraphNode_Comment* Comment = Cast<UEdGraphNode_Comment>(Node);
 			if (!Comment) continue;
 
-			const FBox2D Box(FVector2D(Comment->NodePosX, Comment->NodePosY), FVector2D(Comment->NodePosX + Comment->NodeWidth, Comment->NodePosY + Comment->NodeHeight));
-
-			for (int32 Index = 0; Index < Collected.Items.Num(); ++Index)
-			{
-				const FJointLayoutItem& Item = Collected.Items[Index];
-				if (Box.IsInside(Item.Position) && Box.IsInside(Item.Position + Item.Size)) Contents.FindOrAdd(Comment).Add(Index);
-			}
+			TArray<UEdGraphNode*> Inside = FJointGraphArranger::GetNodesInComment(Comment);
+			if (Inside.Num() > 0) Contents.Add(Comment, MoveTemp(Inside));
 		}
-
 		return Contents;
 	}
 
-	void FitComments(const TMap<UEdGraphNode_Comment*, TArray<int32>>& Contents, const FCollected& Collected)
+	/** A group for the nodes of each comment box (the layout keeps the boxes apart). A node in two boxes is in the first. */
+	TMap<const UEdGraphNode*, int32> GroupsOf(const TMap<UEdGraphNode_Comment*, TArray<UEdGraphNode*>>& Contents)
 	{
-		for (const TPair<UEdGraphNode_Comment*, TArray<int32>>& Pair : Contents)
+		TMap<const UEdGraphNode*, int32> Groups;
+		int32 Group = 0;
+		for (const TPair<UEdGraphNode_Comment*, TArray<UEdGraphNode*>>& Pair : Contents)
 		{
-			FBox2D Bounds(ForceInit);
-			for (const int32 Index : Pair.Value)
+			for (const UEdGraphNode* Node : Pair.Value)
 			{
-				Bounds += Collected.Items[Index].Position;
-				Bounds += Collected.Items[Index].Position + Collected.Items[Index].Size;
+				if (!Groups.Contains(Node)) Groups.Add(Node, Group);
 			}
-
-			Pair.Key->Modify();
-			Pair.Key->SetBounds(FSlateRect(
-				Bounds.Min.X - CommentPadding, Bounds.Min.Y - CommentTitleHeight,
-				Bounds.Max.X + CommentPadding, Bounds.Max.Y + CommentPadding));
+			++Group;
 		}
+		return Groups;
 	}
 
 	bool HasEstimates(const UEdGraph* Graph)
@@ -383,6 +389,9 @@ void FJointGraphArranger::FitNodeSizes(UEdGraph* Graph, const TArray<UEdGraphNod
 		//The content's size from the widget, else an estimate.
 		const TSharedPtr<SGraphNode> Widget = GetWidget(FixedNode);
 		const bool bEstimated = !Widget.IsValid();
+
+		//An estimate doesn't enlarge a node whose size was measured (an editor fitted it) or set by hand: the estimate is rougher.
+		if (bEstimated && bExpandOnly && !IsRecorded(FixedNode, &UJointEdGraph::NodesWithEstimatedSize)) continue;
 		const FVector2D Content = bEstimated ? EstimateJointNode(FixedNode, true) : StaticCastSharedPtr<SJointGraphNodeBase>(Widget)->ComputeContentSize();
 
 		const FVector2D Current = FixedNode->GetSize();
@@ -414,6 +423,9 @@ int32 FJointGraphArranger::ArrangeNodes(UEdGraph* Graph, const TArray<UEdGraphNo
 	const FScopedTransaction Transaction(LOCTEXT("ArrangeNodes", "Arrange Nodes"));
 	Graph->Modify();
 
+	//The nodes of each comment box before anything moves or grows: a node that grows out of its box stays in it.
+	const TMap<UEdGraphNode_Comment*, TArray<UEdGraphNode*>> CommentContents = FindCommentContents(Graph);
+
 	//Each node at least as large as its content first: the columns follow the sizes.
 	TArray<UEdGraphNode*> ToFit = Only.Array();
 	if (Only.Num() == 0)
@@ -422,10 +434,9 @@ int32 FJointGraphArranger::ArrangeNodes(UEdGraph* Graph, const TArray<UEdGraphNo
 	}
 	FitNodeSizes(Graph, ToFit, true);
 
-	FCollected Collected(Graph, Only.Num() > 0 ? &Only : nullptr);
+	const TMap<const UEdGraphNode*, int32> Groups = GroupsOf(CommentContents);
+	FCollected Collected(Graph, Only.Num() > 0 ? &Only : nullptr, &Groups);
 	if (Collected.Nodes.Num() == 0) return 0;
-
-	const TMap<UEdGraphNode_Comment*, TArray<int32>> CommentContents = FindCommentContents(Graph, Collected);
 
 	FJointGraphLayout::Arrange(Collected.Items, Collected.Edges, Settings, FindEntry(Graph, Collected));
 
@@ -433,14 +444,18 @@ int32 FJointGraphArranger::ArrangeNodes(UEdGraph* Graph, const TArray<UEdGraphNo
 	for (int32 Index = 0; Index < Collected.Nodes.Num(); ++Index) All.Add(Index);
 
 	ApplyPositions(Collected, All);
-	FitComments(CommentContents, Collected);
+	for (const TPair<UEdGraphNode_Comment*, TArray<UEdGraphNode*>>& Pair : CommentContents)
+	{
+		if (Pair.Value.ContainsByPredicate([&Collected](const UEdGraphNode* Node) { return Collected.Find(Node) != INDEX_NONE; })) FitCommentAround(Pair.Key, Pair.Value);
+	}
 	RouteLinks(Graph, Collected.Nodes);
 
 	Graph->NotifyGraphChanged();
 	return Collected.Nodes.Num();
 }
 
-void FJointGraphArranger::PlaceNewNodes(UEdGraph* Graph, const TArray<UEdGraphNode*>& NewNodes, const FJointLayoutSettings& Settings)
+void FJointGraphArranger::PlaceNewNodes(UEdGraph* Graph, const TArray<UEdGraphNode*>& NewNodes, const FJointLayoutSettings& Settings,
+	const TMap<const UEdGraphNode*, int32>* Groups)
 {
 	using namespace JointGraphArrangerHelpers;
 
@@ -452,7 +467,8 @@ void FJointGraphArranger::PlaceNewNodes(UEdGraph* Graph, const TArray<UEdGraphNo
 		if (Node && !Node->IsA<UEdGraphNode_Comment>()) ToPlace.Add(GetTopNode(Node));
 	}
 
-	FCollected Collected(Graph, nullptr);
+	const TMap<const UEdGraphNode*, int32> CurrentGroups = Groups ? TMap<const UEdGraphNode*, int32>() : GroupsOf(FindCommentContents(Graph));
+	FCollected Collected(Graph, nullptr, Groups ? Groups : &CurrentGroups);
 	PlaceSet(Graph, Collected, ToPlace, Settings);
 }
 
@@ -487,6 +503,7 @@ bool FJointGraphArranger::ResolveEstimatedSizes(UEdGraph* Graph)
 
 	//The comment boxes follow the nodes in them (the nodes' corners: their estimated boxes may stick out of the comment).
 	TMap<UEdGraphNode_Comment*, TArray<UEdGraphNode*>> CommentContents;
+	TMap<UEdGraphNode_Comment*, TArray<UEdGraphNode*>> AllContents;
 	for (UEdGraphNode* Node : Graph->Nodes)
 	{
 		UEdGraphNode_Comment* Comment = Cast<UEdGraphNode_Comment>(Node);
@@ -501,6 +518,7 @@ bool FJointGraphArranger::ResolveEstimatedSizes(UEdGraph* Graph)
 			Inside.Add(Other);
 			bMoves |= ToPlace.Contains(Other) || ToFit.Contains(Other);
 		}
+		AllContents.Add(Comment, Inside);
 		if (bMoves) CommentContents.Add(Comment, Inside);
 	}
 
@@ -511,7 +529,8 @@ bool FJointGraphArranger::ResolveEstimatedSizes(UEdGraph* Graph)
 	JointGraph->NodesWithEstimatedLayout.Reset();
 	if (ToPlace.Num() > 0)
 	{
-		FCollected Collected(Graph, nullptr);
+		const TMap<const UEdGraphNode*, int32> Groups = GroupsOf(AllContents);
+		FCollected Collected(Graph, nullptr, &Groups);
 		PlaceSet(Graph, Collected, ToPlace, GetDefaultSettings());
 	}
 
