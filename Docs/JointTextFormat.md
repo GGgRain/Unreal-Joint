@@ -161,6 +161,16 @@ Documents have the properties that the details panel lets you edit on a node: th
 
 A node pointer (`FJointNodePointer`) can accept only some exact classes. The catalog lists them in `allowedClasses` and `disallowedClasses`.
 
+Each class of the catalog has a `view`: how the Tree style of the graph draws its nodes, from the class defaults, for the graph views outside the engine (the VS Code extension's).
+
+| Field | From |
+|---|---|
+| `accent` | The accent of the row, `#RRGGBB`, as the editor makes it (`JointTreeNodeStyle::GetAccent`: the custom accent, else the iconic or the body color, normalized when the class asks). |
+| `className` | The class name on the row (the simplified name when the class gives one). |
+| `showClassName` | Whether the row shows it (`EdTreeNodeSetting.bShowClassName` and `bAllowDisplayClassFriendlyNameText`). |
+| `collapsed` | Whether a new node starts collapsed (`EdTreeNodeSetting.bCollapsedByDefault`). A node's own state is `ed.bTreeCollapsed`. |
+| `display` | The properties of the simple display (`PropertyDataForSimpleDisplayOnGraphNode`), in order: `{ "name", "pinned" }`. A pinned property is a row; the others are chips while the node sets them. |
+
 ## Text
 
 | Form | Meaning |

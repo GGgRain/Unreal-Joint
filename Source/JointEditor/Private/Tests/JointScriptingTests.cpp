@@ -11,6 +11,7 @@
 #include "Editor/Script/JointScriptingLibrary.h"
 #include "Editor/Text/JointCatalogExporter.h"
 #include "Editor/Text/JointTextSync.h"
+#include "GraphNode/JointTreeNodeStyle.h"
 #include "Misc/AutomationTest.h"
 #include "Node/Derived/JN_Foundation.h"
 #include "Dom/JsonObject.h"
@@ -385,6 +386,34 @@ bool FJointScriptingCatalogDetailsTest::RunTest(const FString& Parameters)
 
 	const TSharedRef<FJsonObject> OneLine = FJointCatalogExporter::DescribeNodeClass(UJointScriptingTestFragment_EditableLinks::StaticClass());
 	TestFalse(TEXT("No details when the comment is one line"), OneLine->HasField(TEXT("details")));
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointScriptingCatalogViewTest, "Joint.Editor.Scripting.CatalogDescribesView", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+/**
+ * The catalog's "view" of a class carries what the Tree style draws from the class defaults, for the graph views outside the engine:
+ * the accent as the editor normalizes it, the class name of the row, and the properties of the simple display.
+ */
+bool FJointScriptingCatalogViewTest::RunTest(const FString& Parameters)
+{
+	const TSharedRef<FJsonObject> Entry = FJointCatalogExporter::DescribeNodeClass(UJointScriptingTestSimpleDisplayNode::StaticClass());
+
+	const TSharedPtr<FJsonObject>* View = nullptr;
+	if (!TestTrue(TEXT("The class has a view"), Entry->TryGetObjectField(TEXT("view"), View))) return false;
+
+	const UJointNodeBase* Default = GetDefault<UJointScriptingTestSimpleDisplayNode>();
+	const FColor Accent = JointTreeNodeStyle::GetAccent(Default->EdNodeSetting, Default->EdTreeNodeSetting).ToFColor(true);
+	TestEqual(TEXT("Accent: the editor's, as #RRGGBB"), (*View)->GetStringField(TEXT("accent")), FString::Printf(TEXT("#%02X%02X%02X"), Accent.R, Accent.G, Accent.B));
+	TestTrue(TEXT("Class name shown"), (*View)->GetBoolField(TEXT("showClassName")));
+	TestFalse(TEXT("Not collapsed"), (*View)->GetBoolField(TEXT("collapsed")));
+	TestFalse(TEXT("Class name"), (*View)->GetStringField(TEXT("className")).IsEmpty());
+
+	const TArray<TSharedPtr<FJsonValue>>& Display = (*View)->GetArrayField(TEXT("display"));
+	if (!TestEqual(TEXT("Every property of the simple display"), Display.Num(), 12)) return false;
+	TestEqual(TEXT("In the order of the class"), Display[0]->AsObject()->GetStringField(TEXT("name")), FString(TEXT("Line")));
+	TestFalse(TEXT("Not pinned"), Display[0]->AsObject()->GetBoolField(TEXT("pinned")));
 
 	return true;
 }

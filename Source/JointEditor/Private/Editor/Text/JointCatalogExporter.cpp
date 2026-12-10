@@ -16,6 +16,7 @@
 #include "Dom/JsonValue.h"
 #include "Editor/Text/JointPropertyCodec.h"
 #include "Editor/Text/JointTextDocument.h"
+#include "GraphNode/JointTreeNodeStyle.h"
 #include "Engine/Blueprint.h"
 #include "Engine/BlueprintGeneratedClass.h"
 #include "Misc/EngineVersionComparison.h"
@@ -199,6 +200,43 @@ namespace JointCatalogExporterHelpers
 			TEXT("The entry ('tunnel': 'entry') or exit ('tunnel': 'exit') of a sub graph. The entry's outputs are the composite node's 'in' pins, the exit's inputs its 'out' pins. Made and removed with the composite node.")));
 
 		return Kinds;
+	}
+
+	/**
+	 * "view": how the Tree style of the graph draws a node of the class, from its class defaults, for the views outside the engine:
+	 * the accent ("#RRGGBB", normalized as the editor does), the class name of its row and whether the row shows it, whether a new node
+	 * starts collapsed, and the properties of its simple display ("pinned": always shown as a row, else a chip while it is set).
+	 */
+	TSharedRef<FJsonObject> DescribeView(const UJointNodeBase& Node)
+	{
+		const FJointEdNodeSetting& Setting = Node.EdNodeSetting;
+		const FJointEdTreeNodeSetting& TreeSetting = Node.EdTreeNodeSetting;
+
+		TSharedRef<FJsonObject> View = MakeShared<FJsonObject>();
+
+		const FColor Accent = JointTreeNodeStyle::GetAccent(Setting, TreeSetting).ToFColor(true);
+		View->SetStringField(TEXT("accent"), FString::Printf(TEXT("#%02X%02X%02X"), Accent.R, Accent.G, Accent.B));
+
+		const FText ClassName = Setting.bUseSimplifiedDisplayClassFriendlyNameText
+			? Setting.SimplifiedClassFriendlyNameText
+			: FJointEdUtils::GetFriendlyNameFromClass(Node.GetClass());
+		View->SetStringField(TEXT("className"), ClassName.ToString());
+		View->SetBoolField(TEXT("showClassName"), TreeSetting.bShowClassName && Setting.bAllowDisplayClassFriendlyNameText);
+		View->SetBoolField(TEXT("collapsed"), TreeSetting.bCollapsedByDefault);
+
+		TArray<TSharedPtr<FJsonValue>> Display;
+		for (const FJointGraphNodePropertyData& Data : Setting.PropertyDataForSimpleDisplayOnGraphNode)
+		{
+			if (Data.PropertyName.IsNone()) continue;
+
+			TSharedRef<FJsonObject> Item = MakeShared<FJsonObject>();
+			Item->SetStringField(TEXT("name"), Data.PropertyName.ToString());
+			Item->SetBoolField(TEXT("pinned"), Data.bAlwaysShowOnNode);
+			Display.Add(MakeShared<FJsonValueObject>(Item));
+		}
+		View->SetArrayField(TEXT("display"), Display);
+
+		return View;
 	}
 
 	struct FCatalogBuilder
@@ -474,6 +512,8 @@ namespace JointCatalogExporterHelpers
 			if (const UClass* SuperClass = NodeClass->GetSuperClass()) Description->SetStringField(TEXT("parent"), SuperClass->GetPathName());
 
 			SetDescription(*Description, NodeClass->GetToolTipText(true), NodeClass->GetToolTipText(false), NodeClass->GetDisplayNameText().ToString());
+
+			if (const UJointNodeBase* Default = Cast<UJointNodeBase>(NodeClass->GetDefaultObject())) Description->SetObjectField(TEXT("view"), DescribeView(*Default));
 
 			if (!NodeClass->HasAnyClassFlags(CLASS_Abstract))
 			{
