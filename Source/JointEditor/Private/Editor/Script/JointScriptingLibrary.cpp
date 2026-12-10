@@ -350,8 +350,10 @@ namespace JointScriptingLibraryHelpers
 		if (!File.IsEmpty()) FJointTextSync::RecordSyncedIfLinked(Manager, File, FileText, Read ? &Read->Dependencies : nullptr);
 
 		//Write the canonical document back with the guids and text keys the apply decided. An unsaved apply leaves it to the save of the asset.
-		//The file is written over only when it is still what was applied.
-		if (Options.bSave && Options.bWriteBack && Read && !FJointTextSync::IsReadOnlyDocument(Manager, File))
+		//The file is written over only when it is still what was applied, and only by a format that updates its files: a format that
+		//only creates them (a DSL whose text is the source) keeps the file as it is, also for a manager the apply just created and linked.
+		const bool bFormatUpdatesFiles = !Read || !Read->Format || Read->Format->GetDefaultObject<UJointFileFormat>()->WriteSupport == EJointFormatWrite::Full;
+		if (Options.bSave && Options.bWriteBack && Read && bFormatUpdatesFiles && !FJointTextSync::IsReadOnlyDocument(Manager, File))
 		{
 			FString CurrentText;
 			const bool bUnchanged = FFileHelper::LoadFileToString(CurrentText, *File) && CurrentText.Equals(FileText, ESearchCase::CaseSensitive);

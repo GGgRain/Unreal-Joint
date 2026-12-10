@@ -381,4 +381,90 @@ bool FJointNodeClassScriptingTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointSubGraphManyPinsTest, "Joint.Editor.Scripting.Apply.SubGraphPins", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+/**
+ * A sub graph with two ways out (and two ways in): each pin of each tunnel keeps its own link, also when the links to the
+ * exit are made one after the other.
+ */
+bool FJointSubGraphManyPinsTest::RunTest(const FString& Parameters)
+{
+	using namespace JointSubGraphTests;
+
+	UJointManager* Manager = CreateManager(TEXT("JM_SubGraphPins"));
+	const FString Asset = Manager->GetPackage()->GetName();
+
+	const FString Document = FString::Printf(TEXT(R"JSON({
+	"format": "joint-text",
+	"version": 1,
+	"asset": "%s",
+	"graphs": [
+		{
+			"id": "root",
+			"nodes": [
+				{ "id": "manager", "kind": "manager" },
+				{ "id": "combat", "kind": "composite", "graph": "Combat", "pins": { "in": ["Start", "Ambush"], "out": ["Won", "Lost"] } },
+				{ "id": "reward", "class": "/Script/Joint.JN_Foundation" },
+				{ "id": "retry", "class": "/Script/Joint.JN_Foundation" }
+			],
+			"links": [
+				{ "from": "manager", "fromPin": "Start", "to": "combat", "toPin": "Start" },
+				{ "from": "combat", "fromPin": "Won", "to": "reward", "toPin": "In" },
+				{ "from": "combat", "fromPin": "Lost", "to": "retry", "toPin": "In" }
+			]
+		},
+		{
+			"id": "Combat",
+			"nodes": [
+				{ "id": "combat.entry", "kind": "tunnel", "tunnel": "entry" },
+				{ "id": "combat.exit", "kind": "tunnel", "tunnel": "exit" },
+				{ "id": "fight", "class": "/Script/Joint.JN_Foundation" },
+				{ "id": "hide", "class": "/Script/Joint.JN_Foundation" },
+				{ "id": "dodge", "class": "/Script/Joint.JN_Foundation" },
+				{ "id": "fall", "class": "/Script/Joint.JN_Foundation" }
+			],
+			"links": [
+				{ "from": "combat.entry", "fromPin": "Start", "to": "fight", "toPin": "In" },
+				{ "from": "combat.entry", "fromPin": "Ambush", "to": "hide", "toPin": "In" },
+				{ "from": "fight", "fromPin": "Out", "to": "dodge", "toPin": "In" },
+				{ "from": "hide", "fromPin": "Out", "to": "fall", "toPin": "In" },
+				{ "from": "dodge", "fromPin": "Out", "to": "combat.exit", "toPin": "Won" },
+				{ "from": "fall", "fromPin": "Out", "to": "combat.exit", "toPin": "Lost" }
+			]
+		}
+	]
+})JSON"), *Asset);
+
+	const FJointScriptResult Created = UJointScriptingLibrary::ApplyText(Manager, Document, FJointApplyOptions());
+	if (!TestTrue(TEXT("The document with a sub graph of two ways in and out is applied: ") + Created.Message, Created.bSucceeded))
+	{
+		for (const FJointScriptMessage& Message : Created.Messages) AddInfo(Message.Message);
+		DestroyManager(Manager);
+		return false;
+	}
+
+	const TSharedPtr<FJsonObject> Exported = Parse(Export(Manager));
+	if (TestTrue(TEXT("The export is JSON"), Exported.IsValid()))
+	{
+		const TSharedPtr<FJsonObject> Combat = FindGraph(Exported, TEXT("Combat"));
+		if (TestNotNull(TEXT("The sub graph"), Combat.Get()))
+		{
+			TestEqual(TEXT("Each link of the sub graph is kept"), Combat->GetArrayField(TEXT("links")).Num(), 6);
+		}
+		const TSharedPtr<FJsonObject> Root = FindGraph(Exported, TEXT("root"));
+		if (TestNotNull(TEXT("The root graph"), Root.Get()))
+		{
+			TestEqual(TEXT("Each link of the root graph is kept"), Root->GetArrayField(TEXT("links")).Num(), 3);
+		}
+	}
+
+	FJointApplyOptions DryRun;
+	DryRun.bDryRun = true;
+	const FJointScriptResult Again = UJointScriptingLibrary::ApplyText(Manager, Export(Manager), DryRun);
+	TestTrue(TEXT("The export applies to itself with no change: ") + Again.Message, Again.bSucceeded && Again.Message.Contains(TEXT(" 0 operation(s) planned")));
+
+	DestroyManager(Manager);
+	return true;
+}
+
 #endif
