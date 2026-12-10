@@ -1,6 +1,6 @@
 # Node records and the shared sync record
 
-Status: decided (2026-12-10); R1 and R2 done, R3 in review. Branch: `feature/joint-text-integration`.
+Status: decided (2026-12-10); R1 to R4 done (R4: the showcase copy with sequencer sections is not checked yet, see 5). Branch: `feature/joint-text-integration`.
 
 This plan follows [JointFileLinkPlan.md](JointFileLinkPlan.md). It replaces that plan's node sources (5.2), the sync record (5.5), and `NodeTextIds`. Everything else of that plan stays.
 
@@ -133,7 +133,7 @@ A format that names nodes its own way (ex, JointDSL's `convert`, which names nod
 - **The format records where each node came from while it converts** (it knows: it made each line from a node of the asset), and applies once a document with those guids. No matching is guessed.
 - Gates: the converted file compiles to the same graph; the dry run of the guid document has no `create`, `remove` or `replace` of a node with an instance (nodes, fragments, the manager); then apply, write the text keys of the asset into the file, link.
 - Editor-only nodes (comments, connectors, reroutes) have no guid of their own to match: they are made again, at the positions the conversion knew.
-- For JointDSL: `joint_dsl.py convert --asset <package> --out <file>.jdsl --adopt` (JointDslGrammar.md 4.2). Joint needs no change for it.
+- For JointDSL (built 2026-12-10): `joint_dsl.py convert <export> --out <file>.jdsl --adopt <adopt document>` writes the file and the document with the guids; `Tools/AdoptAsset.ps1 -Asset <package> -Out <file>.jdsl [-DryRun]` runs the export, the conversion, the gates, the apply and the link (JointDslGrammar.md 4.2). Where each node came from is the pairing that proved the graphs the same (the manager's fragments, the links from start pin by pin, the fragments in order), checked against the names the converter gave; a node no link reaches is paired by order only when it has no twin. Comment boxes keep their guid when their text and the nodes they wrap match. Joint needed no change.
 
 ## 4. Data and compatibility
 
@@ -155,7 +155,7 @@ No compatibility code (decided 2026-12-10): node data and the file links are in 
 | R1 | Node records and origins (3.1), `meta` (3.2) in the reader, writer, applier, schema and `joint_text.py`, positions when asked (3.3), `GetNodeRecord`, "Open Source" | Tests of 6; 5.8 and 5.0 suites pass; the assets of 4 applied again and in sync |
 | R2 | The sync record on the link and in the tag (3.4), the mirror, the startup check (3.5) | Tests of 6; a fresh clone with a changed file shows the notification |
 | R3 | Documents (7), the source control rules (3.6), the CI check in CookingGame | Documents reviewed |
-| R4 | Adopt in JointDSL (3.7) | DM_* adopt as identity; a showcase copy keeps guids, positions, sequencer sections and translations |
+| R4 | Adopt in JointDSL (3.7) | DM_* adopt as identity; a showcase copy keeps guids, positions, sequencer sections and translations. **Done 2026-12-10**: the dry run of the 7 DM_* plans no create or remove; the lab's `JM_JointLab_Sequence` was adopted (19 guids, positions and 6 text keys kept, nothing planned after linking) and restored. Not checked: the showcase copy with sequencer sections (`JM_4_JointMovieTrack`): the lab doesn't register the showcase's gameplay tags, so it can't be applied there. The nodes keep their objects, so the sections' node pointers have nothing to lose. |
 
 ## 6. Tests
 
