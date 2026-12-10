@@ -205,6 +205,17 @@ The editor's namespace and collision rules then apply as they do for edits in th
 - Applying a document that already matches the asset plans no operation.
 - A linked asset records the file it was saved in sync with: the hash of the file and of its dependencies, on the link (`SyncedHash`, `SyncedDependencies`) and in the `JointFileSync` asset registry tag. An apply, an export or an in-sync `Status` doesn't write it: the next save of the asset does, when the asset still holds what the file holds, and clears it otherwise. The editor compares the records with the files when it starts, without loading the assets that are in sync.
 
+## Source control
+
+The file is the source; the asset is what the game cooks. Both are committed.
+
+- **Commit a file and its saved asset together.** Applying a file changes the asset in memory: save the asset (the commandlet's `apply` saves it), and commit both. A file committed without its asset leaves the game with the old graph.
+- **Files merge as text.** Two people editing one file merge it like code. Keep ids, guids and text keys while merging.
+- **An asset conflict** is binary: take either side, apply the merged file, save, commit.
+- **What only the asset holds:** the guids of nodes that were not made from their id, the editor values (ex, node positions) and the sync record. The asset is versioned with its file; it is not a build product.
+- **Checks.** `JointScript.ps1 -Op status -Linked` compares every linked asset with its file and exits with 1 when one differs: run it in CI or a pre-commit hook. The editor makes the same check when it starts (a file changed by a pull) and lists the assets that differ, without applying them.
+- Keep the files' line ends stable (`*.joint.json text eol=lf` in `.gitattributes`); the hashes ignore CRLF either way. Don't commit `Saved/JointText`: it is local to the machine.
+
 ## Editor API and commandlet
 
 C++ tools that depend on the JointEditor module can include `Editor/Script/JointScriptingLibrary.h`. Every operation returns an `FJointScriptResult` with `bSucceeded`, an `EJointScriptErrorCode`, the messages and, for an apply or a status, the plan.

@@ -298,6 +298,8 @@ struct FJointFormatResult
 
 ### 5.2 File link
 
+> The node sources of this section were replaced by node records (one record per node: id, origin, meta), see [JointNodeRecordsPlan.md](JointNodeRecordsPlan.md) 3.1.
+
 Stored on the root graph of the Joint manager:
 
 ```cpp
@@ -370,6 +372,8 @@ A link stores only the options that differ from the format's class defaults, as 
 
 ### 5.5 Sync
 
+> The sync record moved into the asset (on the link and the `JointFileSync` tag), `SyncState.json` became a mirror, and the editor checks the links at startup: see [JointNodeRecordsPlan.md](JointNodeRecordsPlan.md) 3.4 and 3.5.
+
 `UJointTextSyncSubsystem` becomes the sync of all links, and calls the operations of 4.2:
 
 - It watches the directories of the linked files **and of their dependencies** (the ones recorded with the last sync of each link; a new sync updates them through `FJointTextSync::OnSyncRecorded`).
@@ -401,6 +405,8 @@ Other plugins extend the file link UI with one API, not with widgets or tool men
 Register in `StartupModule`, `UnregisterOwner` in `ShutdownModule`; the open tab follows (`OnActionsChanged`). Joint registers its own Import File… the same way. JointDSL registers New Joint DSL File… (`FileLinksTab`, `ContentBrowserFolder`).
 
 ### 5.7 Text system data
+
+> `NodeTextIds` and `NodeSources` were removed without a conversion (early development): see [JointNodeRecordsPlan.md](JointNodeRecordsPlan.md) 4.
 
 - `UJointEdGraph::PostLoad` converts `TextSource` and `bTextSourceReadOnly` to `FileLink`. It doesn't mark the package dirty; the next save writes the new data. Removed in phase 4.
 - `JointTextSource` stays registered until phase 4, next to `JointFileLink`.

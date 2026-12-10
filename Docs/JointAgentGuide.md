@@ -86,6 +86,7 @@ Exit codes: 0 = success, 1 = invalid input, drift or format change, 2 = apply, c
 - Sub graphs: add a `composite` node with `graph` and `pins`, and its graph with the `entry` and `exit` tunnel nodes (see [Sub graphs](JointTextFormat.md#sub-graphs)). Remove the composite node to remove its graph.
 - For a single link, or a class that was renamed or removed, call a function by name instead of editing the document: `LinkNodes`, `UnlinkNodes`, `GetNodePins`, `GetMissingNodeClasses`, `RedirectNodeClass`, `ReplaceNodeClass` ([Tools/README.md](../Tools/README.md#calls-by-name-every-function-of-the-scripting-libraries)).
 - Before you finish, check that everything is in sync: `JointScript.ps1 -Op status -Linked` (or `-Path <file>`).
+- Commit each changed file together with its saved asset. The commandlet's `apply` saves the asset; with the editor open, a person saves it. The asset records the file it was saved with, so another machine sees at once whether they agree ([Source control](JointTextFormat.md#source-control)).
 
 ## 4. Common mistakes
 
@@ -101,6 +102,7 @@ Exit codes: 0 = success, 1 = invalid input, drift or format change, 2 = apply, c
 | Expecting the fragments of a node to play in turn | By default they all begin at once. A text and a wait placed side by side start together | Put them under a sequencing fragment, ex) `DF_Sequence`. |
 | Writing the nodes a pin leads to as a property, ex) `BreakTo` or `TrueNode` | The links decide them; the apply warns that the value was changed | Write the link from the pin. |
 | Setting a property the class edits on the class only | Ignored, with a warning. `describe` doesn't list it | Leave it out. A node can't have its own value. |
+| Committing a file without its saved asset | The game still cooks the old graph; `status -Linked` fails in CI, and other editors list the asset as differing when they start | Apply, save, and commit the file and the asset together. |
 | Two connectors meant as one jump with different `ConnectorGuid` values | The input connector leads nowhere | Give the output connector a guid and repeat it on its input connectors ([Connectors](JointTextFormat.md#connectors)). |
 
 ## 5. How a graph plays

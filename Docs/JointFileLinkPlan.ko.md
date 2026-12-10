@@ -304,6 +304,8 @@ struct FJointFormatResult
 
 ### 5.2 파일 연결
 
+> 이 절의 노드 출처는 노드 기록(노드마다 기록 하나: id, origin, meta)으로 바뀌었습니다. [JointNodeRecordsPlan.md](JointNodeRecordsPlan.md) 3.1을 보세요.
+
 Joint 매니저의 루트 그래프에 저장합니다.
 
 ```cpp
@@ -376,6 +378,8 @@ UPROPERTY() TMap<FGuid, FJointNodeSource> NodeSources;   // 에디터 노드 gui
 
 ### 5.5 동기화
 
+> 동기화 기록은 에셋 안(링크와 `JointFileSync` 태그)으로 옮겨졌고, `SyncState.json`은 미러가 되었으며, 에디터가 시작할 때 링크를 검사합니다. [JointNodeRecordsPlan.md](JointNodeRecordsPlan.md) 3.4, 3.5를 보세요.
+
 `UJointTextSyncSubsystem`이 모든 연결의 동기화를 맡고, 4.2의 연산을 호출합니다.
 
 - 연결된 파일과 **그 의존 파일들**이 있는 폴더를 감시합니다(각 연결의 마지막 동기화에 기록된 의존 파일. 새 동기화가 `FJointTextSync::OnSyncRecorded`로 갱신).
@@ -407,6 +411,8 @@ UPROPERTY() TMap<FGuid, FJointNodeSource> NodeSources;   // 에디터 노드 gui
 `StartupModule`에서 등록하고 `ShutdownModule`에서 `UnregisterOwner`를 부릅니다. 열린 탭은 변경을 따라갑니다(`OnActionsChanged`). Joint도 자기 Import File…을 같은 방식으로 등록합니다. JointDSL은 New Joint DSL File…을 등록합니다(`FileLinksTab`, `ContentBrowserFolder`).
 
 ### 5.7 텍스트 시스템 데이터
+
+> `NodeTextIds`와 `NodeSources`는 변환 없이 제거되었습니다(초기 개발). [JointNodeRecordsPlan.md](JointNodeRecordsPlan.md) 4를 보세요.
 
 - `UJointEdGraph::PostLoad`가 `TextSource`와 `bTextSourceReadOnly`를 `FileLink`로 바꿉니다. 패키지를 "변경됨"으로 표시하지 않고, 다음 저장 때 새 데이터가 쓰입니다. 4단계에서 제거합니다.
 - `JointTextSource` 태그는 4단계까지 `JointFileLink` 옆에 함께 등록합니다.

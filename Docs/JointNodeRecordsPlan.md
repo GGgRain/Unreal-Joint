@@ -1,6 +1,6 @@
 # Node records and the shared sync record
 
-Status: decided (2026-12-10); R1 and R2 done. Branch: `feature/joint-text-integration`.
+Status: decided (2026-12-10); R1 and R2 done, R3 in review. Branch: `feature/joint-text-integration`.
 
 This plan follows [JointFileLinkPlan.md](JointFileLinkPlan.md). It replaces that plan's node sources (5.2), the sync record (5.5), and `NodeTextIds`. Everything else of that plan stays.
 
