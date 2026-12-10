@@ -12,6 +12,7 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Editor/Script/JointScriptingLibrary.h"
 #include "Editor/Text/JointTextSync.h"
+#include "Framework/Notifications/NotificationManager.h"
 #include "HAL/FileManager.h"
 #include "Markdown/SJointMDSlate_Admonitions.h"
 #include "Misc/App.h"
@@ -21,6 +22,7 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "UObject/ObjectSaveContext.h"
+#include "Widgets/Notifications/SNotificationList.h"
 #include "UObject/Package.h"
 
 #define LOCTEXT_NAMESPACE "JointTextSyncSubsystem"
@@ -62,6 +64,12 @@ void UJointTextSyncSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 
 	bActive = true;
 
+	PackagePreSaveHandle = UPackage::PreSavePackageWithContextEvent.AddWeakLambda(this,
+		[this](UPackage* Package, FObjectPreSaveContext Context)
+		{
+			OnPackagePreSave(Package, Context);
+		});
+
 	PackageSavedHandle = UPackage::PackageSavedWithContextEvent.AddWeakLambda(this,
 		[this](const FString& Filename, UObject* Object, FObjectPostSaveContext Context)
 		{
@@ -91,6 +99,7 @@ void UJointTextSyncSubsystem::Deinitialize()
 {
 	if (bActive)
 	{
+		UPackage::PreSavePackageWithContextEvent.Remove(PackagePreSaveHandle);
 		UPackage::PackageSavedWithContextEvent.Remove(PackageSavedHandle);
 		FJointTextSync::OnSyncRecorded().Remove(SyncRecordedHandle);
 		FJointFileRoots::OnRootsChanged().Remove(RootsChangedHandle);
@@ -158,6 +167,113 @@ void UJointTextSyncSubsystem::RefreshLinks()
 		bMissingRootsNotified = true;
 		FJointFileLinkUI::NotifyMissingRoots();
 	}
+
+	//The files that changed while the editor was closed (ex, a pull). On the next tick: it may load the Joint managers that differ.
+	if (!bLinkedFilesChecked && !FApp::IsUnattended())
+	{
+		bLinkedFilesChecked = true;
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateWeakLambda(this, [this](float)
+		{
+			CheckLinkedFiles(true);
+			return false;
+		}));
+	}
+}
+
+TArray<FJointLinkDrift> UJointTextSyncSubsystem::CheckLinkedFiles(const bool bNotify)
+{
+	TArray<FAssetData> AssetDatas;
+	FJointEdUtils::GetAssetOfType<UJointManager>(AssetDatas, true);
+
+	TArray<FJointLinkDrift> Drifts;
+	for (const FAssetData& AssetData : AssetDatas)
+	{
+		//A root that can't be used here is told by NotifyMissingRoots.
+		const FString File = FJointTextSync::GetLinkedFile(AssetData);
+		if (File.IsEmpty() || FJointTextSync::IsRecordedInSync(AssetData)) continue;
+
+		//No record, or a file changed since: compare the asset with its file.
+		UJointManager* Manager = Cast<UJointManager>(AssetData.GetAsset());
+		if (!Manager) continue;
+
+		const FJointScriptResult Result = UJointScriptingLibrary::Status(Manager, File);
+		if (Result.State == EJointLinkState::InSync) continue;
+
+		FJointLinkDrift& Drift = Drifts.AddDefaulted_GetRef();
+		Drift.Asset = AssetData.PackageName.ToString();
+		Drift.File = File;
+		Drift.State = Result.State == EJointLinkState::None ? EJointLinkState::Error : Result.State;
+		Drift.Message = Result.Message;
+	}
+
+	if (bNotify && Drifts.Num() > 0) NotifyDrift(Drifts);
+	return Drifts;
+}
+
+void UJointTextSyncSubsystem::NotifyDrift(const TArray<FJointLinkDrift>& Drifts)
+{
+	constexpr int32 MaxLines = 8;
+
+	TArray<FString> Lines;
+	for (const FJointLinkDrift& Drift : Drifts)
+	{
+		UE_LOG(LogJointEditor, Display, TEXT("Joint text sync: [%s] differs from its file [%s]: %s"), *Drift.Asset, *Drift.File, *Drift.Message);
+		if (Lines.Num() == MaxLines) continue;
+
+		const TCHAR* State = Drift.State == EJointLinkState::Drift ? TEXT("changed")
+			: Drift.State == EJointLinkState::MissingFile ? TEXT("file missing")
+			: Drift.State == EJointLinkState::FormatChanged ? TEXT("format changed")
+			: TEXT("can't be read");
+		Lines.Add(FString::Printf(TEXT("%s: %s (%s)"), *FPackageName::GetShortName(Drift.Asset), State, *FPaths::GetCleanFilename(Drift.File)));
+	}
+	if (Drifts.Num() > MaxLines) Lines.Add(FString::Printf(TEXT("and %d more."), Drifts.Num() - MaxLines));
+
+	FNotificationInfo Info(Drifts.Num() == 1
+		? LOCTEXT("DriftTitleOne", "A Joint asset differs from its file")
+		: FText::Format(LOCTEXT("DriftTitle", "{0} Joint assets differ from their files"), FText::AsNumber(Drifts.Num())));
+	Info.SubText = FText::FromString(FString::Join(Lines, TEXT("\n")) + TEXT("\nTheir files changed since the assets were saved with them (ex, a pull). Apply updates the assets from the files; save them to keep it."));
+	Info.bFireAndForget = false;
+	Info.bUseLargeFont = false;
+	Info.WidthOverride = 520.f;
+
+	TSharedPtr<TWeakPtr<SNotificationItem>> Item = MakeShared<TWeakPtr<SNotificationItem>>();
+	auto Close = [Item]()
+	{
+		if (const TSharedPtr<SNotificationItem> Pinned = Item->Pin())
+		{
+			Pinned->SetCompletionState(SNotificationItem::CS_None);
+			Pinned->ExpireAndFadeout();
+		}
+	};
+
+	//Only a changed file can be applied: a missing file, a changed format or an error is resolved in the File Links tab.
+	TArray<FJointLinkDrift> Applicable = Drifts.FilterByPredicate([](const FJointLinkDrift& Drift) { return Drift.State == EJointLinkState::Drift; });
+	if (Applicable.Num() > 0)
+	{
+		Info.ButtonDetails.Add(FNotificationButtonInfo(LOCTEXT("DriftApply", "Apply"), LOCTEXT("DriftApplyTooltip", "Apply the changed files to their Joint assets. The assets are not saved."),
+			FSimpleDelegate::CreateWeakLambda(this, [this, Applicable, Close]()
+			{
+				Close();
+				for (const FJointLinkDrift& Drift : Applicable)
+				{
+					UJointManager* Manager = LoadObject<UJointManager>(nullptr, *(Drift.Asset + TEXT(".") + FPackageName::GetShortName(Drift.Asset)));
+					if (!Manager) continue;
+
+					const FJointScriptResult Result = UJointScriptingLibrary::Apply(Manager, Drift.File, FJointApplyOptions());
+					FJointFileLinkUI::Notify(FText::Format(LOCTEXT("DriftApplied", "{0}: apply"), FText::FromString(Manager->GetName())), Result);
+				}
+			}), SNotificationItem::CS_None));
+	}
+	Info.ButtonDetails.Add(FNotificationButtonInfo(LOCTEXT("DriftShow", "Show"), LOCTEXT("DriftShowTooltip", "Open the File Links tab."),
+		FSimpleDelegate::CreateLambda([Close]()
+		{
+			Close();
+			FJointFileLinkUI::OpenFileLinksTab();
+		}), SNotificationItem::CS_None));
+	Info.ButtonDetails.Add(FNotificationButtonInfo(LOCTEXT("DriftDismiss", "Dismiss"), FText(), FSimpleDelegate::CreateLambda([Close]() { Close(); }), SNotificationItem::CS_None));
+
+	*Item = FSlateNotificationManager::Get().AddNotification(Info);
+	if (const TSharedPtr<SNotificationItem> Pinned = Item->Pin()) Pinned->SetCompletionState(SNotificationItem::CS_None);
 }
 
 void UJointTextSyncSubsystem::UpdateLink(UJointManager* Manager)
@@ -395,7 +511,7 @@ EJointTextSyncAction UJointTextSyncSubsystem::HandleDocumentChanged(const FStrin
 	}
 
 	//The link's format reads the file: a missing format or an incompatible version is reported, never applied.
-	//The apply records the format version, the node sources and the sync.
+	//The apply records the format version, the node records and the sync.
 	const FJointScriptResult Result = UJointScriptingLibrary::Apply(Manager, Document, FJointApplyOptions());
 	const int32 OperationCount = Result.CountOperations();
 
@@ -445,6 +561,18 @@ FString UJointTextSyncSubsystem::WriteBackup(UJointManager* Manager) const
 	return FFileHelper::SaveStringToFile(Text, *BackupFile, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM) ? BackupFile : FString();
 }
 
+void UJointTextSyncSubsystem::OnPackagePreSave(UPackage* Package, FObjectPreSaveContext Context)
+{
+	if (!Package || Context.IsProceduralSave() || (Context.GetSaveFlags() & SAVE_FromAutosave)) return;
+
+	UJointManager* Manager = FindObject<UJointManager>(Package, *FPackageName::GetShortName(Package));
+	if (!Manager || !Manager->IsAsset() || !FJointTextSync::GetLink(Manager).IsLinked()) return;
+
+	//Before the save starts, objects can still be created. The file is written first, so the asset is saved with the record of what it holds.
+	ExportSavedManager(Manager);
+	FJointTextSync::StoreSyncRecord(Manager);
+}
+
 void UJointTextSyncSubsystem::OnPackageSaved(const FString& Filename, UPackage* Package, FObjectPostSaveContext Context)
 {
 	if (!Package || Context.IsProceduralSave() || (Context.GetSaveFlags() & SAVE_FromAutosave)) return;
@@ -452,7 +580,7 @@ void UJointTextSyncSubsystem::OnPackageSaved(const FString& Filename, UPackage* 
 	UJointManager* Manager = FindObject<UJointManager>(Package, *FPackageName::GetShortName(Package));
 	if (!Manager) return;
 
-	//Objects can't be created while a package is being saved, and the export check may need to. Export on the next tick.
+	//Nothing is done while the package is being saved. Mirror the record on the next tick.
 	SavedManagers.AddUnique(Manager);
 
 	if (!SavedManagersTicker.IsValid())
@@ -473,7 +601,7 @@ bool UJointTextSyncSubsystem::ProcessSavedManagers(float DeltaTime)
 		if (!Manager.IsValid() || Manager->GetPackage()->IsDirty()) continue;
 
 		UpdateLink(Manager.Get());
-		ExportSavedManager(Manager.Get());
+		FJointTextSync::RecordSavedLink(Manager.Get());
 	}
 
 	//Run once.

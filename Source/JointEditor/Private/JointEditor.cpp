@@ -62,6 +62,7 @@ void FJointEditorModule::StartupModule()
 	RegisterModuleCommand();
 
 	JointFileLinkTagHandle = FJointTextSync::RegisterAssetRegistryTags();
+	JointFileSyncSaveHandle = FJointTextSync::RegisterSaveHook();
 	FJointFileLinkUI::RegisterMessageLog();
 	FJointFileLinkUI::RegisterActions();
 
@@ -119,6 +120,7 @@ void FJointEditorModule::StartupModule()
 void FJointEditorModule::ShutdownModule()
 {
 	FJointTextSync::UnregisterAssetRegistryTags(JointFileLinkTagHandle);
+	FJointTextSync::UnregisterSaveHook(JointFileSyncSaveHandle);
 	FJointFileLinkUI::UnregisterMessageLog();
 	FJointFileLinkUI::UnregisterActions();
 

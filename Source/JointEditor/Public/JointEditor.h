@@ -128,8 +128,11 @@ public:
 
 	FDelegateHandle JointNativeMovieTrackCreateEditorHandle;
 
-	/** Adds the "JointFileLink" asset registry tag of the Joint managers linked to a file. */
+	/** Adds the "JointFileLink" and "JointFileSync" asset registry tags of the Joint managers linked to a file. */
 	FDelegateHandle JointFileLinkTagHandle;
+
+	/** Writes the sync record of a linked Joint manager before it is saved. */
+	FDelegateHandle JointFileSyncSaveHandle;
 
 private:
 

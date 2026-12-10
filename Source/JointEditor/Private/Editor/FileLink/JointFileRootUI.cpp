@@ -901,6 +901,14 @@ void FJointFileLinkUI::OpenRootsPanel()
 	}
 }
 
+void FJointFileLinkUI::OpenFileLinksTab()
+{
+	if (FJointEditorModule* Module = FModuleManager::GetModulePtr<FJointEditorModule>("JointEditor"))
+	{
+		if (Module->JointManagementTabHandler.IsValid()) Module->JointManagementTabHandler->InvokeSubTab(TEXT("TAB_JointFileLinks"));
+	}
+}
+
 const FName FJointManagementTab_FileRoots::TabId("TAB_JointFileRoots");
 
 TSharedRef<IJointManagementSubTab> FJointManagementTab_FileRoots::MakeInstance()

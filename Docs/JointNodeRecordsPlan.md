@@ -1,6 +1,6 @@
 # Node records and the shared sync record
 
-Status: decided (2026-12-10); R1 done, R2 in progress. Branch: `feature/joint-text-integration`.
+Status: decided (2026-12-10); R1 and R2 done. Branch: `feature/joint-text-integration`.
 
 This plan follows [JointFileLinkPlan.md](JointFileLinkPlan.md). It replaces that plan's node sources (5.2), the sync record (5.5), and `NodeTextIds`. Everything else of that plan stays.
 
@@ -100,19 +100,21 @@ FString SyncedHash;                             // HashText of the file the asse
 TMap<FString, FString> SyncedDependencies;      // dependency (as stored) → its hash ("missing")
 ```
 
-- Written when the asset and its file agree: after an apply, after an export, and when the asset is saved in sync with its file (the save already checks linked assets). Saved with the asset, so the record travels with it through source control.
-- `status` never writes it: a check must not change the asset. An in-sync `status` updates only the mirror below. So a dependency change that doesn't change the document is checked again at each start (3.5, step 2), until the asset is next applied or saved.
-- The asset registry tag `JointFileLink` gains the hash (`file|format|hash`), so links can be checked without loading assets.
-- `Saved/JointText/SyncState.json` stays, as a machine-local mirror the editor writes for tools outside the engine (the VS Code extension reads it), and for the session's unsaved applies. The asset is the authority.
+- **Written only by a save, never dirtying the asset.** An apply, an export and an in-sync `status` keep the sync for the session (in memory, by Joint manager). Just before a Joint manager is saved (`UPackage::PreSavePackageWithContextEvent`, any save: the editor, `Save`, the commandlet), the sync is written onto the link when the manager and its file still match it (the file's hash and the hash of the manager's document), and the record is cleared otherwise: the saved asset may differ from its file.
+- In the editor, a linked asset is exported to its file just before it is saved (it was after the save, on the next tick), so the asset is saved with the record of the file as written, and an edit made in the editor doesn't leave the record one save behind.
+- With `bSave`, an apply saves a Joint manager that already matched its file when its record is not stored yet (the commandlet's `apply` records the assets saved before the record existed). The write back of the canonical document happens before that save.
+- `status` never writes it: a check must not change the asset. So a dependency change that doesn't change the document is checked again at each start (3.5, step 2), until the asset is next saved.
+- A second asset registry tag, `JointFileSync` (`hash|dependency=hash|...`, absent without a record), so the records are checked without loading assets. `JointFileLink` stays `file|format`.
+- `Saved/JointText/SyncState.json` stays, as a machine-local mirror of the saved records (and of the syncs made while the asset had no unsaved changes) for tools outside the engine (the VS Code extension reads it). The engine never reads it: the asset is the authority.
 - `HashText` normalizes line ends, so checkouts with other line endings don't look like changes.
 
 ### 3.5 The check at startup
 
-After the asset registry's first scan (an event, once):
+After the asset registry's first scan (an event, once; on the next tick; not in an unattended run), `UJointTextSyncSubsystem::CheckLinkedFiles`:
 
-1. For each linked Joint manager (from the tags): hash its file and its recorded dependencies, and compare with the record. Equal: in sync. Nothing is loaded or compiled.
+1. For each linked Joint manager (from the tags): hash its file and its recorded dependencies, and compare with the record. Equal: in sync. Nothing is loaded or compiled. A link whose root can't be used here is left to the missing roots notification.
 2. Different, or no record: `Status` (dry run) for those Joint managers only.
-3. Drift: one notification listing them, with **Apply** and **Show** (the File Links tab). Nothing is applied on its own: an asset changing without anyone asking would be saved by accident, or not at all.
+3. Drift: one notification listing them, with **Apply** (the changed files only; the assets are not saved), **Show** (the File Links tab) and **Dismiss**. A missing file, a changed format or an error is listed, and resolved in the File Links tab. Nothing is applied on its own: an asset changing without anyone asking would be saved by accident, or not at all.
 
 The same check without the editor: `JointScript.ps1 -Op status -Linked` (exit code 1 on drift), for CI and pre-commit hooks.
 

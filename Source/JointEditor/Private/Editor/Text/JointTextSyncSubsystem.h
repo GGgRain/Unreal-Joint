@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "EditorSubsystem.h"
 #include "Containers/Ticker.h"
+#include "Editor/Script/JointScriptingTypes.h"
 #include "JointTextSyncSubsystem.generated.h"
 
 class UJointManager;
@@ -12,6 +13,7 @@ class UPackage;
 struct FAssetData;
 struct FFileChangeData;
 class FObjectPostSaveContext;
+class FObjectPreSaveContext;
 
 /**
  * What the sync did with a document or a saved manager.
@@ -26,14 +28,32 @@ enum class EJointTextSyncAction : uint8
 	Conflict	// The saved manager and its document differ, and the document was not overwritten.
 };
 
+/** A linked Joint manager that differs from its file (UJointTextSyncSubsystem::CheckLinkedFiles). */
+struct FJointLinkDrift
+{
+	/** The package of the Joint manager. */
+	FString Asset;
+
+	/** The linked file, absolute. */
+	FString File;
+
+	/** Drift, MissingFile, FormatChanged or Error. */
+	EJointLinkState State = EJointLinkState::Drift;
+
+	FString Message;
+};
+
 /**
  * Keeps the linked Joint managers and their text documents in sync while the editor is open (text first).
  *
+ * - At startup, once the asset registry has scanned: the linked files that changed since their assets were saved in sync with them
+ *   (the sync record on the asset, FJointTextSync) are compared with their assets, and the ones that differ are told in one notification,
+ *   with Apply and Show. Nothing is applied without asking.
  * - A linked document that changes on disk (directory watcher event) is applied to its manager, in one undo step. The manager is not saved.
  *   So is a linked document when one of its dependencies changes: the files its format read with it (ex, imports), recorded with the last sync.
  *   When the manager has unsaved changes, its current state is first written to Saved/JointText/Backup.
- * - A linked manager that is saved is exported to its document - unless the document changed since the last sync and holds something else,
- *   which would be lost. That case is reported instead.
+ * - A linked manager that is saved is exported to its document just before the save - unless the document changed since the last sync and holds
+ *   something else, which would be lost. That case is reported instead. The save then stores the sync record on the asset.
  * - A document linked read only is applied, but never written: saving a manager that differs from it reports the difference.
  * - Writes and applies are recorded (FJointTextSync), so the change events of our own writes are ignored.
  *
@@ -67,9 +87,17 @@ public:
 	TArray<FString> FindDependentDocuments(const FString& FilePath) const;
 
 	/**
-	 * Export a saved linked manager to its document, if the document can be overwritten.
+	 * Export a linked manager that is being saved to its document, if the document can be overwritten.
 	 */
 	EJointTextSyncAction ExportSavedManager(UJointManager* Manager);
+
+	/**
+	 * Compare the linked Joint managers with their files: the ones whose sync record matches their file and its dependencies are in sync
+	 * without loading them; the others are loaded and compared (Status). Changes nothing.
+	 * @param bNotify Tell the ones that differ in one notification, with Apply and Show.
+	 * @return The linked managers that differ from their files. Links whose root can't be used here are left out (they are told apart).
+	 */
+	TArray<FJointLinkDrift> CheckLinkedFiles(bool bNotify);
 
 	/**
 	 * Update the link of a manager whose link may have changed in this session (linked, unlinked, saved).
@@ -97,7 +125,9 @@ private:
 	void OnSyncRecorded(const FSoftObjectPath& Owner, const FString& FilePath);
 
 	void OnDirectoryChanged(const TArray<FFileChangeData>& Changes);
+	void OnPackagePreSave(UPackage* Package, FObjectPreSaveContext Context);
 	void OnPackageSaved(const FString& Filename, UPackage* Package, FObjectPostSaveContext Context);
+	void NotifyDrift(const TArray<FJointLinkDrift>& Drifts);
 	bool ProcessSavedManagers(float DeltaTime);
 
 	void OnAssetRemoved(const FAssetData& AssetData);
@@ -122,10 +152,11 @@ private:
 	//Watched directory -> directory watcher handle.
 	TMap<FString, FDelegateHandle> WatchedDirectories;
 
-	//Managers saved this frame. Exported on the next tick, outside of the save.
+	//Managers saved this frame. Their records are mirrored on the next tick, outside of the save.
 	TArray<TWeakObjectPtr<UJointManager>> SavedManagers;
 	FTSTicker::FDelegateHandle SavedManagersTicker;
 
+	FDelegateHandle PackagePreSaveHandle;
 	FDelegateHandle PackageSavedHandle;
 	FDelegateHandle FilesLoadedHandle;
 	FDelegateHandle AssetRemovedHandle;
@@ -135,6 +166,9 @@ private:
 
 	//The roots that can't be used were told once, after the first refresh of the links.
 	bool bMissingRootsNotified = false;
+
+	//The linked files were checked once, after the first refresh of the links.
+	bool bLinkedFilesChecked = false;
 
 	//The Joint managers saved this session whose files were not written because their root can't be used: logged once each.
 	TSet<FSoftObjectPath> UnresolvedSavesLogged;

@@ -635,6 +635,98 @@ bool FJointFileDependenciesTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointSyncRecordTest, "Joint.Editor.Scripting.Records.SyncRecord", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+/** The sync record is written onto the link when the asset is saved in sync with its file, and checked from the tags without loading. */
+bool FJointSyncRecordTest::RunTest(const FString& Parameters)
+{
+	using namespace JointFileLinkTests;
+
+	UJointManager* Manager = CreateManager(TEXT("JM_SyncRecordTest"));
+	const FString Asset = Manager->GetPackage()->GetName();
+	const FString Include = GetFile(TEXT("JM_SyncRecordTest.nodes.txt"));
+	const FString File = GetFile(TEXT("JM_SyncRecordTest.jointinc"));
+	const FString NodeA = FoundationNode(TEXT("a"));
+	const FString FileText = TEXT("#include JM_SyncRecordTest.nodes.txt\n") + MakeDocument(Asset, TEXT("%INCLUDE%"));
+	WriteText(Include, NodeA);
+	WriteText(File, FileText);
+	FAssetRegistryModule::AssetCreated(Manager);
+
+	FJointLinkOptions Options;
+	Options.Format = UJointScriptingTestFormat_Include::StaticClass();
+	TestTrue(TEXT("Link"), UJointScriptingLibrary::Link(Manager, File, Options).bSucceeded);
+	TestTrue(TEXT("Apply"), ApplyLinkedFile(Manager).bSucceeded);
+
+	TestFalse(TEXT("An apply doesn't write the record: the save does"), FJointTextSync::GetSyncRecord(Manager).IsSet());
+	TestFalse(TEXT("A save would store the sync"), FJointTextSync::IsSyncRecordStored(Manager));
+
+	//As the save does, just before it.
+	FJointTextSync::StoreSyncRecord(Manager);
+	const FJointSyncRecord Record = FJointTextSync::GetSyncRecord(Manager);
+	TestEqual(TEXT("The record has the hash of the file"), Record.Hash, FJointTextSync::HashFile(File));
+	TestTrue(TEXT("and of its dependency, stored like the link"), Record.Dependencies.Num() == 1
+		&& FPaths::IsRelative(Record.Dependencies.begin()->Key) && Record.Dependencies.begin()->Value == FJointTextSync::HashFile(Include));
+	TestTrue(TEXT("The sync is stored"), FJointTextSync::IsSyncRecordStored(Manager));
+	TestTrue(TEXT("The tag has the record"), FJointTextSync::GetSyncRecord(FAssetData(Manager)) == Record);
+	TestTrue(TEXT("In sync from the tags"), FJointTextSync::IsRecordedInSync(FAssetData(Manager)));
+
+	//The tags tell a changed file or dependency.
+	WriteText(File, FileText + TEXT("\n"));
+	TestFalse(TEXT("A changed file is not in sync with the record"), FJointTextSync::IsRecordedInSync(FAssetData(Manager)));
+	WriteText(File, FileText);
+	WriteText(Include, NodeA + TEXT("\n"));
+	TestFalse(TEXT("A changed dependency is not in sync with the record"), FJointTextSync::IsRecordedInSync(FAssetData(Manager)));
+	WriteText(Include, NodeA);
+	TestTrue(TEXT("Back in sync"), FJointTextSync::IsRecordedInSync(FAssetData(Manager)));
+
+	//A status never writes the record, nor marks the asset dirty.
+	Manager->GetPackage()->SetDirtyFlag(false);
+	WriteText(Include, NodeA + TEXT("\n\n"));
+	TestTrue(TEXT("A dependency change that doesn't change the document is in sync"), UJointScriptingLibrary::Status(Manager, FString()).State == EJointLinkState::InSync);
+	TestTrue(TEXT("The status didn't write the record"), FJointTextSync::GetSyncRecord(Manager) == Record);
+	TestFalse(TEXT("The status didn't mark the asset dirty"), Manager->GetPackage()->IsDirty());
+	WriteText(Include, NodeA);
+
+	//The check of the linked files: in sync from the record; a changed file differs, and nothing is applied.
+	if (UJointTextSyncSubsystem* Subsystem = GEditor ? GEditor->GetEditorSubsystem<UJointTextSyncSubsystem>() : nullptr)
+	{
+		auto FindDrift = [&Subsystem, &Asset]()
+		{
+			const TArray<FJointLinkDrift> Drifts = Subsystem->CheckLinkedFiles(false);
+			const FJointLinkDrift* Drift = Drifts.FindByPredicate([&Asset](const FJointLinkDrift& Each) { return Each.Asset == Asset; });
+			return Drift ? Drift->State : EJointLinkState::InSync;
+		};
+
+		TestTrue(TEXT("The check finds it in sync"), FindDrift() == EJointLinkState::InSync);
+
+		WriteText(Include, NodeA + TEXT(",\n\t") + FoundationNode(TEXT("b")));
+		TestTrue(TEXT("The check finds the changed dependency"), FindDrift() == EJointLinkState::Drift);
+		TestFalse(TEXT("The check applies nothing"), FindNodeGuid(Manager, TEXT("b")).IsValid());
+		TestFalse(TEXT("The check doesn't mark the asset dirty"), Manager->GetPackage()->IsDirty());
+		WriteText(Include, NodeA);
+	}
+
+	//An edit that is not in the file: the saved asset differs from its file, so the save clears the record.
+	TestTrue(TEXT("Apply other text"), UJointScriptingLibrary::ApplyText(Manager, MakeDocument(Asset, FoundationNode(TEXT("c"))), FJointApplyOptions()).bSucceeded);
+	FJointTextSync::StoreSyncRecord(Manager);
+	TestFalse(TEXT("No record for an asset that differs from its file"), FJointTextSync::GetSyncRecord(Manager).IsSet());
+	TestFalse(TEXT("and no tag"), FJointTextSync::GetSyncRecord(FAssetData(Manager)).IsSet());
+
+	//A new link starts without a record.
+	TestTrue(TEXT("Apply the file again"), ApplyLinkedFile(Manager).bSucceeded);
+	FJointTextSync::StoreSyncRecord(Manager);
+	TestTrue(TEXT("Recorded again"), FJointTextSync::GetSyncRecord(Manager).IsSet());
+	UJointScriptingLibrary::Unlink(Manager);
+	TestFalse(TEXT("Unlinking drops the record"), FJointTextSync::GetSyncRecord(Manager).IsSet());
+
+	FAssetRegistryModule::AssetDeleted(Manager);
+	IFileManager::Get().Delete(*File, false, true, true);
+	IFileManager::Get().Delete(*Include, false, true, true);
+	DestroyManager(Manager);
+	CleanUp();
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJointUnlinkedFileFormatTest, "Joint.Editor.Scripting.Formats.UnlinkedFileFormat", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FJointUnlinkedFileFormatTest::RunTest(const FString& Parameters)

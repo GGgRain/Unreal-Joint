@@ -110,6 +110,17 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
 	bool bReadOnly = false;
 
+	/**
+	 * The hash (FJointTextSync::HashText) of the file the asset was saved in sync with. Empty: not known.
+	 * Written when the asset is saved and it holds what its file holds; it travels with the asset through source control.
+	 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	FString SyncedHash;
+
+	/** The files the file was read with at that sync, stored like the link's file -> the hash of each, or "missing". */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Joint Scripting")
+	TMap<FString, FString> SyncedDependencies;
+
 public:
 
 	bool IsLinked() const { return !File.IsEmpty(); }

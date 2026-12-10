@@ -28,8 +28,10 @@ Link an asset when its document should be the source of truth: `JointScript.ps1 
 - While the editor is open:
   - When a linked document changes on disk, the editor applies it to the asset. The apply is one undo step, and the asset is not saved.
   - If the asset has unsaved changes, its current state is first written to `Saved/JointText/Backup/`.
-  - When a linked asset is saved, it is exported to its document. If the document has changes that are not in the asset, it is not overwritten, and the editor shows a notification instead.
-- `Saved/JointText/SyncState.json` records what was last synced for each linked document. It is local to the machine. Don't commit it.
+  - When a linked asset is saved, it is exported to its document first. If the document has changes that are not in the asset, it is not overwritten, and the editor shows a notification instead.
+  - When the editor starts, the linked documents that changed since their assets were saved with them (ex, after a pull) are compared with their assets. The ones that differ are listed in one notification, with **Apply** and **Show**. Nothing is applied without asking.
+- The asset records what it was saved in sync with: the hash of its document and of the files the format read with it (`FJointFileLink::SyncedHash`, `SyncedDependencies`, and the `JointFileSync` asset registry tag). The record is written only when the asset is saved and holds what its document holds, so it travels with the asset through source control. Commit a document and its saved asset together.
+- `Saved/JointText/SyncState.json` mirrors those records for tools outside the engine (the VS Code extension reads it). It is local to the machine. Don't commit it.
 - With the editor closed, use `-Op apply -Linked` and `-Op status -Linked`.
 - Keep the documents' line ends stable with `*.joint.json text eol=lf` in `.gitattributes`.
 

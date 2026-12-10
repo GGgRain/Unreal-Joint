@@ -33,21 +33,37 @@ struct FJointFileRead
 	TArray<FString> Dependencies;
 };
 
+/** What a Joint manager was synced with: the hash of its file, and of each file it was read with (stored paths). */
+struct FJointSyncRecord
+{
+	FString Hash;
+	TMap<FString, FString> Dependencies;
+
+	bool IsSet() const { return !Hash.IsEmpty(); }
+	bool operator==(const FJointSyncRecord& Other) const { return Hash == Other.Hash && Dependencies.OrderIndependentCompareEqual(Other.Dependencies); }
+	bool operator!=(const FJointSyncRecord& Other) const { return !(*this == Other); }
+};
+
 /**
  * Links between Joint managers and their files, and the record of what was last synced.
  *
  * - The link is stored in the manager's root graph (UJointEdGraph::FileLink): a path relative to the project directory and the exact format class and version.
  *   It is exposed as the asset registry tag "JointFileLink" (file|format), so the linked managers can be listed without loading them.
  * - A linked file is always read and written by the format of its link. A file that is not linked is read by the only format of its extension (FindUnlinkedFormat).
- * - The sync record (<Project>/Saved/JointText/SyncState.json) keeps the linked manager's object path, the last synchronized document hash,
- *   and the hash of every dependency the format reported when it read the file.
- *   Unsaved changes are tracked only for the current editor session to suppress duplicate watcher events.
+ * - The sync record is on the link (FJointFileLink::SyncedHash, SyncedDependencies): the hash of the file the saved asset holds, and of every dependency
+ *   the format reported when it read the file. It is written only when the asset is saved and holds what its file holds (StoreSyncRecord, before every save),
+ *   so it travels with the asset through source control. The tag "JointFileSync" exposes it without loading the asset.
+ * - A sync of this session that is not saved yet (apply, export, an in-sync status) is kept in memory, keyed by the manager.
+ * - <Project>/Saved/JointText/SyncState.json mirrors the records of the saved assets for tools outside the engine. The engine never reads it.
  */
 class FJointTextSync
 {
 public:
 
 	static const FName AssetRegistryTag;
+
+	/** The asset registry tag of the sync record: hash|dependency=hash|... Absent when the asset has no record. */
+	static const FName SyncRecordTag;
 
 	/** The link of the manager, with the file relative to the project. Empty when the manager is not linked. */
 	static FJointFileLink GetLink(const UJointManager* Manager);
@@ -142,9 +158,34 @@ public:
 	 */
 	static bool SetLinkReadOnly(UJointManager* Manager, bool bReadOnly, FString& OutError);
 
-	/** Register and unregister the JointFileLink asset registry tag provider. */
+	/** Register and unregister the JointFileLink and JointFileSync asset registry tag provider. */
 	static FDelegateHandle RegisterAssetRegistryTags();
 	static void UnregisterAssetRegistryTags(FDelegateHandle Handle);
+
+	/** Register and unregister the hook that writes the sync record of a Joint manager before its package is saved (StoreSyncRecord). */
+	static FDelegateHandle RegisterSaveHook();
+	static void UnregisterSaveHook(FDelegateHandle Handle);
+
+	/** The sync record saved with the asset, from its tag, without loading it. */
+	static FJointSyncRecord GetSyncRecord(const FAssetData& AssetData);
+
+	/** The sync record on the link of the manager (the one it was saved with, or will be). */
+	static FJointSyncRecord GetSyncRecord(const UJointManager* Manager);
+
+	/**
+	 * Whether the linked file of the asset and its recorded dependencies are what the asset was saved in sync with, from the tags: nothing is loaded.
+	 * False when the asset has no record, its file can't be resolved, or a hash differs.
+	 */
+	static bool IsRecordedInSync(const FAssetData& AssetData);
+
+	/**
+	 * Before the manager is saved: write the sync of this session onto its link when the manager and its linked file still match it, else clear the record
+	 * (the saved asset may differ from its file). Doesn't mark the package dirty: it is being saved. Called by the save hook.
+	 */
+	static void StoreSyncRecord(UJointManager* Manager);
+
+	/** Whether the link already records the sync of this session, so a save would store nothing new. True when there is no sync to store. */
+	static bool IsSyncRecordStored(const UJointManager* Manager);
 
 public:
 
@@ -154,12 +195,14 @@ public:
 	static FString HashText(const FString& Text);
 
 	/**
-	 * The document's synchronized hash for this manager. File watchers can include the unsaved manager's hash.
+	 * The hash the file was last synced with for this manager: the sync of this session with bIncludeUnsaved, else the record the asset was saved with
+	 * (on its link when it is loaded, else from its tag).
 	 */
 	static FString GetRecordedHash(const FSoftObjectPath& Owner, const FString& FilePath, bool bIncludeUnsaved = false);
 
 	/**
-	 * Record the text only when it is the manager's linked document. Persist the hash when the manager has been saved.
+	 * Record the text as the sync of this session, only when it is the manager's linked document. A manager without unsaved changes
+	 * is also written to the mirror. The asset's own record is written when it is saved (StoreSyncRecord).
 	 * @param Dependencies The dependencies the format reported when it read the file: they are hashed now.
 	 * Null keeps the dependencies of the previous record (ex, after a write, which reads no dependency).
 	 */
@@ -181,7 +224,7 @@ public:
 	static bool MatchesPendingSync(UJointManager* Manager, const FString& FilePath, const FString& Text);
 
 	/**
-	 * Persist a pending link hash after the commandlet has saved its manager, if the file and graph still match.
+	 * After the manager was saved: mirror the record it was saved with to Saved/JointText/SyncState.json.
 	 */
 	static void RecordSavedLink(UJointManager* Manager);
 
@@ -190,7 +233,7 @@ public:
 	 */
 	static void ForgetPendingSync(const FSoftObjectPath& Owner, const FString& FilePath);
 
-	/** Remove the old owner's records. A rename can carry forward the saved baseline for the retained link. */
+	/** Remove the old owner's syncs of this session and mirrored records. A rename carries the mirrored record of the retained link forward. */
 	static void UpdateManagerPath(const FSoftObjectPath& PreviousOwner, const FSoftObjectPath& NewOwner, const FString& RetainedFile);
 
 	/**

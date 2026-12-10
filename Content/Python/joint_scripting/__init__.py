@@ -323,7 +323,8 @@ def arrange(asset, save=False):
 
 
 def get_link(asset):
-    """The link of a Joint manager: {"file", "format", "format_version", "format_options", "read_only"}, or None when it isn't linked."""
+    """The link of a Joint manager: {"file", "format", "format_version", "format_options", "read_only", "synced_hash", "synced_dependencies"},
+    or None when it isn't linked. synced_hash is the hash of the file the asset was saved in sync with (empty: not known)."""
     link_info = _lib.get_link(load(asset))
     if not link_info.file:
         return None
@@ -333,6 +334,8 @@ def get_link(asset):
         "format_version": link_info.format_version,
         "format_options": {str(key): value for key, value in link_info.format_options.items()},
         "read_only": link_info.read_only,
+        "synced_hash": link_info.synced_hash,
+        "synced_dependencies": {str(key): value for key, value in link_info.synced_dependencies.items()},
     }
 
 

@@ -203,6 +203,7 @@ The editor's namespace and collision rules then apply as they do for edits in th
 - The manager is compiled after the apply. A compile error fails the apply (nothing is saved), and compile warnings are reported.
 - A dry run reports the planned operations (`create`, `remove`, `replace`, `move`, `reorder`, `rename`, `update`, `link`, `unlink`), applies them and compiles in one transaction, then restores the asset. The asset, the files and the editor's undo history stay as they were.
 - Applying a document that already matches the asset plans no operation.
+- A linked asset records the file it was saved in sync with: the hash of the file and of its dependencies, on the link (`SyncedHash`, `SyncedDependencies`) and in the `JointFileSync` asset registry tag. An apply, an export or an in-sync `Status` doesn't write it: the next save of the asset does, when the asset still holds what the file holds, and clears it otherwise. The editor compares the records with the files when it starts, without loading the assets that are in sync.
 
 ## Editor API and commandlet
 
@@ -216,7 +217,7 @@ C++ tools that depend on the JointEditor module can include `Editor/Script/Joint
 | `Link`, `Unlink`, `GetLink`, `FindLinkedManagers`, `GetNodeRecord` | Link a manager to a file with its exact format and options, remove the link, read it, find the linked managers from the asset registry, and read a node's record: its id, the file, format and version that wrote it, its meta, and where it is written in the file now. |
 | `WriteCatalog`, `GetScriptsDirectory` | Write the class catalog and the JSON schema; the `JointScripts` directory. |
 
-`FJointApplyOptions` has `bDryRun`, `bSave`, `bCreateMissing`, `bAllowAssetMismatch`, `bAcceptFormatChange` and `bWriteBack`. A changed manager is always compiled.
+`FJointApplyOptions` has `bDryRun`, `bSave`, `bCreateMissing`, `bAllowAssetMismatch`, `bAcceptFormatChange` and `bWriteBack`. A changed manager is always compiled. With `bSave`, an apply also saves a manager that already matched its linked file when its sync record is not stored yet.
 
 The JointScript commandlet runs against a project from a terminal. For example, export one manager, check its edited document with compilation, and save the result.
 

@@ -9,6 +9,7 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
+#include "Editor/JointEngineCompat.h"
 #include "Editor/Script/JointScriptingLibrary.h"
 #include "Editor/Text/JointTextDocument.h"
 #include "Editor/Text/JointTextSync.h"
@@ -453,6 +454,8 @@ bool FJointTextSyncOwnershipTransferTest::RunTest(const FString& Parameters)
 	FJointApplyOptions ApplyOptions;
 	ApplyOptions.bAllowAssetMismatch = true;
 	if (!TestTrue(TEXT("Apply the document to the original manager"), UJointScriptingLibrary::Apply(Original, Document, ApplyOptions).bSucceeded)) return false;
+	//As a save does: the record before, the mirror after.
+	FJointTextSync::StoreSyncRecord(Original);
 	Original->GetPackage()->SetDirtyFlag(false);
 	FJointTextSync::RecordSavedLink(Original);
 
@@ -496,6 +499,7 @@ bool FJointTextSyncOwnershipTransferTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Deleting the original manager preserves the recipient's pending hash"),
 		FJointTextSync::GetRecordedHash(RecipientPath, Document, true), FJointTextSync::HashText(PendingText));
 
+	FJointTextSync::StoreSyncRecord(Recipient);
 	Recipient->GetPackage()->SetDirtyFlag(false);
 	FJointTextSync::RecordSavedLink(Recipient);
 	const FString RenamedRecipient = TEXT("JM_SyncRenamed_") + Suffix;
@@ -560,7 +564,7 @@ bool FJointTextSyncEventsTest::RunTest(const FString& Parameters)
 
 		TestTrue(TEXT("The watcher applies a changed document"), bApplied);
 
-		//2. Saving the manager exports it on the next tick.
+		//2. Saving the manager exports it just before the save.
 		if (State->Manager.IsValid())
 		{
 			const FJointScriptResult SaveResult = UJointScriptingLibrary::Save(State->Manager.Get());
@@ -587,6 +591,22 @@ bool FJointTextSyncEventsTest::RunTest(const FString& Parameters)
 
 		if (State->Manager.IsValid())
 		{
+			UJointManager* Saved = State->Manager.Get();
+			const FJointSyncRecord Record = FJointTextSync::GetSyncRecord(Saved);
+			TestEqual(TEXT("The save stored the record of the file it wrote"), Record.Hash, FJointTextSync::HashText(Text));
+			TestFalse(TEXT("The record is saved with the asset"), Saved->GetPackage()->IsDirty());
+
+			const FAssetData AssetData = JointEngineCompat::GetAssetByObjectPath(Saved->GetPathName());
+			TestTrue(TEXT("The asset registry has the record"), FJointTextSync::GetSyncRecord(AssetData) == Record);
+			TestTrue(TEXT("In sync from the tags"), FJointTextSync::IsRecordedInSync(AssetData));
+
+			//An edit made in the editor reaches the file before the save, so the saved record is of the file with the edit.
+			UJointEditorFunctionLibrary::AddBaseNode(Saved, nullptr, UJN_Foundation::StaticClass(), FVector2D(0, 600));
+			TestTrue(TEXT("Save the edit"), UJointScriptingLibrary::Save(Saved).bSucceeded);
+			TestNotEqual(TEXT("The save wrote the edit to the file"), ReadFile(State->Document), Text);
+			TestEqual(TEXT("and recorded that file"), FJointTextSync::GetSyncRecord(Saved).Hash, FJointTextSync::HashFile(State->Document));
+			TestTrue(TEXT("The registry has the new record"), FJointTextSync::IsRecordedInSync(JointEngineCompat::GetAssetByObjectPath(Saved->GetPathName())));
+
 			UJointScriptingLibrary::Unlink(State->Manager.Get());
 
 			//Release the saved package file before deleting it.

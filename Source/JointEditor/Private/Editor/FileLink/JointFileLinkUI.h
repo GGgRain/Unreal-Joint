@@ -106,6 +106,9 @@ public:
 	/** Open the File Roots tab of the Joint Management window: every root, its folder on this machine, where the folder comes from, its links and its state. */
 	static void OpenRootsPanel();
 
+	/** Open the File Links tab of the Joint Management window. */
+	static void OpenFileLinksTab();
+
 	/** The stored paths of the links under a root (by its name or an alias), from the asset registry. */
 	static TArray<FString> GetLinkedPathsUnder(const FString& Root);
 };

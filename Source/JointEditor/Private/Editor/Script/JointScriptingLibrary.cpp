@@ -333,19 +333,6 @@ namespace JointScriptingLibraryHelpers
 
 		if (!File.IsEmpty() && FJointTextSync::IsLinkedFile(Manager, File)) FJointTextSync::RecordFormatVersion(Manager);
 
-		if (Options.bSave && (OperationCount > 0 || bCreated || Manager->GetPackage()->IsDirty()))
-		{
-			FJointScriptResult SaveResult = UJointScriptingLibrary::Save(Manager);
-			if (!SaveResult.bSucceeded)
-			{
-				SaveResult.Messages.Insert(Result.Messages, 0);
-				SaveResult.Plan = Result.Plan;
-				SaveResult.File = File;
-				SaveResult.Manager = Manager;
-				return SaveResult;
-			}
-		}
-
 		//The manager now holds what the file holds, so the editor won't apply it again or refuse to export over it.
 		if (!File.IsEmpty()) FJointTextSync::RecordSyncedIfLinked(Manager, File, FileText, Read ? &Read->Dependencies : nullptr);
 
@@ -370,6 +357,20 @@ namespace JointScriptingLibraryHelpers
 				Result.ErrorCode = WriteResult.ErrorCode;
 				Result.Message += TEXT(" The canonical document could not be written back: ") + WriteResult.Message;
 				Result.Messages.Append(WriteResult.Messages);
+			}
+		}
+
+		//Saved after the write back, so the asset records the file as written. An asset that holds its file already is saved when its record is not stored yet.
+		if (Options.bSave && (OperationCount > 0 || bCreated || Manager->GetPackage()->IsDirty() || !FJointTextSync::IsSyncRecordStored(Manager)))
+		{
+			FJointScriptResult SaveResult = UJointScriptingLibrary::Save(Manager);
+			if (!SaveResult.bSucceeded)
+			{
+				SaveResult.Messages.Insert(Result.Messages, 0);
+				SaveResult.Plan = Result.Plan;
+				SaveResult.File = File;
+				SaveResult.Manager = Manager;
+				return SaveResult;
 			}
 		}
 
@@ -498,6 +499,9 @@ FJointScriptResult UJointScriptingLibrary::Save(UJointManager* Manager)
 		Result.Message = FString::Printf(TEXT("Failed to save package [%s]."), *Package->GetName());
 		return Result;
 	}
+
+	//The save stored the sync record on the link (FJointTextSync::StoreSyncRecord). Mirror it for the tools outside the engine.
+	FJointTextSync::RecordSavedLink(Manager);
 
 	Result.Message = FString::Printf(TEXT("Saved [%s]."), *Package->GetName());
 	return Result;
