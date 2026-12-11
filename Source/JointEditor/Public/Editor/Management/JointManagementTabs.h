@@ -42,27 +42,6 @@ public:
 };
 
 
-class JOINTEDITOR_API FJointManagementTab_JointEditorScriptLinkerTab : public IJointManagementSubTab
-{
-public:
-	FJointManagementTab_JointEditorScriptLinkerTab();
-
-	virtual ~FJointManagementTab_JointEditorScriptLinkerTab() override;
-
-public:
-	static TSharedRef<IJointManagementSubTab> MakeInstance();
-
-public:
-	virtual void RegisterTabSpawner(const TSharedPtr<FTabManager>& TabManager) override;
-
-public:
-	virtual const FName GetTabId() override;
-
-	virtual const ETabState::Type GetInitialTabState() override;
-};
-
-
-
 /**
  * Content widget for the FJointManagementTab_JointEditorUtilityTab. it's just a pure slate. make something like this for your own extension.
  */
@@ -104,26 +83,6 @@ public:
 	FReply ResetNodeEditorStyle();
 
 	FReply ResetContextTextEditorStyle();
-};
-
-/**
- * Content widget for the FJointManagementTab_JointEditorUtilityTab. it's just a pure slate. make something like this for your own extension.
- */
-class JOINTEDITOR_API SJointEditorScriptLinkerTab : public SCompoundWidget
-{
-public:
-	SLATE_BEGIN_ARGS(SJointEditorScriptLinkerTab)
-	{
-	}
-
-	SLATE_END_ARGS();
-
-	void Construct(const FArguments& InArgs);
-
-public:
-
-	TSharedPtr<IDetailsView> DetailsView;
-	
 };
 
 

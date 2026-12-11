@@ -8,6 +8,7 @@
 #include "JointEdGraphSchema.h"
 #include "JointEditorLogChannels.h"
 #include "JointEditorSettings.h"
+#include "GraphNode/JointTreeNodeStyle.h"
 #include "EdGraph/EdGraph.h"
 #include "Framework/Application/SlateApplication.h"
 
@@ -84,7 +85,7 @@ void FJointGraphConnectionDrawingPolicy::DetermineWiringStyle(UEdGraphPin* Outpu
 	Params.AssociatedPin1 = OutputPin;
 	Params.AssociatedPin2 = InputPin;
 
-	Params.WireThickness = UJointEditorSettings::Get()->PinConnectionThickness;
+	Params.WireThickness = UJointEditorSettings::Get()->GetPinConnectionThickness(false);
 
 	const EJointGraphConnectionDrawingConnectionType& Type = GetConnectionType(Params);
 
@@ -197,6 +198,12 @@ void FJointGraphConnectionDrawingPolicy::CalHierarchyMap()
 void FJointGraphConnectionDrawingPolicy::DrawTangentConnection(int32 LayerId, const FVector2D& Start,
                                                                const FVector2D& End, const FConnectionParams& Params)
 {
+#if UE_VERSION_OLDER_THAN(5, 8, 0)
+	const FVector2D MousePosition = LocalMousePosition;
+#else
+	const FVector2D MousePosition(AbsoluteMousePosition);
+#endif
+
 	const FVector2D& P0 = Start;
 	const FVector2D& P1 = End;
 
@@ -225,7 +232,7 @@ void FJointGraphConnectionDrawingPolicy::DrawTangentConnection(int32 LayerId, co
 			Bounds += FVector2D(P1);
 			Bounds += FVector2D(P1 - MaximumTangentContribution * P1Tangent);
 
-			bCloseToSpline = Bounds.ComputeSquaredDistanceToPoint(LocalMousePosition) <
+			bCloseToSpline = Bounds.ComputeSquaredDistanceToPoint(MousePosition) <
 				QueryDistanceToBoundingBoxSquared;
 
 			// Draw the bounding box for debugging
@@ -246,13 +253,13 @@ void FJointGraphConnectionDrawingPolicy::DrawTangentConnection(int32 LayerId, co
 
 #if UE_VERSION_OLDER_THAN(5, 6, 0)
 				const FVector2D ClosestPointToSegment = FMath::ClosestPointOnSegment2D(
-					LocalMousePosition, Point1, Point2);
+					MousePosition, Point1, Point2);
 #else
 				const FVector2D ClosestPointToSegment = FMath::ClosestPointOnSegment2D<double>(
-					LocalMousePosition, Point1, Point2);
+					MousePosition, Point1, Point2);
 #endif
 
-				const float DistanceSquared = (LocalMousePosition - ClosestPointToSegment).SizeSquared();
+				const float DistanceSquared = (MousePosition - ClosestPointToSegment).SizeSquared();
 
 				if (DistanceSquared < ClosestDistanceSquared)
 				{
@@ -470,6 +477,9 @@ void FJointGraphConnectionDrawingPolicy::Internal_DrawLineWithArrow(const FVecto
 	// Draw a line/spline
 	DrawConnection(WireLayerID, StartPoint, EndPoint, Params);
 
+	//No arrow on the Tree style: the wires run from tab to tab.
+	if (UJointEditorSettings::Get()->NodeVisualStyle == EJointNodeVisualStyle::Tree) return;
+
 	// Draw the arrow
 	const FVector2D ArrowDrawPos = EndPoint - ArrowRadius;
 	const float AngleInRadians = FMath::Atan2(DeltaPos.Y, DeltaPos.X);
@@ -483,6 +493,15 @@ void FJointGraphConnectionDrawingPolicy::Internal_DrawLineWithArrow(const FVecto
 void FJointGraphConnectionDrawingPolicy::DrawSplineWithArrow(const FGeometry& StartGeom, const FGeometry& EndGeom,
                                                              const FConnectionParams& Params)
 {
+	if (UJointEditorSettings::Get()->NodeVisualStyle == EJointNodeVisualStyle::Tree)
+	{
+		//From the outer side of the output's tab to the outer side of the input's (the tabs touch their nodes).
+		const FVector2D TabStart = FGeometryHelper::VerticalMiddleLeftOf(StartGeom) + FVector2D(JointTreeNodeStyle::PinTabWidth * ZoomFactor, 0.f);
+		const FVector2D TabEnd = FGeometryHelper::VerticalMiddleRightOf(EndGeom) - FVector2D(JointTreeNodeStyle::PinTabWidth * ZoomFactor, 0.f);
+		DrawSplineWithArrow(TabStart, TabEnd, Params);
+		return;
+	}
+
 	const FVector2D StartPoint = FGeometryHelper::VerticalMiddleLeftOf(StartGeom) - FVector2D(
 		JointGraphConnectionDrawingPolicyConstants::StartFudgeX * ZoomFactor, 0.0f);
 	const FVector2D EndPoint = FGeometryHelper::VerticalMiddleRightOf(EndGeom) - FVector2D(
@@ -500,8 +519,8 @@ void FJointGraphConnectionDrawingPolicy::ApplyHoverDeemphasis(UEdGraphPin* Outpu
 
 	const float& ConnectionHighlightFadeBias = InSettings->ConnectionHighlightFadeBias;
 	const float& ConnectionHighlightedFadeInPeriod = InSettings->ConnectionHighlightedFadeInPeriod;
-	const float& PinConnectionThickness = InSettings->PinConnectionThickness;
-	const float& HighlightedPinConnectionThickness = InSettings->HighlightedPinConnectionThickness;
+	const float PinConnectionThickness = InSettings->GetPinConnectionThickness(false);
+	const float HighlightedPinConnectionThickness = InSettings->GetPinConnectionThickness(true);
 
 	const FLinearColor& HighlightedConnectionColor = InSettings->HighlightedConnectionColor;
 
@@ -683,6 +702,12 @@ void FJointGraphConnectionDrawingPolicy::DrawWiggleConnection(int32 LayerId, con
                                                               const FVector2D& End, const FConnectionParams& Params,
                                                               const FWiggleWireConfig& Config)
 {
+#if UE_VERSION_OLDER_THAN(5, 8, 0)
+	const FVector2D MousePosition = LocalMousePosition;
+#else
+	const FVector2D MousePosition(AbsoluteMousePosition);
+#endif
+
 	const FGraphWireId WireId(Params.AssociatedPin1, Params.AssociatedPin2);
 	TSharedPtr<FWiggleWireSimulator> Simulator = GetOrAddSimulator(WireId);
 	if (!Simulator.IsValid())
@@ -725,7 +750,7 @@ void FJointGraphConnectionDrawingPolicy::DrawWiggleConnection(int32 LayerId, con
 		Bounds += End;
 		Bounds += End - (P1Tangent * (1.f / 3.f)); // Approx control point
 
-		if (Bounds.ComputeSquaredDistanceToPoint(LocalMousePosition) < QueryDistanceForCloseSquared)
+		if (Bounds.ComputeSquaredDistanceToPoint(MousePosition) < QueryDistanceForCloseSquared)
 		{
 			// @note Fine phase check: iterate along segments or use a proper Bezier distance function? 
 			float ClosestDistanceSquared = FLT_MAX;
@@ -739,11 +764,11 @@ void FJointGraphConnectionDrawingPolicy::DrawWiggleConnection(int32 LayerId, con
 				const FVector2D Point2 = FMath::CubicInterp(Start, P0Tangent, End, P1Tangent, TestAlpha);
 #if UE_VERSION_OLDER_THAN(5, 6, 0)
 				const FVector2D ClosestPointOnSegment = FMath::ClosestPointOnSegment2D(
-					LocalMousePosition, Point1, Point2);
+					MousePosition, Point1, Point2);
 #else
-				const FVector2D ClosestPointOnSegment = FMath::ClosestPointOnSegment2D<double>(LocalMousePosition, Point1, Point2);
+				const FVector2D ClosestPointOnSegment = FMath::ClosestPointOnSegment2D<double>(MousePosition, Point1, Point2);
 #endif
-				const float DistanceSquared = (LocalMousePosition - ClosestPointOnSegment).SizeSquared();
+				const float DistanceSquared = (MousePosition - ClosestPointOnSegment).SizeSquared();
 				if (DistanceSquared < ClosestDistanceSquared)
 				{
 					ClosestDistanceSquared = DistanceSquared;

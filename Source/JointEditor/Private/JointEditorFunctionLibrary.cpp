@@ -2,27 +2,23 @@
 
 
 #include "JointEditorFunctionLibrary.h"
+#include "Editor/Layout/JointGraphArranger.h"
 
-#include "DesktopPlatformModule.h"
 #include "JointEdGraphNode_Foundation.h"
 #include "JointEdGraphNode_Fragment.h"
 #include "JointEdGraphSchema.h"
 #include "JointEditorLogChannels.h"
 #include "JointEdUtils.h"
-#include "IDesktopPlatform.h"
 
 #include "GraphNode/SJointGraphNodeBase.h"
 #include "JointEdGraph.h"
-#include "JointScriptParser.h"
 #include "Markdown/SJointMDSlate_Admonitions.h"
 
 #include "Framework/Application/SlateApplication.h"
 #include "Node/JointFragment.h"
 #include "Node/JointNodeBase.h"
-#include "Script/JointScriptSettings.h"
 
 #include "Misc/EngineVersionComparison.h"
-#include "Misc/FileHelper.h"
 
 #define LOCTEXT_NAMESPACE "JointEditorFunctionLibrary"
 
@@ -234,10 +230,14 @@ UJointEdGraphNode* UJointEditorFunctionLibrary::AddBaseNode(
 			EJointMDAdmonitionType::Error,
 			10
 		);
+
+		return nullptr;
 	}
 
 	UJointEdGraph* FinalTargetGraph;
 	UJointEdGraph* RootGraph = TargetJointManager->GetJointGraphAs<UJointEdGraph>();
+
+	if (!RootGraph) return nullptr;
 
 	if (OptionalTargetGraph)
 	{
@@ -273,13 +273,19 @@ UJointEdGraphNode* UJointEditorFunctionLibrary::AddBaseNode(
 
 	if (TargetEdClass)
 	{
+		FinalTargetGraph->Modify();
+
 		UJointEdGraphNode* NewEdNode = NewObject<UJointEdGraphNode>(FinalTargetGraph, TargetEdClass, NAME_None, RF_Transactional);
 		NewEdNode->NodeInstance = NewNodeInstance;
 		NewEdNode->CreateNewGuid();
 		NewEdNode->NodePosX = NodePosition.X;
 		NewEdNode->NodePosY = NodePosition.Y;
-		NewEdNode->ResizeNode(NodeSize);
 		NewEdNode->NodeClassData = FJointEdUtils::FindClassDataForNodeClass(NodeClass);
+		NewEdNode->OptionalToolkit = FinalTargetGraph->GetToolkit();
+
+		//Let the node instance apply its placement defaults (ex, EdNodeSetting) before sizing - same as the fragments.
+		NewEdNode->PostPlacedNewNode();
+		NewEdNode->ResizeNode(NodeSize);
 
 		//Set up pins after placing node
 		NewEdNode->AllocateDefaultPins();
@@ -350,6 +356,28 @@ UJointEdGraphNode* UJointEditorFunctionLibrary::AddFragment(
 		NewEdNode->AllocateDefaultPins();
 		NewEdNode->NodeClassData = FJointEdUtils::FindClassDataForNodeClass(NodeClass);
 
+		//Attachment rules can look up the parent hierarchy of the fragment (ex, "a Break node must be somewhere above this node"), so judge it as attached.
+		NewNodeInstance->ParentNode = ParentEdNode->GetCastedNodeInstance();
+
+		//AddSubNode() silently ignores the attachment denied by the node attachment rules, so check it here to avoid returning a node that is not attached anywhere.
+		FPinConnectionResponse AttachResponse;
+		if (!ParentEdNode->CheckCanAddSubNode(NewEdNode, AttachResponse, FSlateApplication::IsInitialized()))
+		{
+			NewNodeInstance->ParentNode = nullptr;
+
+			UE_LOG(LogJointEditor, Warning, TEXT("AddFragment: [%s] can not be attached to [%s]: %s"),
+				*NodeClass->GetName(),
+				*ParentEdNode->GetName(),
+				*AttachResponse.Message.ToString());
+
+			NewEdNode->MarkAsGarbage();
+			NewNodeInstance->MarkAsGarbage();
+
+			return nullptr;
+		}
+
+		ParentEdNode->Modify();
+
 		// Add to parent node
 		ParentEdNode->AddSubNode(NewEdNode);
 
@@ -385,8 +413,7 @@ UJointEdGraphNode* UJointEditorFunctionLibrary::AddManagerFragment(
 }
 
 bool UJointEditorFunctionLibrary::RemoveNode(
-	UEdGraphNode* TargetEdNode, 
-	const FJointScriptLinkerFileEntry& OptionalFileEntry
+	UEdGraphNode* TargetEdNode
 )
 {
 	if (!TargetEdNode) return false;
@@ -424,9 +451,6 @@ bool UJointEditorFunctionLibrary::RemoveNode(
 			}
 		}
 		
-		//clear script linkage here.
-		ClearNodeGuidFromScriptLinkage(OptionalFileEntry, CastedNode->GetCastedNodeInstance()->GetNodeGuid());
-
 		const bool bShouldRefreshParent = SavedParentNode && SavedParentNode != CastedNode;
 		
 		CastedNode->DestroyNode();
@@ -446,8 +470,7 @@ bool UJointEditorFunctionLibrary::RemoveNode(
 
 bool UJointEditorFunctionLibrary::RemoveNodesByGuids(
 	UJointManager* TargetJointManager,
-	const TArray<FGuid>& NodeGuidsToRemove,
-	const FJointScriptLinkerFileEntry& OptionalFileEntry
+	const TArray<FGuid>& NodeGuidsToRemove
 	)
 {
 	if (TargetJointManager == nullptr) return false;
@@ -468,62 +491,12 @@ bool UJointEditorFunctionLibrary::RemoveNodesByGuids(
 
 			if (NodeInstance && NodeGuidsToRemove.Contains(NodeInstance->GetNodeGuid()))
 			{
-				RemoveNode(GraphNode.Get(), OptionalFileEntry);
+				RemoveNode(GraphNode.Get());
 			}
 		}
 	}
 	
 	return true;
-}
-
-bool UJointEditorFunctionLibrary::RemoveNodesByMappingKey(
-	UJointManager* TargetJointManager, 
-	const TArray<FString>& NodeKeysToRemove, 
-	const FJointScriptLinkerFileEntry& FileEntry)
-{
-	FJointScriptLinkerDataElement* LinkElem = UJointScriptSettings::Get()->ScriptLinkData.ScriptLinks.FindByKey(FJointScriptLinkerDataElement(FileEntry));
-
-	if (!LinkElem) return false;
-
-	for (FJointScriptLinkerMapping& Mapping : LinkElem->Mappings)
-	{
-		if (Mapping.JointManager != TargetJointManager) continue;
-
-		for (const FString& NodeMappingKey : NodeKeysToRemove)
-		{
-			if (FJointScriptLinkerNodeSet* FoundGuidSet = Mapping.NodeMappings.Find(NodeMappingKey))
-			{
-				RemoveNodesByGuids(TargetJointManager, FoundGuidSet->NodeGuids, FileEntry);
-
-				//Clear the node mappings for this key in the script linker data element, since all the linked nodes have been removed.
-				//TODO: Do we need this line? because RemoveNode already handles empty mappings..
-				Mapping.NodeMappings.Remove(NodeMappingKey);
-			}
-		}
-	}
-
-	return true;
-}
-
-void UJointEditorFunctionLibrary::RemoveAllNodesLinkedWithScript(
-	UJointManager* TargetJointManager,
-	const FJointScriptLinkerFileEntry& FileEntry)
-{
-	FJointScriptLinkerDataElement* LinkElem = UJointScriptSettings::Get()->ScriptLinkData.ScriptLinks.FindByKey(FJointScriptLinkerDataElement(FileEntry));
-
-	if (!LinkElem) return;
-
-	for (FJointScriptLinkerMapping& Mapping : LinkElem->Mappings)
-	{
-		if (Mapping.JointManager != TargetJointManager) continue;
-
-		TArray<FString> KnownMappingKey;
-		Mapping.NodeMappings.GetKeys(KnownMappingKey);
-		RemoveNodesByMappingKey(TargetJointManager, KnownMappingKey, FileEntry);
-
-		//Clear the node mappings for this Joint manager in the script linker data element, since all the linked nodes have been removed.
-		Mapping.NodeMappings.Empty();
-	}
 }
 
 void UJointEditorFunctionLibrary::RemoveGraph(UJointEdGraph* GraphToRemove)
@@ -567,543 +540,6 @@ void UJointEditorFunctionLibrary::RemoveGraph(UJointEdGraph* GraphToRemove)
 	}
 }
 
-TArray<UJointEdGraphNode*> UJointEditorFunctionLibrary::GetBaseNodesById(
-	const UJointManager* TargetJointManager,
-	const FJointScriptLinkerFileEntry& FileEntry,
-	const FString& KnownId)
-{
-	TArray<UJointEdGraphNode*> ResultNodes;
-
-	FJointScriptLinkerDataElement* LinkElem = UJointScriptSettings::Get()->ScriptLinkData.ScriptLinks.FindByKey(FJointScriptLinkerDataElement(FileEntry));
-
-	if (!LinkElem) return ResultNodes;
-
-	for (FJointScriptLinkerMapping& Mapping : LinkElem->Mappings)
-	{
-		if (Mapping.JointManager == TargetJointManager)
-		{
-			if (FJointScriptLinkerNodeSet* FoundGuid = Mapping.NodeMappings.Find(KnownId))
-			{
-				for (const FGuid& NodeGuid : FoundGuid->NodeGuids)
-				{
-					if (UJointEdGraphNode* ExistingNode = GetBaseNodeGraphNodeForNodeGuid(TargetJointManager, NodeGuid))
-					{
-						ResultNodes.Add(ExistingNode);
-					}
-				}
-			}
-		}
-	}
-
-	return ResultNodes;
-}
-
-TArray<UJointEdGraphNode*> UJointEditorFunctionLibrary::GetOrCreateBaseNodesById(
-	UJointManager* TargetJointManager,
-	const FJointScriptLinkerFileEntry& FileEntry,
-	const FString& KnownId,
-	UEdGraph* OptionalTargetGraphForCreation,
-	TSubclassOf<UJointNodeBase> NodeClassForCreation,
-	const FVector2D NodePositionForCreation,
-	bool& bCreatedNewNode,
-	const FVector2D NodeSizeForCreation,
-	bool bLinkWithScript,
-	bool bClearIdIfCreatedNewNode)
-{
-	TArray<UJointEdGraphNode*> Arr = GetBaseNodesById(TargetJointManager, FileEntry, KnownId);
-
-	if (Arr.Num() == 0)
-	{
-		UE_LOG(LogJointEditor, Log, TEXT("No existing Base nodes found for KnownId: %s, creating new one, OptionalTargetGraphForCreation: %s, NodeClassForCreation: %s"),
-		       *KnownId,
-		       OptionalTargetGraphForCreation ? *OptionalTargetGraphForCreation->GetName() : TEXT("NULL"),
-		       *NodeClassForCreation->GetName()
-		);
-
-		UJointEdGraphNode* NewNode = AddBaseNode(
-			TargetJointManager,
-			OptionalTargetGraphForCreation,
-			NodeClassForCreation,
-			NodePositionForCreation,
-			NodeSizeForCreation
-		);
-
-		if (NewNode)
-		{
-			Arr.Add(NewNode);
-
-			if (bClearIdIfCreatedNewNode)
-			{
-				ClearIdKeyFromScriptLinkage(FileEntry, KnownId);
-			}
-
-			if (bLinkWithScript)
-			{
-				LinkNodeWithScript(NewNode, FileEntry, KnownId);
-			}
-
-			bCreatedNewNode = true;
-		}
-	}
-
-	return Arr;
-}
-
-TArray<UJointEdGraphNode*> UJointEditorFunctionLibrary::GetFragmentNodesById(
-	const UJointManager* TargetJointManager,
-	const FJointScriptLinkerFileEntry& FileEntry,
-	const FString& KnownId)
-{
-	TArray<UJointEdGraphNode*> ResultNodes;
-
-	FJointScriptLinkerDataElement* LinkElem = UJointScriptSettings::Get()->ScriptLinkData.ScriptLinks.FindByKey(FJointScriptLinkerDataElement(FileEntry));
-
-	if (!LinkElem) return ResultNodes;
-
-	for (FJointScriptLinkerMapping& Mapping : LinkElem->Mappings)
-	{
-		if (Mapping.JointManager == TargetJointManager)
-		{
-			if (FJointScriptLinkerNodeSet* FoundGuid = Mapping.NodeMappings.Find(KnownId))
-			{
-				for (const FGuid& NodeGuid : FoundGuid->NodeGuids)
-				{
-					if (UJointEdGraphNode* ExistingNode = GetFragmentGraphNodeForNodeGuid(TargetJointManager, NodeGuid))
-					{
-						ResultNodes.Add(ExistingNode);
-					}
-				}
-			}
-		}
-	}
-
-	return ResultNodes;
-}
-
-TArray<UJointEdGraphNode*> UJointEditorFunctionLibrary::GetOrCreateFragmentNodesByIds(
-	UJointManager* TargetJointManager,
-	const FJointScriptLinkerFileEntry& FileEntry,
-	const FString& KnownId,
-	UJointEdGraphNode* ParentEdNodeForCreation,
-	TSubclassOf<UJointNodeBase> NodeClassForCreation,
-	bool& bCreatedNewNode,
-	bool bLinkWithScript,
-	bool bClearIdIfCreatedNewNode)
-{
-	TArray<UJointEdGraphNode*> Arr = GetFragmentNodesById(TargetJointManager, FileEntry, KnownId);
-
-	if (Arr.Num() == 0)
-	{
-		UE_LOG(LogJointEditor, Log, TEXT("No existing Fragment nodes found for KnownId: %s, creating new one, ParentEdNodeForCreation: %s, NodeClassForCreation: %s"),
-		       *KnownId,
-		       ParentEdNodeForCreation ? *ParentEdNodeForCreation->GetName() : TEXT("NULL"),
-		       *NodeClassForCreation->GetName()
-		);
-
-		UJointEdGraphNode* NewNode = AddFragment(
-			TargetJointManager,
-			ParentEdNodeForCreation,
-			NodeClassForCreation
-		);
-
-		if (NewNode)
-		{
-			Arr.Add(NewNode);
-
-			if (bClearIdIfCreatedNewNode)
-			{
-				ClearIdKeyFromScriptLinkage(FileEntry, KnownId);
-			}
-
-			if (bLinkWithScript)
-			{
-				LinkNodeWithScript(NewNode, FileEntry, KnownId);
-			}
-
-			bCreatedNewNode = true;
-		}
-	}
-
-	return Arr;
-}
-
-TArray<UJointEdGraphNode*> UJointEditorFunctionLibrary::GetManagerFragmentNodesById(
-	const UJointManager* TargetJointManager,
-	const FJointScriptLinkerFileEntry& FileEntry,
-	const FString& KnownId)
-{
-	TArray<UJointEdGraphNode*> ResultNodes;
-
-	FJointScriptLinkerDataElement* LinkElem = UJointScriptSettings::Get()->ScriptLinkData.ScriptLinks.FindByKey(FJointScriptLinkerDataElement(FileEntry));
-
-	if (!LinkElem) return ResultNodes;
-
-	for (FJointScriptLinkerMapping& Mapping : LinkElem->Mappings)
-	{
-		if (Mapping.JointManager == TargetJointManager)
-		{
-			if (FJointScriptLinkerNodeSet* FoundGuid = Mapping.NodeMappings.Find(KnownId))
-			{
-				for (const FGuid& NodeGuid : FoundGuid->NodeGuids)
-				{
-					if (UJointEdGraphNode* ExistingNode = GetManagerFragmentGraphNodeForNodeGuid(TargetJointManager, NodeGuid))
-					{
-						ResultNodes.Add(ExistingNode);
-					}
-				}
-			}
-		}
-	}
-
-	return ResultNodes;
-}
-
-TArray<UJointEdGraphNode*> UJointEditorFunctionLibrary::GetOrCreateManagerFragmentNodesById(
-	UJointManager* TargetJointManager,
-	const FJointScriptLinkerFileEntry& FileEntry,
-	const FString& KnownId,
-	TSubclassOf<UJointNodeBase> NodeClassForCreation,
-	bool& bCreatedNewNode,
-	bool bLinkWithScript,
-	bool bClearIdIfCreatedNewNode)
-{
-	TArray<UJointEdGraphNode*> Arr = GetManagerFragmentNodesById(TargetJointManager, FileEntry, KnownId);
-
-	if (Arr.Num() == 0)
-	{
-		UE_LOG(LogJointEditor, Log, TEXT("No existing Manager Fragment nodes found for KnownId: %s, creating new one, NodeClassForCreation: %s"),
-		       *KnownId,
-		       *NodeClassForCreation->GetName()
-		);
-
-		UJointEdGraphNode* NewNode = AddManagerFragment(
-			TargetJointManager,
-			NodeClassForCreation
-		);
-
-		if (NewNode)
-		{
-			Arr.Add(NewNode);
-
-			if (bClearIdIfCreatedNewNode)
-			{
-				ClearIdKeyFromScriptLinkage(FileEntry, KnownId);
-			}
-
-			if (bLinkWithScript)
-			{
-				LinkNodeWithScript(NewNode, FileEntry, KnownId);
-			}
-
-			bCreatedNewNode = true;
-		}
-	}
-
-	return Arr;
-}
-
-
-void UJointEditorFunctionLibrary::LinkNodeWithScript(
-	UJointEdGraphNode* TargetEdNode,
-	const FJointScriptLinkerFileEntry& FileEntry,
-	const FString& Id
-)
-{
-	TargetEdNode->ExternalSourceEntry = FileEntry;
-
-	UJointManager* TargetManager = TargetEdNode->GetJointManager();
-
-	if (!TargetManager) return;
-
-	// TODO: do setting set up here
-
-
-	FJointScriptLinkerDataElement* LinkElem = UJointScriptSettings::Get()->ScriptLinkData.ScriptLinks.FindByKey(FJointScriptLinkerDataElement(FileEntry));
-
-	if (!LinkElem)
-	{
-		//create new entry
-		FJointScriptLinkerDataElement NewLinkElem;
-
-		NewLinkElem.FileEntry = FileEntry;
-		NewLinkElem.Mappings = TArray<FJointScriptLinkerMapping>();
-
-		UJointScriptSettings::Get()->ScriptLinkData.ScriptLinks.Add(NewLinkElem);
-		LinkElem = UJointScriptSettings::Get()->ScriptLinkData.ScriptLinks.FindByKey(FJointScriptLinkerDataElement(FileEntry));
-	}
-
-	//find or create mapping for the Joint manager
-	FJointScriptLinkerMapping* TargetMapping = nullptr;
-
-	for (FJointScriptLinkerMapping& Mapping : LinkElem->Mappings)
-	{
-		if (Mapping.JointManager == TargetManager)
-		{
-			TargetMapping = &Mapping;
-			break;
-		}
-	}
-
-	if (!TargetMapping)
-	{
-		//create new mapping
-		FJointScriptLinkerMapping NewMapping;
-		NewMapping.JointManager = TargetManager;
-		LinkElem->Mappings.Add(NewMapping);
-		TargetMapping = &LinkElem->Mappings.Last();
-	}
-
-	//add node mapping
-
-	UJointNodeBase* NodeInstance = TargetEdNode->GetCastedNodeInstance();
-
-	if (NodeInstance)
-	{
-		TargetMapping->FindOrAddNodeMappingSetForId(Id).NodeGuids.Add(NodeInstance->GetNodeGuid());
-	}
-}
-
-void UJointEditorFunctionLibrary::LinkParserWithScript(UJointScriptParser* Parser, const FJointScriptLinkerFileEntry& FileEntry)
-{
-	if (!Parser) return;
-
-	FJointScriptLinkerDataElement* LinkElem = UJointScriptSettings::Get()->ScriptLinkData.ScriptLinks.FindByKey(FJointScriptLinkerDataElement(FileEntry));
-
-	if (!LinkElem)
-	{
-		//create new entry
-		FJointScriptLinkerDataElement NewLinkElem;
-
-		NewLinkElem.FileEntry = FileEntry;
-		NewLinkElem.Mappings = TArray<FJointScriptLinkerMapping>();
-
-		UJointScriptSettings::Get()->ScriptLinkData.ScriptLinks.Add(NewLinkElem);
-		LinkElem = UJointScriptSettings::Get()->ScriptLinkData.ScriptLinks.FindByKey(FJointScriptLinkerDataElement(FileEntry));
-	}
-
-	TSubclassOf<UJointScriptParser> AssetClassForCDO = nullptr;
-
-	if (Parser->HasAnyFlags(RF_ClassDefaultObject))
-	{
-		UClass* ParserClass = Parser->GetClass();
-
-		AssetClassForCDO = ParserClass;
-
-		if (UBlueprintGeneratedClass* BPClass = Cast<UBlueprintGeneratedClass>(ParserClass))
-		{
-			if (UBlueprint* BlueprintAsset = Cast<UBlueprint>(BPClass->ClassGeneratedBy))
-			{
-				if (UClass* GeneratedClass = BlueprintAsset->GeneratedClass)
-				{
-					AssetClassForCDO = GeneratedClass;
-				}
-			}
-		}
-	}
-	else
-	{
-		AssetClassForCDO = Parser->GetClass();
-	}
-
-	LinkElem->ParserData.ScriptParser = AssetClassForCDO;
-
-	// Serialize the object.
-	FMemoryWriter MemoryWriter(LinkElem->ParserData.ParserInstanceData, true);
-	Parser->Serialize(MemoryWriter);
-}
-
-void UJointEditorFunctionLibrary::OpenJointScriptFileSelectionWindow(TArray<FString>& OutFilePaths, bool bAllowMultipleSelection)
-{
-	OutFilePaths.Empty();
-
-	IDesktopPlatform* DesktopPlatform = FDesktopPlatformModule::Get();
-
-	if (!DesktopPlatform)
-	{
-		UE_LOG(LogJointEditor, Error, TEXT("Desktop Platform module is not available. Cannot open file dialog."));
-
-		return;
-	}
-
-	const void* ParentWindowHandle = FSlateApplication::Get().FindBestParentWindowHandleForDialogs(nullptr);
-
-	FString DefaultPath = FPaths::ProjectDir();
-
-	DesktopPlatform->OpenFileDialog(
-		ParentWindowHandle,
-		NSLOCTEXT("JointEdUtils", "ImportJointManagerTitle", "Import Joint Manager").ToString(),
-		DefaultPath,
-		TEXT(""),
-		TEXT("All Files (*.*)|*.*"),
-		bAllowMultipleSelection ? EFileDialogFlags::Multiple : EFileDialogFlags::None,
-		OutFilePaths
-	);
-
-	for (FString& OutFile : OutFilePaths)
-	{
-		FPaths::NormalizeFilename(OutFile);
-
-		if (FPaths::IsRelative(OutFile))
-		{
-			OutFile = FPaths::ConvertRelativePathToFull(OutFile);
-		}
-	}
-}
-
-void UJointEditorFunctionLibrary::ImportFileToJointManager(
-	UJointManager* TargetManager,
-	const FString& FilePath,
-	UJointScriptParser* Parser,
-	const bool& bFireNotifications
-)
-{
-	FJointEdUtils::StoreEditorModuleClassCache();
-
-	if (TargetManager == nullptr || FilePath.IsEmpty() || !Parser)
-	{
-		FireNotification(
-			NSLOCTEXT("JointEdUtils", "JointScriptImport_Failure_Title", "Joint Script Import Failed"),
-			NSLOCTEXT("JointEdUtils", "JointScriptImport_Failure_Message_InvalidInputs", "Invalid inputs provided for importing Joint Script."),
-			EJointMDAdmonitionType::Error);
-
-		return;
-	}
-
-	FString FileContents;
-	if (!FFileHelper::LoadFileToString(FileContents, *FilePath))
-	{
-		FireNotification(
-			NSLOCTEXT("JointEdUtils", "JointScriptImport_Failure_Title", "Joint Script Import Failed"),
-			FText::Format(
-				NSLOCTEXT("JointEdUtils", "JointScriptImport_Failure_Message_CouldNotReadFile", "Could not read the file: {0}"),
-				FText::FromString(FPaths::GetCleanFilename(FilePath))
-			),
-			EJointMDAdmonitionType::Error);
-
-		return;
-	}
-
-	FJointScriptLinkerFileEntry FileEntry;
-	FileEntry.FilePath = FilePath;
-
-	const bool& Result = Parser->HandleImporting(
-		TargetManager,
-		FileContents,
-		FileEntry
-	);
-
-	if (bFireNotifications)
-	{
-		if (Result)
-		{
-			FireNotification(
-				NSLOCTEXT("JointEdUtils", "JointScriptImport_Success_Title", "Joint Script Import Successful"),
-				FText::Format(
-					NSLOCTEXT("JointEdUtils", "JointScriptImport_Success_Message", "Successfully imported the file '{0}' with {1} parser."),
-					FText::FromString(FPaths::GetCleanFilename(FilePath)),
-					FText::FromString(Parser->GetName())
-				),
-				EJointMDAdmonitionType::Info);
-
-			TargetManager->MarkPackageDirty();
-		}
-		else
-		{
-			FireNotification(
-				NSLOCTEXT("JointEdUtils", "JointScriptImport_Failure_Title", "Joint Script Import Failed"),
-				FText::Format(
-					NSLOCTEXT("JointEdUtils", "JointScriptImport_Failure_Message_ParserFailed", "The parser '{0}' failed to import the file '{1}'."),
-					FText::FromString(Parser->GetName()),
-					FText::FromString(FPaths::GetCleanFilename(FilePath))
-				),
-				EJointMDAdmonitionType::Error);
-		}
-	}
-}
-
-void UJointEditorFunctionLibrary::UnlinkNodeFromScript(
-	UJointEdGraphNode* TargetEdNode
-)
-{
-	if (!TargetEdNode) return;
-
-	UJointManager* TargetManager = TargetEdNode->GetJointManager();
-
-	if (!TargetManager) return;
-
-	const FJointScriptLinkerFileEntry& ExistingEntry = TargetEdNode->ExternalSourceEntry;
-
-	// TODO: do setting clean up
-	FJointScriptLinkerDataElement* LinkElem = UJointScriptSettings::Get()->ScriptLinkData.ScriptLinks.FindByKey(FJointScriptLinkerDataElement(ExistingEntry));
-
-	TargetEdNode->ExternalSourceEntry = FJointScriptLinkerFileEntry();
-
-	if (!LinkElem)
-	{
-		FJointEdUtils::FireNotification(
-			LOCTEXT("JointEditorFunctionLibrary_UnlinkNodeFromScript_NoMappingFound_Title", "No Mapping Found"),
-			LOCTEXT("JointEditorFunctionLibrary_UnlinkNodeFromScript_NoMappingFound_Message", "ExistingEntry mapping not found in the Joint Script Settings."),
-			EJointMDAdmonitionType::Warning,
-			5
-		);
-
-		//just update the node and return
-		TargetEdNode->Update();
-
-		return;
-	}
-
-	for (FJointScriptLinkerMapping& Mapping : LinkElem->Mappings)
-	{
-		Mapping.RemoveNodeGuidFromAllMappings(TargetEdNode->GetCastedNodeInstance()->GetNodeGuid());
-	}
-
-	TargetEdNode->Update();
-}
-
-void UJointEditorFunctionLibrary::ClearIdKeyFromScriptLinkage(const FJointScriptLinkerFileEntry& FileEntry, const FString& Id)
-{
-	FJointScriptLinkerDataElement* LinkElem = UJointScriptSettings::Get()->ScriptLinkData.ScriptLinks.FindByKey(FJointScriptLinkerDataElement(FileEntry));
-
-	if (!LinkElem) return;
-
-	for (FJointScriptLinkerMapping& Mapping : LinkElem->Mappings)
-	{
-		Mapping.NodeMappings.Remove(Id);
-	}
-}
-
-void UJointEditorFunctionLibrary::ClearNodeGuidFromScriptLinkage(const FJointScriptLinkerFileEntry& FileEntry, const FGuid& NodeGuid)
-{
-	if (!FileEntry.IsValid()) return; 
-	
-	FJointScriptLinkerDataElement* LinkElem = UJointScriptSettings::Get()->ScriptLinkData.ScriptLinks.FindByKey(FJointScriptLinkerDataElement(FileEntry));
-
-	if (!LinkElem) return;
-
-	for (FJointScriptLinkerMapping& Mapping : LinkElem->Mappings)
-	{
-		// Clear the nodes from the mappings.
-		Mapping.RemoveNodeGuidFromAllMappings(NodeGuid);
-	}
-}
-
-void UJointEditorFunctionLibrary::LinkNodesWithScriptBulk(const TArray<UJointEdGraphNode*>& TargetEdNodes, const FJointScriptLinkerFileEntry& FileEntry, const FString& Id)
-{
-	for (UJointEdGraphNode* EdNode : TargetEdNodes)
-	{
-		LinkNodeWithScript(EdNode, FileEntry, Id);
-	}
-}
-
-void UJointEditorFunctionLibrary::UnlinkNodesFromScriptBulk(const TArray<UJointEdGraphNode*>& TargetEdNodes)
-{
-	for (UJointEdGraphNode* EdNode : TargetEdNodes)
-	{
-		UnlinkNodeFromScript(EdNode);
-	}
-}
-
 UJointNodeBase* UJointEditorFunctionLibrary::GetNodeInstanceAs(const UJointEdGraphNode* TargetEdNode, const TSubclassOf<UJointNodeBase> NodeClass)
 {
 	if (!TargetEdNode) return nullptr;
@@ -1120,48 +556,6 @@ UJointNodeBase* UJointEditorFunctionLibrary::GetNodeInstanceAs(const UJointEdGra
 	}
 
 	return nullptr;
-}
-
-FJointScriptLinkerNodeSet UJointEditorFunctionLibrary::GetNodeGuidsLinkedWithScript(UJointManager* TargetJointManager, const FJointScriptLinkerFileEntry& FileEntry, const FString& Id)
-{
-	FJointScriptLinkerDataElement* LinkElem = UJointScriptSettings::Get()->ScriptLinkData.ScriptLinks.FindByKey(FJointScriptLinkerDataElement(FileEntry));
-
-	if (!LinkElem) return FJointScriptLinkerNodeSet();
-
-	for (FJointScriptLinkerMapping& Mapping : LinkElem->Mappings)
-	{
-		if (Mapping.JointManager == TargetJointManager)
-		{
-			if (FJointScriptLinkerNodeSet* FoundGuid = Mapping.NodeMappings.Find(Id))
-			{
-				return *FoundGuid;
-			}
-		}
-	}
-
-	return FJointScriptLinkerNodeSet();
-}
-
-TMap<FString, FJointScriptLinkerNodeSet> UJointEditorFunctionLibrary::GetAllNodeGuidsLinkedWithScript(
-	UJointManager* TargetJointManager,
-	const FJointScriptLinkerFileEntry& FileEntry
-)
-{
-	for (const FJointScriptLinkerDataElement& LinkElem : UJointScriptSettings::Get()->ScriptLinkData.ScriptLinks)
-	{
-		if (LinkElem.FileEntry != FileEntry) continue;
-
-		for (const FJointScriptLinkerMapping& Mapping : LinkElem.Mappings)
-		{
-			if (Mapping.JointManager != TargetJointManager) continue;
-
-			return Mapping.NodeMappings;
-		}
-	}
-
-	TMap<FString, FJointScriptLinkerNodeSet> ResultMap;
-
-	return ResultMap; // return empty map if no mapping found
 }
 
 void UJointEditorFunctionLibrary::SetBaseNodeFitSizeToContent(UJointEdGraphNode* TargetEdNode, bool bFit)
@@ -1203,76 +597,12 @@ void UJointEditorFunctionLibrary::AutomaticallyAlignNodesFromEntry(
 {
 	if (!TargetJointManager) return;
 
-	UJointEdGraphNode* StartNode = FindEntryNode(TargetJointManager);
-	if (!StartNode) return;
+	FJointLayoutSettings Settings = FJointGraphArranger::GetDefaultSettings();
+	Settings.Spacing = FVector2D(FMath::Max(LevelSpacingX, 0.f), FMath::Max(NodeSpacingY, 0.f));
 
-	FScopedTransaction Transaction(FText::FromString("Align Nodes Centered"));
-	TargetJointManager->Modify();
-
-	TMap<int32, TArray<UJointEdGraphNode*>> LevelMap;
-	TMap<UJointEdGraphNode*, int32> NodeToLevel;
-	TArray<UJointEdGraphNode*> Queue;
-
-	Queue.Add(StartNode);
-	NodeToLevel.Add(StartNode, 0);
-
-	int32 MaxLevel = 0;
-	int32 Head = 0;
-	while (Head < Queue.Num())
+	for (UJointEdGraph* Graph : UJointEdGraph::GetAllGraphsFrom(TargetJointManager))
 	{
-		UJointEdGraphNode* Current = Queue[Head++];
-		int32 Level = NodeToLevel[Current];
-		MaxLevel = FMath::Max(MaxLevel, Level);
-		LevelMap.FindOrAdd(Level).AddUnique(Current);
-
-		for (UJointEdGraphNode* Child : GetConnectedNodesOnOutputPins(Current, true))
-		{
-			if (!NodeToLevel.Contains(Child))
-			{
-				NodeToLevel.Add(Child, Level + 1);
-				Queue.Add(Child);
-			}
-		}
-	}
-
-	for (int32 Level = 0; Level <= MaxLevel; ++Level)
-	{
-		TArray<UJointEdGraphNode*>& NodesInLevel = LevelMap[Level];
-
-		float TargetCenterY = 0.f;
-		
-		if (Level == 0)
-		{
-			TargetCenterY = StartNode->NodePosY;
-		}
-		else
-		{
-			float ParentSumY = 0.f;
-			int32 ParentCount = 0;
-			for (auto N : NodesInLevel)
-			{
-				TArray<UJointEdGraphNode*> Parents = GetConnectedNodesOnInputPins(N, true);
-				for (auto P : Parents)
-				{
-					ParentSumY += P->NodePosY;
-					ParentCount++;
-				}
-			}
-			TargetCenterY = (ParentCount > 0) ? (ParentSumY / ParentCount) : 0.f;
-		}
-		
-		float LevelTotalHeight = (NodesInLevel.Num() - 1) * NodeSpacingY;
-		float StartY = TargetCenterY - (LevelTotalHeight / 2.f);
-
-		for (int32 i = 0; i < NodesInLevel.Num(); ++i)
-		{
-			UJointEdGraphNode* Node = NodesInLevel[i];
-			if (!Node) continue;
-
-			Node->Modify();
-			Node->NodePosX = Level * LevelSpacingX;
-			Node->NodePosY = StartY + (i * NodeSpacingY);
-		}
+		FJointGraphArranger::ArrangeNodes(Graph, TArray<UEdGraphNode*>(), Settings);
 	}
 }
 

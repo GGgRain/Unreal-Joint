@@ -140,3 +140,8 @@ bool UVolt_ASM_InterpBackgroundColor::IsActive()
 	
 	return false;
 }
+
+void UVolt_ASM_InterpBackgroundColor::GetVariableTypes(TArray<TSubclassOf<UVoltVariableBase>>& OutTypes) const
+{
+	OutTypes.AddUnique(UVoltVar_BackgroundColor::StaticClass());
+}

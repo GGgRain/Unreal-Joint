@@ -34,6 +34,17 @@ void UVoltVariableBase::ClearCachedActions()
 	bCachedActions = false;
 }
 
+void UVoltVariableBase::CaptureVariable(const TWeakPtr<SWidget>& SlateToRead)
+{
+	if (!SlateToRead.IsValid()) return;
+	if (!CheckCachedActions()) CacheActions();
+
+	for (UVoltVariableActionBase* ActionBase : CachedActions)
+	{
+		if (ActionBase && ActionBase->CheckSupportWidget(SlateToRead) && ActionBase->CaptureVariable(this, SlateToRead)) return;
+	}
+}
+
 void UVoltVariableBase::ApplyVariable(const TWeakPtr<SWidget>& SlateToApply)
 {
 	if(!CheckCachedActions()) CacheActions();

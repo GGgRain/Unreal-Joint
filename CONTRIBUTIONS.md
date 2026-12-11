@@ -10,6 +10,9 @@ If you've ever contributed the system via Official Discord, please let me know a
 @hero2xyz (https://github.com/hero2xyz): 
 + **Implemented a complete physics-based wire connection visual simulation system with wiggle behavior for Joint.** Thanks a lot, it looks really cool :D
 
+@sandjarka (https://github.com/sandjarka): 
++ **Implemented the Joint Text API (#41): a text format for Joint managers, its editor API and the JointScript commandlet, and the editor sync between Joint managers and their documents.** It became the base of the Joint file links in Joint 2.14.0.
+
 ## Bug Reporting
 @PetrMaxa (https://github.com/PetrMaxa): 
 + Pointed out several MSVC version compatibility issues over several times.

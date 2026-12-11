@@ -76,7 +76,8 @@ public:
 	 * Used for the debugger to identify the execution element.
 	 * Note: This is cheap - Guid is 16 bytes only.
 	 */
-	UPROPERTY(Transient)
+	// Intentionally non-deterministic: every queue entry needs a fresh debugger ID.
+	UPROPERTY(Transient, meta=(IgnoreForMemberInitializationTest))
 	FGuid ExecutionElementGuid = FGuid::NewGuid();
 	
 public:
@@ -105,6 +106,14 @@ public:
 public:
 	UPROPERTY(EditAnywhere, Category = "Data")
 	FName PropertyName;
+
+	/**
+	 * Always show the property on the graph node as an editable row (pinned). Otherwise, in the summary display (Joint editor settings,
+	 * Simple Display Style), the node shows the property only when it differs from its default, as a chip, and every property in the
+	 * tray that opens under the node. A pin or unpin on a node overrides this for that node.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Data")
+	bool bAlwaysShowOnNode = false;
 };
 
 
@@ -158,7 +167,8 @@ public:
 	 * This is useful when want to make a filter for this instance.
 	 * This property will be exposed in the detail tab and be editable for the possible modification.
 	 */
-	UPROPERTY(EditDefaultsOnly, AdvancedDisplay, Category = "Node")
+	// Not replicated: every peer has it from the class, and sets can't be replicated.
+	UPROPERTY(EditDefaultsOnly, NotReplicated, AdvancedDisplay, Category = "Node")
 	TSet<TSubclassOf<UJointNodeBase>> AllowedType;
 
 	/**
@@ -166,7 +176,8 @@ public:
 	 * This is useful when want to make a filter for this instance.
 	 * This property will be exposed in the detail tab and be editable for the possible modification.
 	 */
-	UPROPERTY(EditDefaultsOnly, AdvancedDisplay, Category = "Node")
+	// Not replicated: every peer has it from the class, and sets can't be replicated.
+	UPROPERTY(EditDefaultsOnly, NotReplicated, AdvancedDisplay, Category = "Node")
 	TSet<TSubclassOf<UJointNodeBase>> DisallowedType;
 
 public:
@@ -204,6 +215,12 @@ public:
 	static TArray<TSharedPtr<FTokenizedMessage>> GetCompilerMessage(FJointNodePointer& Structure, UJointNodeBase* Node, const FString& OptionalStructurePropertyName);
 
 	void PostSerialize(const FArchive& Ar); 
+
+	/**
+	 * Whether loading resets a pointer of Package that points to NodePath.
+	 * Only the pointers in a package with a Joint manager are reset, and only when they point into another package.
+	 */
+	static bool IsExternalReferenceToReset(const UPackage* Package, const FSoftObjectPath& NodePath);
 #endif
 	
 };
@@ -429,7 +446,53 @@ public:
 public:
 	
 	void UpdateFromNode(const UJointNodeBase* Node);
-	
+
+};
+
+
+/**
+ * Node setting for the Tree visual style of the Joint graph (Joint Editor Preferences > Node Visual Style).
+ * It sits beside FJointEdNodeSetting, which the Legacy style reads; the Tree style still takes the iconic color and the names from there.
+ */
+USTRUCT(BlueprintType)
+struct JOINT_API FJointEdTreeNodeSetting
+{
+	GENERATED_BODY()
+
+public:
+
+	/**
+	 * Whether the accent (the bar left of the node's row and the dashed line along its subtree) uses AccentColor.
+	 * Off: the accent comes from the node's iconic color.
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category="Editor|Visual|Tree")
+	bool bUseCustomAccentColor = false;
+
+	/**
+	 * The accent color of the node on the Tree style.
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category="Editor|Visual|Tree", meta=(EditCondition="bUseCustomAccentColor"))
+	FLinearColor AccentColor = FLinearColor(0.06f, 0.63f, 0.95f, 1.f);
+
+	/**
+	 * Whether to keep only the hue of the accent and give it the lightness and chroma every accent shares (OKLCH 0.80 / 0.13), so all the
+	 * classes read alike on the dark node. A color of little chroma becomes a neutral gray. Off: the color is used as it is.
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category="Editor|Visual|Tree")
+	bool bNormalizeAccentColor = true;
+
+	/**
+	 * Whether the row shows the class name after the node name.
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category="Editor|Visual|Tree")
+	bool bShowClassName = true;
+
+	/**
+	 * Whether a new node of this class starts collapsed, with only its row shown.
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category="Editor|Visual|Tree")
+	bool bCollapsedByDefault = false;
+
 };
 
 

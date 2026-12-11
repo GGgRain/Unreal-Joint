@@ -426,14 +426,11 @@ public:
 	void OnSolidifySubNodes();
 	bool CheckCanSolidifySubNodes() const;
 
-	void OnToggleVisibilityChangeModeForSimpleDisplayProperty();
-	bool GetCheckedToggleVisibilityChangeModeForSimpleDisplayProperty() const;
+	void OnOpenNodeSource();
+	bool CanOpenNodeSource();
 
-	void NotifyGraphOnVisibilityChangeModeForSimpleDisplayPropertyStarted();
-	void NotifyGraphOnVisibilityChangeModeForSimpleDisplayPropertyEnded();
-	
-	void OnUnlinkScriptFromSelectedNodes();
-	bool CanUnlinkScriptFromSelectedNodes();
+	void OnArrangeNodes();
+	bool CanArrangeNodes();
 
 	void OnCreateNodePresetFromSelectedBaseNode();
 	bool CanCreateNodePresetFromSelectedBaseNode() const;
@@ -456,10 +453,6 @@ public:
 
 	void OnContentBrowserAssetDoubleClicked(const FAssetData& AssetData);
 	
-private:
-
-	bool bIsOnVisibilityChangeModeForSimpleDisplayProperty = false;
-
 public:
 
 	//Convenient Editor Action.

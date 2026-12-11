@@ -22,7 +22,6 @@
 #include "JointEditorStyle.h"
 #include "JointFunctionLibrary.h"
 #include "JointNodePreset.h"
-#include "JointScriptParser.h"
 #include "SNodePanel.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "EditorTools/SJointNotificationWidget.h"
@@ -38,7 +37,6 @@
 
 #include "Misc/EngineVersionComparison.h"
 #include "Misc/FileHelper.h"
-#include "Script/JointScriptSettings.h"
 
 
 #define LOCTEXT_NAMESPACE "JointEdUtils"
@@ -49,6 +47,11 @@ void FJointEdUtils::GetEditorNodeSubClasses(const UClass* BaseClass, TArray<FJoi
 {
 	FJointEditorModule& EditorModule = FModuleManager::GetModuleChecked<
 		FJointEditorModule>(TEXT("JointEditor"));
+
+	//The caches used to be stored only when a Joint editor opens. Store them on the first use too, so scripts and commandlets
+	//that never open an editor find the dedicated editor node classes. (It does nothing when the caches are stored already.)
+	EditorModule.StoreClassCaches();
+
 	FJointGraphNodeClassHelper* ClassCache = EditorModule.GetEdClassCache().Get();
 
 	if (ClassCache)
@@ -61,6 +64,9 @@ void FJointEdUtils::GetNodeSubClasses(const UClass* BaseClass, TArray<FJointGrap
 {
 	FJointEditorModule& EditorModule = FModuleManager::GetModuleChecked<
 		FJointEditorModule>(TEXT("JointEditor"));
+
+	//See GetEditorNodeSubClasses().
+	EditorModule.StoreClassCaches();
 
 	FJointGraphNodeClassHelper* ClassCache = EditorModule.GetClassCache().Get();
 
@@ -967,16 +973,20 @@ void FJointEdUtils::FireNotification(const FText& NotificationTitleText, const F
 	NotificationInfo.FadeOutDuration = 1.3f;
 	NotificationInfo.ExpireDuration = DurationSeconds;
 	NotificationInfo.WidthOverride = FOptionalSize();
-	NotificationInfo.ContentWidget = SNew(SJointNotificationWidget)
-	[
-		SNew(SJointMDSlate_Admonitions)
-		.AdmonitionType(AdmonitionType)
-		.CustomHeaderText(NotificationTitleText)
-		.bUseDescriptionText(true)
-		.DescriptionText(NotificationText)
-	];
+	//Commandlets and headless automation runs have no Slate application to show the notification on - log only.
+	if (FSlateApplication::IsInitialized())
+	{
+		NotificationInfo.ContentWidget = SNew(SJointNotificationWidget)
+		[
+			SNew(SJointMDSlate_Admonitions)
+			.AdmonitionType(AdmonitionType)
+			.CustomHeaderText(NotificationTitleText)
+			.bUseDescriptionText(true)
+			.DescriptionText(NotificationText)
+		];
 
-	FSlateNotificationManager::Get().AddNotification(NotificationInfo);
+		FSlateNotificationManager::Get().AddNotification(NotificationInfo);
+	}
 
 	if (bReportOnLog)
 	{
@@ -993,6 +1003,7 @@ void FJointEdUtils::FireNotification(const FText& NotificationTitleText, const F
 			break;
 		case EJointMDAdmonitionType::Warning:
 			UE_LOG(LogJointEditor, Warning, TEXT("%s: %s"), *NotificationTitleText.ToString(), *NotificationText.ToString());
+			break;
 		case EJointMDAdmonitionType::Caution:
 			UE_LOG(LogJointEditor, Warning, TEXT("%s: %s"), *NotificationTitleText.ToString(), *NotificationText.ToString());
 			break;
@@ -1009,11 +1020,6 @@ void FJointEdUtils::FireNotification(const FText& NotificationTitleText, const F
 	}
 }
 
-void FJointEdUtils::OpenJointScriptFileSelectionWindow(TArray<FString>& OutFilePaths, bool bAllowMultipleSelection)
-{
-	UJointEditorFunctionLibrary::OpenJointScriptFileSelectionWindow(OutFilePaths, bAllowMultipleSelection);
-}
-
 void FJointEdUtils::StoreEditorModuleClassCache()
 {
 	FJointEditorModule& EditorModule = FModuleManager::GetModuleChecked<FJointEditorModule>(TEXT("JointEditor"));
@@ -1022,15 +1028,6 @@ void FJointEdUtils::StoreEditorModuleClassCache()
 	EditorModule.StoreClassCaches();
 }
 
-void FJointEdUtils::ImportFileToJointManager(
-	UJointManager* TargetManager,
-	const FString& FilePath,
-	UJointScriptParser* Parser,
-	const bool& bFireNotifications
-)
-{
-	UJointEditorFunctionLibrary::ImportFileToJointManager(TargetManager, FilePath, Parser, bFireNotifications);
-}
 
 void FJointEdUtils::MakeConnectionFromTheDraggedPin(UEdGraphPin* FromPin, UEdGraphNode* ConnectedNode)
 {

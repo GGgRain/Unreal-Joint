@@ -8,8 +8,6 @@
 #include "JointGraphConnectionDrawingPolicy.h"
 #include "JointEditorSettings.generated.h"
 
-class UJointScriptParser;
-class UJointScriptLinker;
 class UJointManager;
 class UJointNodeBase;
 
@@ -18,7 +16,6 @@ namespace JointEditorDefaultSettings
 	static const bool bUseLODRenderingForSimplePropertyDisplay(true);
 	static const int LODRenderingForSimplePropertyDisplayRetainerPeriod(32);
 	static const int SimplePropertyDisplayInitializationRate(150);
-	static const FVector2D SimplePropertyDisplayMinimalDisplaySizeOnVisibilityChangeMode(FVector2D(50.0f, 50.0f));
 
 	//Composite Node
 	static const FVector2D CompositeNodeTooltipSize(FVector2D(900.0f, 500.0f));
@@ -36,9 +33,9 @@ namespace JointEditorDefaultSettings
 	static const float GridSnapSize(5.f);
 
 	//Graph Editor - Pin / Connection
-	static const FLinearColor NormalConnectionColor(FLinearColor(0.15f, 0.15f, 0.20f, 1.f));
-	static const FLinearColor RecursiveConnectionColor(FLinearColor(0.4f, 0.25f, 0.09f, 1.f));
-	static const FLinearColor HighlightedConnectionColor(FLinearColor(0.65f, 0.1f, 0.25f, 1.f));
+	static const FLinearColor NormalConnectionColor(FLinearColor(0.40f, 0.40f, 0.48f, 1.f));
+	static const FLinearColor RecursiveConnectionColor(FLinearColor(0.90f, 0.55f, 0.18f, 1.f));
+	static const FLinearColor HighlightedConnectionColor(FLinearColor(1.f, 0.25f, 0.45f, 1.f));
 	static const FLinearColor SelfConnectionColor(HighlightedConnectionColor);
 	static const FLinearColor PreviewConnectionColor(HighlightedConnectionColor);
 
@@ -49,6 +46,8 @@ namespace JointEditorDefaultSettings
 
 	static const float PinConnectionThickness(5.0f);
 	static const float HighlightedPinConnectionThickness(7.f);
+	static const float TreePinConnectionThickness(2.f);
+	static const float TreeHighlightedPinConnectionThickness(3.f);
 	static const float ConnectionHighlightFadeBias(0.35f);
 	static const float ConnectionHighlightedFadeInPeriod(0.75f);
 	static const bool bDrawNormalConnection(true);
@@ -109,6 +108,33 @@ namespace JointEditorDefaultSettings
 };
 
 
+/** The look of the nodes on the Joint graphs. */
+UENUM()
+enum class EJointNodeVisualStyle : uint8
+{
+	/**
+	 * Each node is a tree: a row per node with its accent color on the left, its content and properties under it, and its sub nodes
+	 * listed under it with a dashed line of the accent along them. A node can be collapsed to its row.
+	 */
+	Tree,
+	/** The node look of Joint 2.13 and before: sub nodes as boxes laid out in the node, colored by their node body color. */
+	Legacy
+};
+
+/** How the property rows of the Simple Property Display show on a graph node (with Use Property Rows For Simple Display). */
+UENUM()
+enum class EJointSimpleDisplayStyle : uint8
+{
+	/** Every listed property as an editable row, under its category. */
+	Rows,
+	/**
+	 * The node shows the pinned properties as editable rows, and the others that differ from their default as chips. Hovering the
+	 * node opens a tray under it with every property; a chip opens it at its property, and the tray stays open while the node is the
+	 * only one selected.
+	 */
+	Summary
+};
+
 UCLASS(config = JointEditorSettings, defaultconfig)
 class JOINTEDITOR_API UJointEditorSettings : public UDeveloperSettings
 {
@@ -124,6 +150,24 @@ public:
 	 */
 	UPROPERTY(EditAnywhere, config, Category = "Experimental",meta = (DisplayName = "Use LOD Rendering For Simple Property Display (BETA)"))
 	bool bUseLODRenderingForSimplePropertyDisplay = JointEditorDefaultSettings::bUseLODRenderingForSimplePropertyDisplay;
+
+	/**
+	 * Show the Simple Property Display section with property rows (SJointPropertyRows: a property row generator, the rows of the
+	 * listed properties only) instead of a details view: lighter, with no per-row tick, made when a node is first shown. Copy and
+	 * paste (Shift + right / left click), a context menu, reset to default, categories, the visibility change mode, and the layout
+	 * (expanded rows, collapsed categories) kept with each node. Off: a details view on each node, as before.
+	 * Takes effect for the node widgets made after the change (open the graph again).
+	 */
+	UPROPERTY(EditAnywhere, config, Category = "Experimental", meta = (DisplayName = "Use Property Rows For Simple Display (Experimental)"))
+	bool bUsePropertyRowsForSimpleDisplay = true;
+
+	/**
+	 * How the property rows show on a node: all as rows, or a summary (pinned rows, chips for the values that differ from their
+	 * default, and a tray of every property under the node while it is hovered). Takes effect for the node widgets made after the
+	 * change (open the graph again).
+	 */
+	UPROPERTY(EditAnywhere, config, Category = "Experimental", meta = (DisplayName = "Simple Display Style (Experimental)", EditCondition = "bUsePropertyRowsForSimpleDisplay"))
+	EJointSimpleDisplayStyle SimpleDisplayStyle = EJointSimpleDisplayStyle::Summary;
 
 	/** 
 	 * LOD retainer Period for the SimplePropertyDisplay.
@@ -141,12 +185,6 @@ public:
 	UPROPERTY(EditAnywhere, config, Category = "Experimental", meta = (DisplayName = "Simple Property Display Initialization Delay Standard (BETA)"))
 	int SimplePropertyDisplayInitializationRate = JointEditorDefaultSettings::SimplePropertyDisplayInitializationRate;
 	
-	/** 
-	 * The minimal display size of the Simple Property Display section when the node is in visibility change mode.
-	 */
-	UPROPERTY(EditAnywhere, config, Category = "Experimental", meta = (DisplayName = "Simple Property Display Minimal Display Size On Visibility Change Mode"))
-	FVector2D SimplePropertyDisplayMinimalDisplaySizeOnVisibilityChangeMode = JointEditorDefaultSettings::SimplePropertyDisplayMinimalDisplaySizeOnVisibilityChangeMode;
-	
 public:
 
 	/**
@@ -161,6 +199,30 @@ public:
 	FVector2D CompositeNodeTooltipSize = JointEditorDefaultSettings::CompositeNodeTooltipSize;
 
 public:
+
+	/**
+	 * Draw the thumbnail of a Joint manager as the graph editor shows its graph (its node widgets), when the package is saved.
+	 * Off, for a graph of more nodes than Thumbnail Capture Max Nodes, or where nothing draws widgets (ex, a commandlet), the
+	 * thumbnail is a diagram of the graph (boxes and links) instead.
+	 */
+	UPROPERTY(EditAnywhere, config, Category = "Thumbnail", meta = (DisplayName = "Capture Graph for Thumbnail"))
+	bool bCaptureGraphForThumbnail = true;
+
+	/**
+	 * Graphs with more nodes than this (not counting fragments) get the diagram: a capture makes a widget for every node and
+	 * fragment, about 1 ms for a node with two fragments. 0: no limit.
+	 */
+	UPROPERTY(EditAnywhere, config, Category = "Thumbnail", meta = (DisplayName = "Thumbnail Capture Max Nodes", ClampMin = "0"))
+	int32 ThumbnailCaptureMaxNodes = 300;
+
+public:
+	/**
+	 * The look of the nodes on the Joint graphs: Tree, or Legacy (the look of Joint 2.13 and before).
+	 * Each node class has settings for each: Editor Node (Tree) and Editor Node on the class defaults. The open graphs change at once.
+	 */
+	UPROPERTY(EditAnywhere, config, Category = "Joint Graph Editor", meta = (DisplayName = "Node Visual Style"))
+	EJointNodeVisualStyle NodeVisualStyle = EJointNodeVisualStyle::Tree;
+
 	/** Enables or disables the display of a background grid in the material and blueprint editors. */
 	UPROPERTY(EditAnywhere, config, Category = "Joint Graph Editor", meta = (DisplayName = "Use Grid in Graph"))
 	bool bUseGrid = JointEditorDefaultSettings::bUseGrid;
@@ -234,6 +296,17 @@ public:
 	/** The thickness applied to highlighted pin connections for better visibility. */
 	UPROPERTY(Config, EditAnywhere, Category = "Pin / Pin Connection",meta = (DisplayName = "Highlighted Pin Connection Thickness"))
 	float HighlightedPinConnectionThickness = JointEditorDefaultSettings::HighlightedPinConnectionThickness;
+
+	/** The line thickness for pin connections on the Tree node visual style (see NodeVisualStyle). */
+	UPROPERTY(Config, EditAnywhere, Category = "Pin / Pin Connection",meta = (DisplayName = "Pin Connection Thickness (Tree)"))
+	float TreePinConnectionThickness = JointEditorDefaultSettings::TreePinConnectionThickness;
+
+	/** The thickness of highlighted pin connections on the Tree node visual style (see NodeVisualStyle). */
+	UPROPERTY(Config, EditAnywhere, Category = "Pin / Pin Connection",meta = (DisplayName = "Highlighted Pin Connection Thickness (Tree)"))
+	float TreeHighlightedPinConnectionThickness = JointEditorDefaultSettings::TreeHighlightedPinConnectionThickness;
+
+	/** The pin connection thickness of the node visual style in use. */
+	float GetPinConnectionThickness(bool bHighlighted) const;
 
 	/** Adjusts the fade bias when highlighting a connection, influencing its transition effect. */
 	UPROPERTY(Config, EditAnywhere, Category = "Pin / Pin Connection",meta = (DisplayName = "Connection Highlight Fade Bias"))
@@ -416,6 +489,15 @@ public:
 	static UJointEditorSettings* Get();
 
 	static void Save();
+
+public:
+
+#if WITH_EDITOR
+	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+#endif
+
+	/** Make the node widgets of every open Joint graph again, so a change of NodeVisualStyle shows. */
+	static void RebuildOpenGraphNodeWidgets();
 
 public:
 	virtual FName GetCategoryName() const override final { return TEXT("Joint"); }

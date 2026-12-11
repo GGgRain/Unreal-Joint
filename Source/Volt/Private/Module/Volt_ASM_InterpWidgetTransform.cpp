@@ -141,3 +141,8 @@ bool UVolt_ASM_InterpWidgetTransform::IsActive()
 	
 	return false;
 }
+
+void UVolt_ASM_InterpWidgetTransform::GetVariableTypes(TArray<TSubclassOf<UVoltVariableBase>>& OutTypes) const
+{
+	OutTypes.AddUnique(UVoltVar_WidgetTransform::StaticClass());
+}

@@ -51,6 +51,7 @@ public class JointEditor : ModuleRules
 			"PropertyEditor",
 			"ToolMenus",
 			"ContentBrowser",
+			"ContentBrowserData", //Folder menus before 5.1 (JointEngineCompat.h)
 			"DesktopWidgets",
 			"DesktopPlatform",
 
@@ -92,7 +93,19 @@ public class JointEditor : ModuleRules
 			"GameplayTags",
 			"GameplayTasks",
 			"GameplayAbilities",
-			
+
+			//Text scripting
+			"Json",
+			//Calls by name with JSON arguments (FJointScriptCall)
+			"JsonUtilities",
+			"DirectoryWatcher",
+			"EditorSubsystem",
+			//Opens linked files at a node's position
+			"SourceCodeAccess",
+			"MainFrame",
+			//File roots: opens their settings pages
+			"Settings",
+
 			//Test
 			"SessionServices",
 			"MessageLog", 

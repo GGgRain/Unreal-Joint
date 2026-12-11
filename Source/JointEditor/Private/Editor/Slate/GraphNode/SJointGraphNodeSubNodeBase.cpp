@@ -2,6 +2,7 @@
 
 
 #include "GraphNode/SJointGraphNodeSubNodeBase.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 
 #include "Editor.h"
 #include "JointAdvancedWidgets.h"
@@ -17,6 +18,7 @@
 #include "JointEditorToolkit.h"
 #include "JointEditorToolkitToastMessages.h"
 #include "SGraphPanel.h"
+#include "EditorWidget/SJointGraphPanel.h"
 
 #include "Engine/Engine.h"
 #include "Engine/Texture2D.h"
@@ -34,6 +36,7 @@
 
 void SJointGraphNodeSubNodeBase::Construct(const FArguments& InArgs, UEdGraphNode* InNode)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeSubNodeBase_Construct);
 	this->GraphNode = InNode;
 	this->SetCursor(EMouseCursor::Crosshairs);
 	this->AssignSlateToGraphNode();
@@ -54,6 +57,7 @@ int32 SJointGraphNodeSubNodeBase::OnPaint(const FPaintArgs& Args, const FGeometr
                                           int32 LayerId,
                                           const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeSubNodeBase_OnPaint);
 	if (!IsDissolvedSubNode())
 	{
 		const class UObject* Brush1ResourceObj = NodeBodyBorderImage
@@ -129,6 +133,7 @@ int32 SJointGraphNodeSubNodeBase::OnPaint(const FPaintArgs& Args, const FGeometr
 
 TSharedRef<SWidget> SJointGraphNodeSubNodeBase::CreateNodeContentArea()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeSubNodeBase_CreateNodeContentArea);
 	//It's still here but never be populated.
 	//SAssignNew(LeftNodeBox, SVerticalBox);
 	//SAssignNew(RightNodeBox, SVerticalBox);
@@ -168,6 +173,7 @@ TSharedRef<SWidget> SJointGraphNodeSubNodeBase::CreateSubNodePanelSection()
 
 void SJointGraphNodeSubNodeBase::PopulateNodeSlates()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeSubNodeBase_PopulateNodeSlates);
 	//ClearSlates();
 
 	TSharedPtr<STextBlock> DescriptionText;
@@ -435,8 +441,7 @@ void SJointGraphNodeSubNodeBase::PopulateNodeSlates()
 			break;
 		}
 
-		//Set the color value to the current value.
-		PlayNodeBackgroundColorResetAnimationIfPossible(true);
+		//The background starts in its color: InitializeVoltVariables sets it (an animation here made Volt objects for every node).
 
 		this->ContentScale.Bind(this, &SGraphNode::GetContentScale);
 
@@ -569,8 +574,7 @@ void SJointGraphNodeSubNodeBase::PopulateNodeSlates()
 			break;
 		}
 
-		//Set the color value to the current value.
-		PlayNodeBackgroundColorResetAnimationIfPossible(true);
+		//The background starts in its color: InitializeVoltVariables sets it (an animation here made Volt objects for every node).
 
 		this->ContentScale.Bind(this, &SGraphNode::GetContentScale);
 
@@ -602,6 +606,7 @@ FVector2D SJointGraphNodeSubNodeBase::GetNodeMaximumSize() const
 
 void SJointGraphNodeSubNodeBase::PopulateSubNodePanel()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphNodeSubNodeBase_PopulateSubNodePanel);
 	if (UJointEdGraphNode* CastedGraphNode = GetCastedGraphNode())
 	{
 		LastSeenSubNodeOrientation = CastedGraphNode->GetSubNodeBoxOrientation();
@@ -774,6 +779,9 @@ FReply SJointGraphNodeSubNodeBase::OnMouseMove(const FGeometry& SenderGeometry, 
 				const TSharedRef<SGraphNode>& Node = SharedThis(this);
 
 				OnDragStarted();
+
+				//No property rows' tray during the drag.
+				if (Panel->GetType() == TEXT("SJointGraphPanel")) StaticCastSharedRef<SJointGraphPanel>(Panel)->SuppressPropertyTrays();
 
 				TSharedRef<FDragJointGraphNode> DragOperation_GraphNode = FDragJointGraphNode::New(Panel, Node);
 				return FReply::Handled().BeginDragDrop(DragOperation_GraphNode);

@@ -229,3 +229,8 @@ bool UVolt_ASM_InterpBoxProperties::IsActive()
 	
 	return false;
 }
+
+void UVolt_ASM_InterpBoxProperties::GetVariableTypes(TArray<TSubclassOf<UVoltVariableBase>>& OutTypes) const
+{
+	OutTypes.AddUnique(UVoltVar_Box::StaticClass());
+}

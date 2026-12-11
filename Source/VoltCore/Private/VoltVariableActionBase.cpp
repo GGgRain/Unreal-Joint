@@ -12,3 +12,9 @@ void UVoltVariableActionBase::ApplyVariable(UVoltVariableBase* Variable, TWeakPt
 {
 	//Does nothing on base class.
 }
+
+bool UVoltVariableActionBase::CaptureVariable(UVoltVariableBase* Variable, TWeakPtr<SWidget> SlateToRead)
+{
+	//Reads nothing on base class.
+	return false;
+}

@@ -61,13 +61,13 @@ public:
 	
 	TSharedPtr<FUICommandInfo> CreateNodePresetFromSelectedBaseNode;
 
-public:
-	
-	TSharedPtr<FUICommandInfo> UnlinkScriptFromSelectedNodes;
+	/** Open the file the selected node came from (UJointEdGraphNode::GetNodeRecord) where the node is written. */
+	TSharedPtr<FUICommandInfo> OpenNodeSource;
+
+	/** Arrange the selected nodes, or every node of the graph, by their links and sizes (FJointGraphArranger). */
+	TSharedPtr<FUICommandInfo> ArrangeNodes;
 
 public:
-
-	TSharedPtr<FUICommandInfo> ShowIndividualVisibilityButtonForSimpleDisplayProperty;
 
 public:
 	

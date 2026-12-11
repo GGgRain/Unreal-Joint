@@ -183,12 +183,26 @@ public:
 	bool IsStepActionRequested() const;
 
 	void ClearStepActionRequest();
+
+	/** The instance stopped (or ended): its step is done. The request is done when it was the last one. */
+	void FinishStepOf(AJointActor* Instance);
 	
 private:
 
 	bool bRequestedStepForwardInto = false;
 	bool bRequestedStepForwardOver = false;
 	bool bRequestedStepOut = false;
+
+	/** The instances that were stopped when the step was requested and haven't stopped again: each of them (server and clients) takes the step. */
+	TSet<TWeakObjectPtr<AJointActor>> SteppingInstances;
+
+	/** The session resumes because of a step. Any other resume cancels a step that hasn't stopped everywhere yet. */
+	bool bResumingForStep = false;
+
+	void ResumeForStep();
+
+	/** Whether a requested step may stop this instance. */
+	bool CanStepStop(AJointActor* Instance) const;
 
 public:
 	

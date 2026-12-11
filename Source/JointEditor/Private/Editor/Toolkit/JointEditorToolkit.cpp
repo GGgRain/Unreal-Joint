@@ -1,6 +1,7 @@
 ﻿//Copyright 2022~2024 DevGrain. All Rights Reserved.
 
 #include "Toolkit/JointEditorToolkit.h"
+#include "Editor/Layout/JointGraphArranger.h"
 #include "Toolkits/IToolkitHost.h"
 #include "Editor.h"
 #include "EditorStyleSet.h"
@@ -61,6 +62,7 @@
 #include "JointEdGraphNode_Fragment.h"
 #include "JointEdGraphNode_Reroute.h"
 #include "JointEditorFunctionLibrary.h"
+#include "Editor/FileLink/JointFileLinkUI.h"
 #include "JointEditorGraphDocument.h"
 #include "JointEditorNameValidator.h"
 #include "JointEditorNodePickingManager.h"
@@ -81,8 +83,6 @@
 
 #include "Node/JointFragment.h"
 #include "Node/Derived/JN_Foundation.h"
-#include "Script/JointScriptSettings.h"
-#include "Thumbnail/JointManagerThumbnailRenderer.h"
 
 #include "Widgets/Images/SImage.h"
 #include "WorkflowOrientedApp/WorkflowTabManager.h"
@@ -148,8 +148,6 @@ void FJointEditorToolkit::InitJointEditor(const EToolkitMode::Type Mode,
 {
 	JointManager = InJointManager;
 	
-	//FJointManagerThumbnailRendererResourcePool::Get().ClearGraphPreviewerFor(JointManager.Get());
-	//FJointManagerThumbnailRendererResourcePool::Get().LockFor(JointManager.Get());
 
 	//StandaloneMode = MakeShareable(new FJointEditorApplicationMode(SharedThis(this)));
 	//StandaloneMode->Initialize();
@@ -278,7 +276,6 @@ void FJointEditorToolkit::CleanUp()
 		Graph->OnClosed();
 	};
 
-	//FJointManagerThumbnailRendererResourcePool::Get().UnlockFor(JointManager.Get());
 
 	JointManager.Reset();
 
@@ -296,7 +293,6 @@ void FJointEditorToolkit::OnClose()
 {
 	//Clean Up;
 	
-	FJointManagerThumbnailRendererResourceManager::Get().FindOrAddResourcePoolElementFor(GetJointManager())->RequestUpdateGraphPreviewer();
 
 	SaveEditedObjectState();
 
@@ -579,6 +575,9 @@ TSharedRef<SGraphEditor> FJointEditorToolkit::CreateGraphEditorWidget(TSharedRef
 		.IsEditable(this->IsInEditingMode()) // this is where we decide if the graph is editable or not - this can be used to make read only graphs...
 		.GraphToEdit(EdGraph)
 		.GraphEvents(InEvents);
+
+	//Nodes placed without a graph editor (ex, by the JointScript commandlet) are placed again with their real size once it shows them.
+	FJointGraphArranger::WatchGraphEditor(EdGraph, GraphEditorPtr);
 
 	if (GraphEditorPtr->GetGraphPanel())
 	{
@@ -991,17 +990,14 @@ void FJointEditorToolkit::BindGraphEditorCommands()
 	                           FCanExecuteAction::CreateSP(this, &FJointEditorToolkit::CheckCanSolidifySubNodes)
 	);
 	
-	ToolkitCommands->MapAction(Commands.ShowIndividualVisibilityButtonForSimpleDisplayProperty,
-	                           FExecuteAction::CreateSP(
-		                           this, &FJointEditorToolkit::OnToggleVisibilityChangeModeForSimpleDisplayProperty),
-	                           FCanExecuteAction(),
-	                           FIsActionChecked::CreateSP(
-		                           this,
-		                           &FJointEditorToolkit::GetCheckedToggleVisibilityChangeModeForSimpleDisplayProperty));
-	
-	ToolkitCommands->MapAction(Commands.UnlinkScriptFromSelectedNodes,
-		 	                           FExecuteAction::CreateSP(this, &FJointEditorToolkit::OnUnlinkScriptFromSelectedNodes),
-	                           FCanExecuteAction::CreateSP(this, &FJointEditorToolkit::CanUnlinkScriptFromSelectedNodes)
+	ToolkitCommands->MapAction(Commands.OpenNodeSource,
+	                           FExecuteAction::CreateSP(this, &FJointEditorToolkit::OnOpenNodeSource),
+	                           FCanExecuteAction::CreateSP(this, &FJointEditorToolkit::CanOpenNodeSource)
+	);
+
+	ToolkitCommands->MapAction(Commands.ArrangeNodes,
+	                           FExecuteAction::CreateSP(this, &FJointEditorToolkit::OnArrangeNodes),
+	                           FCanExecuteAction::CreateSP(this, &FJointEditorToolkit::CanArrangeNodes)
 	);
 	
 	ToolkitCommands->MapAction(Commands.CreateNodePresetFromSelectedBaseNode,
@@ -3626,92 +3622,53 @@ bool FJointEditorToolkit::CheckCanSolidifySubNodes() const
 	return false;
 }
 
-void FJointEditorToolkit::OnToggleVisibilityChangeModeForSimpleDisplayProperty()
+void FJointEditorToolkit::OnOpenNodeSource()
 {
-	bIsOnVisibilityChangeModeForSimpleDisplayProperty = !bIsOnVisibilityChangeModeForSimpleDisplayProperty;
-
-	if (bIsOnVisibilityChangeModeForSimpleDisplayProperty)
+	for (UObject* Obj : GetSelectedNodes())
 	{
-		JointEditorToolkitToastMessages::PopulateVisibilityChangeModeForSimpleDisplayPropertyToastMessage(SharedThis(this));
-		NotifyGraphOnVisibilityChangeModeForSimpleDisplayPropertyStarted();
-	}
-	else
-	{
-		JointEditorToolkitToastMessages::ClearToastMessage(SharedThis(this), EJointEditorToastMessage::VisibilityChangeModeForSimpleDisplayProperty);
-		NotifyGraphOnVisibilityChangeModeForSimpleDisplayPropertyEnded();
-	}
-}
+		const UJointEdGraphNode* SelectedNode = Cast<UJointEdGraphNode>(Obj);
+		//Reads the file again when it changed since it was last read, so the position is where the node is written now.
+		const FJointNodeRecordInfo Record = SelectedNode ? SelectedNode->GetNodeRecord(true) : FJointNodeRecordInfo();
+		if (!Record.HasSource()) continue;
 
-bool FJointEditorToolkit::GetCheckedToggleVisibilityChangeModeForSimpleDisplayProperty() const
-{
-	return bIsOnVisibilityChangeModeForSimpleDisplayProperty;
-}
-
-void FJointEditorToolkit::NotifyGraphOnVisibilityChangeModeForSimpleDisplayPropertyStarted()
-{
-	if (UJointEdGraph* Graph = GetFocusedJointGraph())
-	{
-		for (TWeakObjectPtr<UJointEdGraphNode>& CachedJointGraphNode : Graph->GetCachedJointGraphNodes())
-		{
-			FOREACH_GRAPHNODESLATE_BASE_WITH(CachedJointGraphNode.Get(), NodeSlate)
-			{
-				NodeSlate->OnVisibilityChangeModeForSimpleDisplayPropertyEnter();	
-			}
-		}
+		//The position the format reported, else the file the node came from.
+		const bool bHasLocation = !Record.Location.File.IsEmpty() && Record.Location.Line > 0;
+		FJointFileLinkUI::OpenFile(bHasLocation ? Record.Location.File : Record.Origin.File, bHasLocation ? Record.Location.Line : 0, Record.Location.Column);
+		return;
 	}
 }
 
-void FJointEditorToolkit::NotifyGraphOnVisibilityChangeModeForSimpleDisplayPropertyEnded()
+void FJointEditorToolkit::OnArrangeNodes()
 {
-	if (UJointEdGraph* Graph = GetFocusedJointGraph())
+	const TSharedPtr<SJointGraphEditor> GraphEditor = GetFocusedGraphEditor();
+	UEdGraph* Graph = GraphEditor.IsValid() ? GraphEditor->GetCurrentGraph() : nullptr;
+	if (!Graph) return;
+
+	//Two or more selected nodes: only them. Else the whole graph.
+	TArray<UEdGraphNode*> Selected;
+	for (UObject* Obj : GetSelectedNodes())
 	{
-		for (TWeakObjectPtr<UJointEdGraphNode>& CachedJointGraphNode : Graph->GetCachedJointGraphNodes())
-		{
-			FOREACH_GRAPHNODESLATE_BASE_WITH(CachedJointGraphNode.Get(), NodeSlate)
-			{
-				NodeSlate->OnVisibilityChangeModeForSimpleDisplayPropertyExit();	
-			}
-		}
+		UEdGraphNode* Node = Cast<UEdGraphNode>(Obj);
+		if (UJointEdGraphNode* JointNode = Cast<UJointEdGraphNode>(Node)) Node = JointNode->GetParentmostNode();
+		if (Node) Selected.AddUnique(Node);
 	}
+
+	FJointGraphArranger::ArrangeNodes(Graph, Selected.Num() >= 2 ? Selected : TArray<UEdGraphNode*>());
 }
 
-void FJointEditorToolkit::OnUnlinkScriptFromSelectedNodes()
+bool FJointEditorToolkit::CanArrangeNodes()
 {
-	// Break script link of all selected nodes.
-	const FGraphPanelSelectionSet SelectedNodes = GetSelectedNodes();
-	
-	FScopedTransaction Transaction(
-		NSLOCTEXT("JointEdTransaction", "TransactionTitle_UnlinkScriptFromSelectedNodes", "Unlink Script From Selected Nodes")
-	);
-	
-	UJointScriptSettings::Get()->Modify();
-	
-	for (UObject* Obj : SelectedNodes)
-	{
-		UJointEdGraphNode* SelectedNode = Cast<UJointEdGraphNode>(Obj);
-		if (!SelectedNode) continue;
-		
-		SelectedNode->Modify();
-
-		UJointEditorFunctionLibrary::UnlinkNodeFromScript(SelectedNode);
-	}
-	
-	UJointScriptSettings::Save();
+	return IsInEditingMode() && GetFocusedGraphEditor().IsValid() && GetFocusedGraphEditor()->GetCurrentGraph() != nullptr;
 }
 
-bool FJointEditorToolkit::CanUnlinkScriptFromSelectedNodes()
+bool FJointEditorToolkit::CanOpenNodeSource()
 {
-	// Check if at least one selected node has script link to break.
-	const FGraphPanelSelectionSet SelectedNodes = GetSelectedNodes();
-	
-	for (UObject* Obj : SelectedNodes)
+	for (UObject* Obj : GetSelectedNodes())
 	{
-		UJointEdGraphNode* SelectedNode = Cast<UJointEdGraphNode>(Obj);
-		if (!SelectedNode) continue;
-
-		if (SelectedNode->IsLinkedWithExternalSource()) return true;
+		const UJointEdGraphNode* SelectedNode = Cast<UJointEdGraphNode>(Obj);
+		if (SelectedNode && SelectedNode->GetNodeRecord().HasSource()) return true;
 	}
-	
+
 	return false;
 }
 

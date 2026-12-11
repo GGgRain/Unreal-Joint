@@ -14,6 +14,7 @@
 
 #include "JointEditorSettings.h"
 #include "JointEditorStyle.h"
+#include "Brushes/SlateNoResource.h"
 #include "VoltDecl.h"
 #include "Framework/Text/RichTextLayoutMarshaller.h"
 #include "Framework/Text/RichTextMarkupProcessing.h"
@@ -52,11 +53,25 @@ void SContextTextEditor::Construct(const FArguments& InArgs)
 	TextDataTableAttr = InArgs._TableToEdit;
 	bUseStylingAttr = InArgs._bUseStyling;
 	TextBoxStyle = InArgs._TextBoxStyle;
+
+	if (InArgs._bTreeStyle)
+	{
+		//The dark box is the border around it: none of its own.
+		static const FEditableTextBoxStyle TreeTextBoxStyle = FEditableTextBoxStyle(FCoreStyle::Get().GetWidgetStyle<FEditableTextBoxStyle>("NormalEditableTextBox"))
+			.SetBackgroundImageNormal(FSlateNoResource())
+			.SetBackgroundImageHovered(FSlateNoResource())
+			.SetBackgroundImageFocused(FSlateNoResource())
+			.SetBackgroundImageReadOnly(FSlateNoResource());
+
+		TextBoxStyle = &TreeTextBoxStyle;
+	}
+
 	InnerBorderMargin = InArgs._InnerBorderMargin;
 	BorderMargin = InArgs._BorderMargin;
 	TextblockPadding = InArgs._TextblockPadding;
 	TextblockMargin = InArgs._TextblockMargin;
 	
+	bTreeStyle = InArgs._bTreeStyle;
 	bUseCustomBorderColor = InArgs._bUseCustomBorderColor;
 	CustomBorderColor = InArgs._CustomBorderColor;
 	
@@ -80,9 +95,9 @@ void SContextTextEditor::RebuildWidget()
 		return (IsReadOnly() ? Color + FLinearColor(0.03f,0.03f,0.03f,0.03f) : Color); 
 	});
 	
-	const TAttribute<EVisibility> VisibilityAttr = TAttribute<EVisibility>::CreateLambda([this]
+	const TAttribute<EVisibility> VisibilityAttr = TAttribute<EVisibility>::CreateLambda([Styling = bUseStylingAttr]
 	{
-		return bUseStylingAttr.Get() ? EVisibility::Visible : EVisibility::Collapsed;
+		return Styling.Get() ? EVisibility::Visible : EVisibility::Collapsed;
 	});
 
 	TAttribute<EVisibility> MainBoxVisibility_Attr = TAttribute<EVisibility>::CreateLambda([this]
@@ -117,6 +132,49 @@ void SContextTextEditor::RebuildWidget()
 
 	OnCursorMoved.BindSP(ContextTextStyler.ToSharedRef(), &SContextTextStyler::OnTextBoxCursorMoved);
 
+	if (!ToolbarBox.IsValid()) SAssignNew(ToolbarBox, SBox).Visibility(EVisibility::SelfHitTestInvisible);
+
+	ToolbarBox->SetContent(
+		SNew(SHorizontalBox)
+		.Visibility(EVisibility::SelfHitTestInvisible)
+		+ SHorizontalBox::Slot()
+		.VAlign(VAlign_Center)
+		.AutoWidth()
+		[
+			SAssignNew(ContextTextStylerBox, SBox)
+			.Visibility(VisibilityAttr)
+			[
+				ContextTextStyler.ToSharedRef()
+			]
+		]
+		+ SHorizontalBox::Slot()
+		.HAlign(HAlign_Left)
+		.VAlign(VAlign_Center)
+		[
+			SAssignNew(SwapButton, SJointOutlineButton)
+			.ContentPadding(FJointEditorStyle::Margin_Small)
+			.HAlign(HAlign_Center)
+			.Visibility(VisibilityAttr)
+			.NormalColor(FLinearColor::Transparent)
+			.OutlineNormalColor(FLinearColor::Transparent)
+			.OnClicked(this, &SContextTextEditor::OnSwapButtonDown)
+			.ToolTipText(LOCTEXT("SwapButtonTooltip", "Whether to show the raw text."))
+			[
+				SNew(SBox)
+				.Visibility(EVisibility::HitTestInvisible)
+				.WidthOverride(12)
+				.HeightOverride(12)
+				[
+					SNew(SImage)
+					.Image(FJointEditorStyle::GetUEEditorSlateStyleSet().GetBrush("Icons.Find"))
+				]
+			]
+		]
+	);
+
+	const FSlateBrush* TextBorder = FJointEditorStyle::Get().GetBrush(bTreeStyle ? "JointUI.Tree.Well" : "JointUI.Border.Round");
+	if (bTreeStyle) EditorBackgroundColor_Attr = FSlateColor(FLinearColor::White);
+
 	this->ChildSlot
 	[
 		SNew(SBorder)
@@ -131,49 +189,14 @@ void SContextTextEditor::RebuildWidget()
 			+ SVerticalBox::Slot()
 			.AutoHeight()
 			[
-				SNew(SHorizontalBox)
-				.Visibility(EVisibility::SelfHitTestInvisible)
-				+ SHorizontalBox::Slot()
-				.VAlign(VAlign_Center)
-				.AutoWidth()
-				[
-					SAssignNew(ContextTextStylerBox, SBox)
-					.Visibility(VisibilityAttr)
-					[
-						ContextTextStyler.ToSharedRef()
-					]
-				]
-				+ SHorizontalBox::Slot()
-				.HAlign(HAlign_Left)
-				.VAlign(VAlign_Center)
-				[
-					SAssignNew(SwapButton, SJointOutlineButton)
-					.ContentPadding(FJointEditorStyle::Margin_Small)
-					.HAlign(HAlign_Center)
-					.Visibility(VisibilityAttr)
-					.NormalColor(FLinearColor::Transparent)
-					.OutlineNormalColor(FLinearColor::Transparent)
-					.OnClicked(this, &SContextTextEditor::OnSwapButtonDown)
-					.ToolTipText(LOCTEXT("SwapButtonTooltip", "Whether to show the raw text."))
-					[
-						SNew(SBox)
-						.Visibility(EVisibility::HitTestInvisible)
-						.WidthOverride(12)
-						.HeightOverride(12)
-						[
-							SNew(SImage)
-							.Image(FJointEditorStyle::GetUEEditorSlateStyleSet().GetBrush("Icons.Find"))
-						]
-					]
-				]
-
+				bTreeStyle ? SNullWidget::NullWidget : GetToolbar()
 			]
 			+ SVerticalBox::Slot()
 			.VAlign(VAlign_Fill)
 			.HAlign(HAlign_Fill)
 			[
 				SNew(SBorder)
-				.BorderImage(FJointEditorStyle::Get().GetBrush("JointUI.Border.Round"))
+				.BorderImage(TextBorder)
 				.BorderBackgroundColor(EditorBackgroundColor_Attr)
 				.Visibility(MainBoxVisibility_Attr)
 				.VAlign(VAlign_Fill)
@@ -188,7 +211,7 @@ void SContextTextEditor::RebuildWidget()
 			.HAlign(HAlign_Fill)
 			[
 				SNew(SBorder)
-				.BorderImage(FJointEditorStyle::Get().GetBrush("JointUI.Border.Round"))
+				.BorderImage(TextBorder)
 				.BorderBackgroundColor(EditorBackgroundColor_Attr)
 				.Visibility(RawBoxVisibility_Attr)
 				.VAlign(VAlign_Fill)
@@ -204,11 +227,16 @@ void SContextTextEditor::RebuildWidget()
 
 }
 
+TSharedRef<SWidget> SContextTextEditor::GetToolbar() const
+{
+	return ToolbarBox.ToSharedRef();
+}
+
 void SContextTextEditor::AssignContextTextStyler()
 {
-	const TAttribute<EVisibility> VisibilityAttr = TAttribute<EVisibility>::CreateLambda([this]
+	const TAttribute<EVisibility> VisibilityAttr = TAttribute<EVisibility>::CreateLambda([Styling = bUseStylingAttr]
 	{
-		return bUseStylingAttr.Get() ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
+		return Styling.Get() ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
 	});
 
 	SAssignNew(ContextTextStyler, SContextTextStyler)
@@ -238,7 +266,7 @@ void SContextTextEditor::AssignContextTextBox()
 	.OnKeyDownHandler(this, &SContextTextEditor::HandleContextTextBoxKeyDown)
 	.Marshaller(RichTextMarshaller)
 	.WrapTextAt(ContextTextAutoTextWrapAt_Attr)
-	.AutoWrapText(false)
+	.AutoWrapText(bTreeStyle)
 	.Margin(TextblockMargin)
 	.LineHeightPercentage(1.1f)
 	.BackgroundColor(FLinearColor(0, 0, 0, 0))
@@ -262,7 +290,7 @@ void SContextTextEditor::AssignRawContextTextBox()
 	.OnTextChanged(this, &SContextTextEditor::HandleRichEditableTextChanged)
 	.OnTextCommitted(this, &SContextTextEditor::HandleRichEditableTextCommitted)
 	.WrapTextAt(ContextTextAutoTextWrapAt_Attr)
-	.AutoWrapText(false)
+	.AutoWrapText(bTreeStyle)
 	.Margin(TextblockMargin)
 	.LineHeightPercentage(1.1f)
 	.BackgroundColor(FLinearColor(0, 0, 0, 0))

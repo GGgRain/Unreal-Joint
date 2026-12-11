@@ -2,6 +2,11 @@
 
 
 #include "EditorWidget/SJointGraphPanel.h"
+#include "EditorWidget/SJointPropertyTrayLayer.h"
+#include "GraphNode/SJointPropertyRows.h"
+#include "GraphNode/SJointGraphNodeBase.h"
+#include "JointEdGraphNode.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Rendering/DrawElements.h"
 #include "EdGraph/EdGraph.h"
 #include "Layout/WidgetPath.h"
@@ -46,10 +51,11 @@ void SJointGraphPanel::Construct(const SJointGraphPanel::FArguments& InArgs)
 {
 	Joint_DisplayAsReadOnly = InArgs._DisplayAsReadOnly;
 	IsInPreviewModeAttr = InArgs._IsInPreviewMode;
+	OuterSelectionChanged = InArgs._OnSelectionChanged;
 
 	const SGraphPanel::FArguments& NestedArgs = SGraphPanel::FArguments()
 		.OnGetContextMenuFor(InArgs._OnGetContextMenuFor)
-		.OnSelectionChanged(InArgs._OnSelectionChanged)
+		.OnSelectionChanged(SGraphEditor::FOnSelectionChanged::CreateSP(this, &SJointGraphPanel::HandleSelectionChanged))
 		.OnNodeDoubleClicked(InArgs._OnNodeDoubleClicked)
 		.OnDropActor(InArgs._OnDropActor)
 		.OnDropStreamingLevel(InArgs._OnDropStreamingLevel)
@@ -79,7 +85,12 @@ void SJointGraphPanel::Construct(const SJointGraphPanel::FArguments& InArgs,
 {
 	Joint_DisplayAsReadOnly = InNestedArgs._DisplayAsReadOnly;
 
-	SGraphPanel::Construct(InNestedArgs);
+	//The selection keeps the property rows' trays open: see HandleSelectionChanged.
+	SGraphPanel::FArguments NestedArgs = InNestedArgs;
+	OuterSelectionChanged = NestedArgs._OnSelectionChanged;
+	NestedArgs._OnSelectionChanged = SGraphEditor::FOnSelectionChanged::CreateSP(this, &SJointGraphPanel::HandleSelectionChanged);
+
+	SGraphPanel::Construct(NestedArgs);
 }
 
 namespace JointNodePanelDefs
@@ -97,6 +108,21 @@ FReply SJointGraphPanel::OnMouseMove(const FGeometry& MyGeometry, const FPointer
 {
 	LastPointerEvent = MouseEvent;
 	LastPointerGeometry = MyGeometry;
+
+	//The property rows' trays: closed while the panel drags nodes or a marquee (the left button down, past the drag distance, the
+	//panel has the mouse), back after. A pan (right or middle button) only moves the view: the trays follow their nodes and stay,
+	//the one kept open by the selection too (the panel has the mouse meanwhile: no node's hover changes).
+	const bool bLeftDown = MouseEvent.IsMouseButtonDown(EKeys::LeftMouseButton);
+	const bool bButtonDown = bLeftDown || MouseEvent.IsMouseButtonDown(EKeys::RightMouseButton) || MouseEvent.IsMouseButtonDown(EKeys::MiddleMouseButton);
+	if (bLeftDown && HasMouseCapture() && TotalMouseDelta > FSlateApplication::Get().GetDragTriggerDistance())
+	{
+		if (!bPropertyTraysSuppressed) SuppressPropertyTrays();
+	}
+	else if (!bButtonDown && (bPropertyTraysSuppressed || bSelectionPending))
+	{
+		//The release didn't come here (a drop, or a widget that took it).
+		ReleasePropertyTrays();
+	}
 
 	// Save the mouse position to use in OnPaint for spline hit detection
 	SavedMousePosForOnPaintEventLocalSpace = MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition());
@@ -335,6 +361,7 @@ void SJointGraphPanel::PaintBackground(const FSlateBrush* BackgroundImage, const
                                        const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements,
                                        int32& DrawLayerId) const
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphPanel_PaintBackground);
 	const bool bAntialias = true;
 
 	const int32 RulePeriod = static_cast<int32>(FJointEditorStyle::GetUEEditorSlateStyleSet().GetFloat(
@@ -453,6 +480,7 @@ int32 SJointGraphPanel::OnPaint(const FPaintArgs& Args, const FGeometry& Allotte
                                 const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements,
                                 int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SJointGraphPanel_OnPaint);
 	CachedAllottedGeometryScaledSize = AllottedGeometry.GetLocalSize() * AllottedGeometry.Scale;
 
 	//Style used for objects that are the same between revisions
@@ -1394,6 +1422,169 @@ int32 SJointGraphPanel::OnPaint(const FPaintArgs& Args, const FGeometry& Allotte
 #endif
 
 	return MaxLayerId;
+}
+
+void SJointGraphPanel::SetPropertyTrayFocusRing(const TSharedRef<SJointGraphNodeBase>& Node, const bool bShown)
+{
+	FocusRingNodes.RemoveAll([&Node](const TWeakPtr<SJointGraphNodeBase>& Weak) { return !Weak.IsValid() || Weak.Pin() == Node; });
+	if (bShown) FocusRingNodes.Add(Node);
+	InvalidatePropertyTrayFocusRings();
+}
+
+void SJointGraphPanel::InvalidatePropertyTrayFocusRings()
+{
+	if (const TSharedPtr<SJointPropertyTrayLayer> Layer = PropertyTrayLayer.Pin()) Layer->Invalidate(EInvalidateWidgetReason::Paint);
+}
+
+void SJointGraphPanel::AddOpenPropertyTray(const TSharedRef<SJointPropertyRows>& Rows)
+{
+	OpenPropertyTrays.RemoveAll([](const TWeakPtr<SJointPropertyRows>& Weak) { return !Weak.IsValid(); });
+	OpenPropertyTrays.AddUnique(Rows);
+	if (const TSharedPtr<SJointPropertyTrayLayer> Layer = PropertyTrayLayer.Pin()) Layer->RefreshTrays();
+}
+
+void SJointGraphPanel::RemoveOpenPropertyTray(const TSharedRef<SJointPropertyRows>& Rows)
+{
+	OpenPropertyTrays.RemoveAll([&Rows](const TWeakPtr<SJointPropertyRows>& Weak) { return !Weak.IsValid() || Weak.Pin() == Rows; });
+	if (const TSharedPtr<SJointPropertyTrayLayer> Layer = PropertyTrayLayer.Pin()) Layer->RefreshTrays();
+}
+
+void SJointGraphPanel::SuppressPropertyTrays()
+{
+	bPropertyTraysSuppressed = true;
+
+	const TArray<TWeakPtr<SJointPropertyRows>> Trays = OpenPropertyTrays;
+	for (const TWeakPtr<SJointPropertyRows>& WeakRows : Trays)
+	{
+		if (const TSharedPtr<SJointPropertyRows> Rows = WeakRows.Pin()) Rows->CloseTrayNow();
+	}
+}
+
+FReply SJointGraphPanel::OnMouseButtonUp(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
+{
+	const FReply Reply = SGraphPanel::OnMouseButtonUp(MyGeometry, MouseEvent);
+	ReleasePropertyTrays();
+	return Reply;
+}
+
+void SJointGraphPanel::ReleasePropertyTrays()
+{
+	const bool bWasDrag = bPropertyTraysSuppressed;
+
+	const TSharedPtr<SJointPropertyRows> Pending = PendingSelectedPropertyRows.Pin();
+	const bool bWasPending = bSelectionPending;
+	PendingSelectedPropertyRows.Reset();
+	bSelectionPending = false;
+
+	if (bWasDrag)
+	{
+		//No tray for what was dragged: not for the selection, not for the nodes under the mouse until it enters them again. Still
+		//suppressed while these change (each change asks for the tray), then not.
+		if (const TSharedPtr<SJointPropertyRows> Selected = SelectedPropertyRows.Pin()) Selected->SetSelectedAlone(false);
+		SelectedPropertyRows.Reset();
+		HoverBlockedNodes = HoveredNodes;
+		UpdateHoveredPropertyRows();
+		bPropertyTraysSuppressed = false;
+		return;
+	}
+	bPropertyTraysSuppressed = false;
+
+	//A click: the node it selected alone keeps its tray open.
+	if (bWasPending && Pending.IsValid())
+	{
+		SelectedPropertyRows = Pending;
+		Pending->SetSelectedAlone(true);
+	}
+}
+
+void SJointGraphPanel::NotifyNodeHovered(const TSharedRef<SJointGraphNodeBase>& Node, const bool bHovered)
+{
+	HoveredNodes.RemoveAll([&Node](const TWeakPtr<SJointGraphNodeBase>& Weak) { return !Weak.IsValid() || Weak.Pin() == Node; });
+	if (bHovered) HoveredNodes.Add(Node);
+	//Left: it opens a tray again the next time the mouse enters it.
+	else HoverBlockedNodes.RemoveAll([&Node](const TWeakPtr<SJointGraphNodeBase>& Weak) { return !Weak.IsValid() || Weak.Pin() == Node; });
+
+	UpdateHoveredPropertyRows();
+}
+
+void SJointGraphPanel::UpdateHoveredPropertyRows()
+{
+	//The innermost: of the hovered nodes with a summary display, the smallest (a fragment is inside its node).
+	//On the Tree style, the innermost hovered node of all: a fragment with no properties to show opens none, and not its parent's.
+	TSharedPtr<SJointPropertyRows> Innermost;
+	double SmallestArea = TNumericLimits<double>::Max();
+	TSharedPtr<SJointGraphNodeBase> InnermostNode;
+	double SmallestNodeArea = TNumericLimits<double>::Max();
+	for (const TWeakPtr<SJointGraphNodeBase>& Weak : HoveredNodes)
+	{
+		if (HoverBlockedNodes.Contains(Weak)) continue;
+
+		const TSharedPtr<SJointGraphNodeBase> Hovered = Weak.Pin();
+		if (!Hovered.IsValid()) continue;
+
+		const FVector2D Size = Hovered->GetPaintSpaceGeometry().GetAbsoluteSize();
+		const double Area = static_cast<double>(Size.X) * Size.Y;
+		if (Area < SmallestNodeArea)
+		{
+			SmallestNodeArea = Area;
+			InnermostNode = Hovered;
+		}
+
+		const TSharedPtr<SJointPropertyRows> Rows = Hovered->GetPropertyRows();
+		if (!Rows.IsValid() || !Rows->HasTray()) continue;
+
+		if (Area < SmallestArea)
+		{
+			SmallestArea = Area;
+			Innermost = Rows;
+		}
+	}
+	if (InnermostNode.IsValid() && InnermostNode->IsTreeStyle())
+	{
+		const TSharedPtr<SJointPropertyRows> Rows = InnermostNode->GetPropertyRows();
+		Innermost = Rows.IsValid() && Rows->HasTray() ? Rows : nullptr;
+	}
+
+	const TSharedPtr<SJointPropertyRows> Previous = HoveredPropertyRows.Pin();
+	if (Previous == Innermost) return;
+
+	HoveredPropertyRows = Innermost;
+	if (Previous.IsValid()) Previous->SetNodeHovered(false);
+	if (Innermost.IsValid()) Innermost->SetNodeHovered(true);
+}
+
+void SJointGraphPanel::HandleSelectionChanged(const FGraphPanelSelectionSet& NewSelection)
+{
+	OuterSelectionChanged.ExecuteIfBound(NewSelection);
+
+	TSharedPtr<SJointPropertyRows> Selected;
+	if (NewSelection.Num() == 1)
+	{
+		if (const UJointEdGraphNode* EdNode = Cast<UJointEdGraphNode>(*NewSelection.CreateConstIterator()))
+		{
+			const TSharedPtr<SJointGraphNodeBase> NodeWidget = EdNode->GetGraphNodeSlateForPanel(SharedThis(this)).Pin();
+			Selected = NodeWidget.IsValid() ? NodeWidget->GetPropertyRows() : nullptr;
+		}
+	}
+
+	const TSharedPtr<SJointPropertyRows> Previous = SelectedPropertyRows.Pin();
+
+	//Selected by a press: a click or the start of a drag. Its tray opens on the release if it was a click (ReleasePropertyTrays).
+	const bool bPressed = FSlateApplication::IsInitialized() && FSlateApplication::Get().GetPressedMouseButtons().Num() > 0;
+	PendingSelectedPropertyRows = bPressed ? Selected : nullptr;
+	bSelectionPending = bPressed && Selected.IsValid();
+	if (bSelectionPending)
+	{
+		SelectedPropertyRows.Reset();
+		if (Previous.IsValid() && Previous != Selected) Previous->SetSelectedAlone(false);
+		return;
+	}
+
+	if (Previous == Selected) return;
+
+	SelectedPropertyRows = Selected;
+	if (Previous.IsValid()) Previous->SetSelectedAlone(false);
+	if (Selected.IsValid()) Selected->SetSelectedAlone(true);
 }
 
 void SJointGraphPanel::SetAllowContinousZoomInterpolation(bool bAllow)

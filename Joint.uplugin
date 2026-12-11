@@ -1,7 +1,7 @@
 {
 	"FileVersion": 3,
-	"Version": 74,
-	"VersionName": "2.13.4 Milestone",
+	"Version": 75,
+	"VersionName": "2.14.0",
 	"FriendlyName": "Joint",
 	"Description": "General Purpose Modular Playback Framework for Unreal Engine",
 	"Category": "Conversation",

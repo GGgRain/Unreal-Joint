@@ -7,6 +7,7 @@
 #include "UnrealEdGlobals.h"
 #include "Editor/Debug/JointNodeDebugData.h"
 #include "EdGraph/EdGraph.h"
+#include "Editor/Script/JointFileFormat.h"
 #include "JointEdGraph.generated.h"
 
 class UJointManager;
@@ -28,6 +29,51 @@ public:
 
 	UPROPERTY()
 	TObjectPtr<UJointManager> JointManager;
+
+public:
+
+	/**
+	 * The file this Joint manager is linked to, with the exact format that reads it. Only set on the root graph.
+	 * A linked manager is kept in sync with its file: the editor applies the file when it changes, and writes the manager to it when the manager is saved and the link can be written.
+	 * Exposed as the asset registry tag "JointFileLink".
+	 */
+	UPROPERTY()
+	FJointFileLink FileLink;
+
+	/**
+	 * The records of the nodes of every graph of the Joint manager, by editor node Guid: their id in the document they were applied from
+	 * (their identity), the file that wrote them and their meta. Only set on the root graph. Every apply writes them for all the nodes
+	 * of its document; nodes made in the editor have none, and an export gives them generated ids. See FindNodeRecord.
+	 */
+	UPROPERTY()
+	TMap<FGuid, FJointNodeRecord> NodeRecords;
+
+	/** The files, formats and versions the records point at (FJointNodeRecord::Origin). Only set on the root graph. */
+	UPROPERTY()
+	TArray<FJointNodeOrigin> NodeOrigins;
+
+public:
+
+	/** The record of an editor node of any graph of the Joint manager (kept on the root graph). Null when the node has none. */
+	const FJointNodeRecord* FindNodeRecord(const FGuid& EdNodeGuid) const;
+
+	/** The id of an editor node of any graph in the document it was applied from. Empty when it has no record. */
+	FString FindNodeTextId(const FGuid& EdNodeGuid) const;
+
+	/**
+	 * The editor node Guids of the fixed size nodes of this graph that were fitted to an estimate of their content (FJointGraphArranger):
+	 * no graph editor showed them (ex, an apply from the JointScript commandlet). A graph editor that shows this graph fits them to their
+	 * real content, and empties the set.
+	 */
+	UPROPERTY()
+	TSet<FGuid> NodesWithEstimatedSize;
+
+	/**
+	 * The editor node Guids of the nodes of this graph that were placed with an estimated size (FJointGraphArranger). A graph editor
+	 * that shows this graph places them again with their real size, and empties the set.
+	 */
+	UPROPERTY()
+	TSet<FGuid> NodesWithEstimatedLayout;
 
 public:
 	
@@ -171,7 +217,12 @@ private:
 
 	// Utility functions for the updating.
 	
+public:
+
 	void ResetGraphNodeSlates();
+
+private:
+
 	void RecalculateNodeDepth();
 	void FeedToolkitToGraphNodes();
 	void NotifyNodeConnectionChanged();

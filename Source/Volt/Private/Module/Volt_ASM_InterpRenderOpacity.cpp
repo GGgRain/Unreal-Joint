@@ -130,3 +130,8 @@ bool UVolt_ASM_InterpRenderOpacity::IsActive()
 	
 	return false;
 }
+
+void UVolt_ASM_InterpRenderOpacity::GetVariableTypes(TArray<TSubclassOf<UVoltVariableBase>>& OutTypes) const
+{
+	OutTypes.AddUnique(UVoltVar_Opacity::StaticClass());
+}

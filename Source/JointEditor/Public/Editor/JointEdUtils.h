@@ -16,7 +16,6 @@
 class UJointNodePreset;
 enum class EJointMDAdmonitionType : uint8;
 class UJointEdGraphNode;
-class UJointScriptParser;
 class UJointEdGraph;
 
 class JOINTEDITOR_API FJointEdUtils
@@ -79,15 +78,15 @@ public:
 public:
 	
 	template <typename Type>
-	static void GetAssetOfType(TArray<FAssetData>& OutAssets)
+	static void GetAssetOfType(TArray<FAssetData>& OutAssets, bool bSearchSubclasses = false)
 	{
 		FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry");
 		IAssetRegistry& AssetRegistry = AssetRegistryModule.Get();
 
 #if (UE_VERSION_OLDER_THAN(5, 1, 0))
-		AssetRegistryModule.Get().GetAssetsByClass(Type::StaticClass()->GetFName(), OutAssets);
+		AssetRegistryModule.Get().GetAssetsByClass(Type::StaticClass()->GetFName(), OutAssets, bSearchSubclasses);
 #else
-		AssetRegistryModule.Get().GetAssetsByClass(Type::StaticClass()->GetClassPathName(), OutAssets);
+		AssetRegistryModule.Get().GetAssetsByClass(Type::StaticClass()->GetClassPathName(), OutAssets, bSearchSubclasses);
 #endif
 	
 	}
@@ -272,21 +271,6 @@ public:
 		const bool& bReportOnLog = true
 	);
 	
-public:
-	
-	static void OpenJointScriptFileSelectionWindow(TArray<FString>& OutFilePaths, bool bAllowMultipleSelection);
-
-	/**
-	 * Import files to the provided Joint manager. (e.g., importing csv files to create & update nodes)
-	 */
-	static void ImportFileToJointManager(
-		UJointManager* TargetManager, 
-		const FString& FilePath, 
-		UJointScriptParser* Parser,
-		const bool& bFireNotifications = true
-	);
-	
-public:
 
 	static void MakeConnectionFromTheDraggedPin(UEdGraphPin* FromPin, UEdGraphNode* ConnectedNode);
 

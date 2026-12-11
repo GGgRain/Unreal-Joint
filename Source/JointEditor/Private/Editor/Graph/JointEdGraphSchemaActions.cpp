@@ -49,14 +49,14 @@ UEdGraphNode* FJointSchemaAction_NewSubNode::PerformAction(
 	
 	if (!NodeClass) return nullptr;
 
+	UJointEdGraph* CastedGraph = Cast<UJointEdGraph>(ParentGraph);
+	if (!CastedGraph) return nullptr;
+
 	GEditor->BeginTransaction(
 		FText::Format(NSLOCTEXT("JointEdTransaction","TransactionTitle_AddNewSubNode","Add new sub node (Fragment): {0}"),
 		              FText::FromString(NodeClass->GetName())
 		)
 	);
-	
-	UJointEdGraph* CastedGraph = Cast<UJointEdGraph>(ParentGraph);
-	if (!CastedGraph) return nullptr;
 
 	CastedGraph->Modify();
 	NodeTemplate->Modify();

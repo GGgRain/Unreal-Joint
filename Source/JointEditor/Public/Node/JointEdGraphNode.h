@@ -13,7 +13,7 @@
 #include "SharedType/JointSharedTypes.h"
 
 #include "Misc/EngineVersionComparison.h"
-#include "Editor/Script/JointScriptLinker.h"
+#include "Editor/Script/JointFileFormat.h"
 
 #if UE_VERSION_OLDER_THAN(5, 3, 0)
 #include "AIGraph/Classes/AIGraphTypes.h"
@@ -124,7 +124,14 @@ public:
 	 */
 	UPROPERTY(EditAnywhere, Category="Visual")
 	bool bIsNodeResizable = true;
-	
+
+	/**
+	 * Whether the node shows only its row on the Tree visual style: its content, properties and sub nodes are hidden.
+	 * Saved with the node, so it stays the same when the graph opens again and when the node is copied.
+	 */
+	UPROPERTY(EditAnywhere, Category="Visual")
+	bool bTreeCollapsed = false;
+
 public:
 	/**
 	 * The compile message to show on the graph node and compiler result on the Joint editor.
@@ -140,31 +147,39 @@ public:
 
 public:
 	/**
-	 * Properties that are hidden for the node on the simple display widget.
+	 * Properties that were hidden for the node on the simple display widget, by the visibility change mode of Joint before 2.14.
+	 * Not used since: the simple display's tray and summary show the properties. Kept so the assets of those versions load and keep it.
 	 */
 	UPROPERTY(VisibleAnywhere, Category="Developer Mode")
 	TSet<FName> SimpleDisplayHiddenProperties;
 
+	/**
+	 * The layout of the simple display widget (SJointPropertyRows): the property paths of the rows expanded, and "Collapsed:<category>"
+	 * for the categories collapsed. Kept with the node, so the layout comes back when the node widget is made again (a graph change,
+	 * opening the asset again). A change doesn't mark the asset dirty: it is saved with the asset.
+	 */
+	UPROPERTY()
+	TSet<FString> SimpleDisplayExpansionStates;
+
+	/**
+	 * The properties pinned (true) or unpinned (false) on this node in the summary display, over the class's choice
+	 * (FJointGraphNodePropertyData::bAlwaysShowOnNode). A pinned property is an editable row on the node. Like the layout above, a
+	 * change doesn't mark the asset dirty: it is saved with the asset.
+	 */
+	UPROPERTY()
+	TMap<FName, bool> SimpleDisplayPinOverrides;
+
 public:
 	TWeakPtr<FJointEditorToolkit> OptionalToolkit;
 
-private:
-	/**
-	 * Entry data for the external source that this node is from.
-	 * If the node is not from external source, it's IsNull() will return false.
-	 */
-	UPROPERTY(VisibleAnywhere, Category="Developer Mode")
-	FJointScriptLinkerFileEntry ExternalSourceEntry;
-
-	friend class UJointEditorFunctionLibrary;
-	friend class FJointEdGraphNodesCustomizationBase;
-
 public:
-	UFUNCTION(BlueprintPure, Category="Joint Editor Node")
-	FJointScriptLinkerFileEntry GetExternalSourceEntry() const;
-
-	UFUNCTION(BlueprintPure, Category="Joint Editor Node")
-	bool IsLinkedWithExternalSource() const;
+	/**
+	 * The record of this node: its id in the document it was applied from, the file, format and version that wrote it, its meta and,
+	 * when the file was read in this session, where it is written there. bHasRecord is false for a node made in the editor.
+	 * @param bReadIfChanged Read the file again (through its format) when it changed since it was last read, for an exact position.
+	 */
+	UFUNCTION(BlueprintCallable, Category="Joint Editor Node")
+	FJointNodeRecordInfo GetNodeRecord(bool bReadIfChanged = false) const;
 
 public:
 	//Slate Action
@@ -601,6 +616,12 @@ public:
 public:
 	UObject* GetNodeInstance() const;
 
+	/**
+	 * Set the Guid of the node instance. The text scripting uses it to keep the node Guids written in the text.
+	 * The Guid must be unique in the Joint manager.
+	 */
+	void SetNodeInstanceGuid(const FGuid& NewGuid);
+
 	//Get cast version of the node instance. this is just for the clean code.
 	template <typename NodeClass=UJointNodeBase>
 	FORCEINLINE NodeClass* GetCastedNodeInstance() const
@@ -849,6 +870,19 @@ public:
 	FJointEdNodeSetting DefaultEdNodeSetting;
 
 	const FJointEdNodeSetting& GetEdNodeSetting() const;
+
+	/**
+	 * Joint 2.14 : The fallback of the node instance's EdTreeNodeSetting, used when the editor node has no valid node instance.
+	 */
+	UPROPERTY(Transient)
+	FJointEdTreeNodeSetting DefaultEdTreeNodeSetting;
+
+	const FJointEdTreeNodeSetting& GetEdTreeNodeSetting() const;
+
+	/**
+	 * The accent color of the node on the Tree visual style, from its EdTreeNodeSetting (or its iconic color), normalized when it asks to be.
+	 */
+	FLinearColor GetTreeAccentColor() const;
 
 #endif
 

@@ -5,6 +5,7 @@
 
 #include "JointActor.h"
 #include "JointManager.h"
+#include "JointLogChannels.h"
 #include "Runtime/Launch/Resources/Version.h"
 #include "Engine/Blueprint.h"
 #include "UObject/UObjectIterator.h"
@@ -29,6 +30,48 @@ AJointActor* UJointSubsystem::CreateJoint(
 	}
 
 	return nullptr;
+}
+
+bool UJointSubsystem::CanSaveJoint(AJointActor* JointActor)
+{
+	return JointActor && JointActor->CanSavePlayback();
+}
+
+bool UJointSubsystem::CaptureJoint(AJointActor* JointActor, FJointPlaybackSave& OutSave)
+{
+	OutSave = FJointPlaybackSave();
+	if (!JointActor) return false;
+
+	FString Error;
+	if (!JointActor->CapturePlayback(OutSave, Error))
+	{
+		UE_LOG(LogJoint, Warning, TEXT("CaptureJoint: %s can't be saved now: %s"), *JointActor->GetName(), *Error);
+		return false;
+	}
+	return true;
+}
+
+AJointActor* UJointSubsystem::RestoreJoint(UObject* WorldContextObject, const FJointPlaybackSave& Save, const FJointRestoreOptions& Options,
+	TSubclassOf<AJointActor> OptionalJointInstanceSubclass)
+{
+	UJointManager* Manager = Save.Manager.LoadSynchronous();
+	if (!Manager)
+	{
+		UE_LOG(LogJoint, Warning, TEXT("RestoreJoint: the saved Joint manager %s can't be loaded."), *Save.Manager.ToString());
+		return nullptr;
+	}
+
+	AJointActor* JointActor = CreateJoint(WorldContextObject, Manager, OptionalJointInstanceSubclass);
+	if (!JointActor) return nullptr;
+
+	FString Error;
+	if (!JointActor->RestorePlayback(Save, Options, Error))
+	{
+		UE_LOG(LogJoint, Warning, TEXT("RestoreJoint: %s"), *Error);
+		JointActor->Destroy();
+		return nullptr;
+	}
+	return JointActor;
 }
 
 AJointActor* UJointSubsystem::FindJoint(UObject* WorldContextObject, FGuid JointGuid)

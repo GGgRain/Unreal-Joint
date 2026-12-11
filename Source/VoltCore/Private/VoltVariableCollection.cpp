@@ -2,6 +2,7 @@
 
 #include "VoltVariableCollection.h"
 #include "VoltVariableBase.h"
+#include "VoltInterface.h"
 
 UVoltVariableBase* UVoltVariableCollection::FindOrAddVariable(TSubclassOf<UVoltVariableBase> Type)
 {
@@ -12,6 +13,13 @@ UVoltVariableBase* UVoltVariableCollection::FindOrAddVariable(TSubclassOf<UVoltV
 	//Add a new one.
 
 	UVoltVariableBase* Base = NewObject<UVoltVariableBase>(this,Type);
+
+	//Start from what the slate shows now, not from the variable's default (a color would start from black). Slate is read on the
+	//game thread only (a variable made on the update thread keeps its default).
+	if (IsInGameThread())
+	{
+		if (IVoltInterface* Volt = Cast<IVoltInterface>(GetOuter())) Base->CaptureVariable(Volt->GetTargetSlate());
+	}
 
 	EnqueueVariableOnQueue(Base);
 	

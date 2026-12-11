@@ -35,6 +35,13 @@ public:
 	UFUNCTION(BlueprintImplementableEvent, Category="Module Action", meta = (DisplayName = "Modify Slate Variable"))
 	void K2_ModifySlateVariable(const float DeltaTime, const TScriptInterface<IVoltInterface>& Volt);
 
+	/**
+	 * The variable types this module changes (a module holding modules: theirs). VOLT_PLAY_ANIM makes the ones the slate doesn't have
+	 * yet, on the game thread, from what the slate shows: so an animation starts from the slate's value even when the modules run on
+	 * the update thread (where the slate isn't read).
+	 */
+	virtual void GetVariableTypes(TArray<TSubclassOf<class UVoltVariableBase>>& OutTypes) const {}
+
 public:
 	
 	/**

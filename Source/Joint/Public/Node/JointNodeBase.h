@@ -1,4 +1,4 @@
-﻿//Copyright 2022~2024 DevGrain. All Rights Reserved.
+//Copyright 2022~2024 DevGrain. All Rights Reserved.
 
 #pragma once
 
@@ -11,13 +11,17 @@
 #include "GameplayTagAssetInterface.h"
 #include "GameplayTagContainer.h"
 #include "SharedType/JointBuildPreset.h"
+#include "SharedType/JointCatchUpTypes.h"
 
+#include "Net/Core/PushModel/PushModelMacros.h"
+#include "Misc/EngineVersionComparison.h"
 #include "JointNodeBase.generated.h"
 
 
 class UJointManager;
 class FReply;
 class UJointFragment;
+class APlayerController;
 
 /**
  * Joint node is a most basic form of the node that can be placed on the Joint manager graph.
@@ -47,6 +51,20 @@ UCLASS(Abstract, Blueprintable, BlueprintType, Category = "Joint")
 class JOINT_API UJointNodeBase : public UObject, public IGameplayTagAssetInterface
 {
 	GENERATED_BODY()
+
+	// Blueprint fragments with replicated variables use the push model (the engine makes Blueprint variables push based); a replicated
+	// object without this has no push ID and fails a check when it is replicated with Iris. UHT adds it only for native replicated properties.
+#if UE_VERSION_OLDER_THAN(5, 1, 0) && WITH_PUSH_MODEL
+	// The same, without the macro: in 5.0 it is final, and UHT overrides these again in native subclasses with replicated properties.
+private:
+	int32 NetPushId_Internal = INDEX_NONE;
+	virtual void SetNetPushIdDynamic(const int32 InNetPushId) override { NetPushId_Internal = InNetPushId; }
+public:
+	virtual int32 GetNetPushIdDynamic() const override { return NetPushId_Internal; }
+private:
+#else
+	REPLICATED_BASE_CLASS(UJointNodeBase)
+#endif
 
 public:
 	
@@ -78,18 +96,8 @@ public:
 
 public:
 	/**
-	 * The gameplay tags that this node has.
-	 *
-	 * Use this property to fill out some additional data for the node.
-	 * This also can be used to find this node on the graph.
-	 * 
-	 * This is useful when you want to put some special nodes on the graph that must be accessed directly from the outside.
-	 * (ex, when you want to get the node that contains the array of player controller than can interact with the fragment with widgets or etc...)
-	 *
-	 * NOTE: We don't provide a feature that can iterate the whole Joint manager to find a specific node because it can harm the performance really badly, and also it doesn't quite fit well with the system itself.
-	 * The best expected use-case will be using it on the Joint manager fragments and marking them with their roles on the graph, And basically that is what we intended the manager fragment to be.
-	 * 
-	 * If you really need to find a specific node on the random location on the graph, then try to make a manager fragment that hold the Joint node pointer to that node and utilize that if possible.
+	 * Gameplay tags of this node, to find it from outside the graph (UJointManager::FindManagerFragmentWithTag and its variants look at these).
+	 * Mark manager fragments with their role and look them up by tag; Joint has no search over all nodes of a graph. To reach another node, give a manager fragment a node pointer to it.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Node Tag")
 	FGameplayTagContainer NodeTags;
@@ -697,16 +705,124 @@ private:
 	bool bReplicates = false;
 	
 	/**
-	 * Joint 2.11.0f
-	 * Whether to use the player controller's function callspace for the RPC function calls.
-	 * If you set this to true, then it will use the Player controller's function callspace instead of the Joint actor's one, allowing the RPC functions to be executed on the player controller side.
-	 * Which means that you don't need to implement some 'workaround' functions on the controller side to execute the RPC functions on the node instance.
+	 * Deprecated (Joint 2.14.0): use SendMessageToServer and OnPlayerMessage. It will be removed in a later version.
 	 *
-	 * This is not enabled by default, because it can cause some unexpected issues we haven't foreseen yet. So please use this option with caution.
-	 * (If you experience any issues regarding this option, please report them to us so we can fix them asap.)
+	 * Joint 2.11.0f, experimental: a node's server RPCs called on a client go through that client's first player controller, instead of the Joint actor
+	 * (which the client doesn't own, so the engine drops them).
+	 *
+	 * Known issues:
+	 * - Iris refuses the call: an RPC is accepted only on an object the calling connection owns, and the client doesn't own the node. It only works with
+	 *   the generic replication system.
+	 * - The server can't tell who called. The player controller passed as an argument is whatever the client sends, so a client can act in another
+	 *   player's name.
+	 * - It always uses the first local player controller (player index 0): with split screen, every local player calls as the first one.
+	 * - Before 2.14.0 the call was also sent a second time through the Joint actor, where the engine dropped it with a "No owning connection" warning.
+	 *
+	 * A node with this on gets a warning when it is compiled, and a warning is logged once when it is used with Iris.
 	 */
-	UPROPERTY(EditDefaultsOnly, Category = "Networking|Advanced (Experimental)")
+	UPROPERTY(EditDefaultsOnly, Category = "Networking|Deprecated", meta = (DisplayName = "Use Player Controller As RPC Function Callspace (Deprecated)"))
 	bool bUsePlayerControllerAsRPCFunctionCallspace = false;
+
+public:
+
+	/**
+	 * Send a message of this peer's player to this node on the server, where OnPlayerMessage receives it. On the server itself (a listen server's own player, standalone) it is received at once.
+	 * This is how a client's node talks to the server: a client doesn't own the node, so it can't call the server through it. Works with the generic replication system and with Iris.
+	 * The message is dropped when the node isn't active on the server.
+	 * @param Message What it says, for a node with several messages. Can be empty.
+	 * @param Argument Another node of this Joint the message is about, ex) the selected option. Can be empty.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Networking", meta = (AdvancedDisplay = "Message"))
+	void SendMessageToServer(FGameplayTag Message, UJointNodeBase* Argument = nullptr);
+
+	/**
+	 * Server: a player sent this node a message (SendMessageToServer on that player's game). The node is active.
+	 * @param Player The player who sent it.
+	 */
+	UFUNCTION(BlueprintNativeEvent, Category = "Networking")
+	void OnPlayerMessage(APlayerController* Player, FGameplayTag Message, UJointNodeBase* Argument);
+
+	virtual void OnPlayerMessage_Implementation(APlayerController* Player, FGameplayTag Message, UJointNodeBase* Argument) {}
+
+public:
+
+	//Catch-up: how this node plays when a peer applies it late (a client that missed it or joined late, a restore from a save).
+	//The rule of a node comes from, first match wins: the node's own override (this node in the graph), the class's logic (GetCatchUpRule), the class's rules below.
+	//The Joint actor can still adjust it for a whole project (AJointActor::AdjustCatchUpRule). See Docs/JointPlaybackCatchUpPlan.md.
+
+	/** The class's rule when this node is applied late. Play by default. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Networking|Catch Up")
+	FJointCatchUpRule CatchUpRule;
+
+	/**
+	 * The class has a rule for restores from a save. Otherwise a restore skips the node: a restore plays the saved nodes again on the server too,
+	 * so a node with gameplay results (items, quests) must not play unless its class says it may. Set it on nodes that rebuild the scene.
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Networking|Catch Up", meta = (InlineEditConditionToggle))
+	bool bUseRestoreRule = false;
+
+	/** The class's rule for restores from a save. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Networking|Catch Up", meta = (EditCondition = "bUseRestoreRule"))
+	FJointCatchUpRule RestoreRule;
+
+	/** This node has its own rule, in place of its class's. */
+	UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Networking|Catch Up", meta = (InlineEditConditionToggle))
+	bool bOverrideCatchUpRule = false;
+
+	/** This node's rule when it is missed or joined late, in place of its class's. A restore doesn't use it: see RestoreRuleOverride. */
+	UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Networking|Catch Up", meta = (EditCondition = "bOverrideCatchUpRule"))
+	FJointCatchUpRule CatchUpRuleOverride;
+
+	/** This node has its own rule for restores, in place of its class's. */
+	UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Networking|Catch Up", meta = (InlineEditConditionToggle))
+	bool bOverrideRestoreRule = false;
+
+	/** This node's rule for restores from a save, in place of its class's. */
+	UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Networking|Catch Up", meta = (EditCondition = "bOverrideRestoreRule"))
+	FJointCatchUpRule RestoreRuleOverride;
+
+	/** While this node plays, the playback can't be saved (UJointSubsystem::CanSaveJoint), ex) a cutscene that must play whole. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Save")
+	bool bBlocksSave = false;
+
+	/**
+	 * The class's logic: the rule for this context. Override it to decide at run time, ex) a sequence plays when it would still be running.
+	 * Not called when this node has its own override. Default: CatchUpRule; on a restore, RestoreRule when the class has one, else skip.
+	 */
+	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "Networking|Catch Up")
+	FJointCatchUpRule GetCatchUpRule(const FJointCatchUpContext& Context) const;
+
+	virtual FJointCatchUpRule GetCatchUpRule_Implementation(const FJointCatchUpContext& Context) const;
+
+	/**
+	 * What the channel of this node is about, ex) the widget or the camera node it sets. Nodes of the same channel and the same target replace each other.
+	 * Default: none (the channel is the same for the whole Joint).
+	 */
+	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "Networking|Catch Up")
+	UObject* GetCatchUpChannelTarget() const;
+
+	virtual UObject* GetCatchUpChannelTarget_Implementation() const;
+
+	/** The rule of this node for the context: its own override, else the class's logic. */
+	FJointCatchUpRule ResolveCatchUpRule(const FJointCatchUpContext& Context) const;
+
+	/** This node is playing as part of a catch-up (it began late, and completes at once). */
+	UFUNCTION(BlueprintPure, Category = "Networking|Catch Up")
+	bool IsCatchingUp() const;
+
+	/** The context of the catch-up this node is playing in. Reason None when it plays live. */
+	UFUNCTION(BlueprintPure, Category = "Networking|Catch Up")
+	FJointCatchUpContext GetCatchUpContext() const;
+
+	/** What became of this node in the catch-up of the base node playing now: for listeners that draw nodes (a dialogue widget). */
+	UFUNCTION(BlueprintPure, Category = "Networking|Catch Up")
+	EJointCatchUpDecision GetCatchUpDecision() const;
+
+private:
+
+	/** A catch-up skipped this node: it is marked pending without playing, so the nodes that wait for it go on. */
+	void MarkSkippedByCatchUp();
+
 	
 public:
 	
@@ -789,7 +905,15 @@ public:
 	 */
 	UPROPERTY(EditDefaultsOnly, Transient, Category="Editor", meta=(DisplayName="Editor Node", ShowOnlyInnerProperties))
 	FJointEdNodeSetting EdNodeSetting;
-	
+
+	/**
+	 * Joint 2.14 : The settings of the Tree visual style of the graph (Joint Editor Preferences > Node Visual Style).
+	 * EdNodeSetting still applies to both styles where it fits (the iconic color, the names); these are read by the Tree style only.
+	 * The editor node's DefaultEdTreeNodeSetting is the fallback of this one, as DefaultEdNodeSetting is for EdNodeSetting.
+	 */
+	UPROPERTY(EditDefaultsOnly, Transient, Category="Editor", meta=(DisplayName="Editor Node (Tree)", ShowOnlyInnerProperties))
+	FJointEdTreeNodeSetting EdTreeNodeSetting;
+
 #endif
 
 public:

@@ -7,8 +7,11 @@
 #include "JN_Foundation.generated.h"
 
 /**
- * A native Joint node type that can be directly placed on the graph.
- * Place this node on the graph and attach sub nodes to implement features on your Joint manager.
+ * A base node to place on the graph. Attach fragments to it to give it content and behavior.
+ *
+ * Playback: begins all its fragments (depth first, in their order) and becomes pending when all of them are pending. Then it ends and the Joint moves to the next node.
+ * Next nodes: asks its fragments that began, in order, and takes the first answer; when none answers, the nodes linked to its Out pin.
+ * Pins: Out is hidden when a fragment provides output pins (ex, DF_Select). Set bMakeOutputPinAlways on the editor node to keep it.
  */
 UCLASS(Category = "Base Node")
 class JOINT_API UJN_Foundation : public UJointNodeBase

@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "EditorWidget/SJointGraphEditorImpl.h"
+#include "EditorWidget/SJointPropertyTrayLayer.h"
 #include "GraphEditAction.h"
 #include "EdGraph/EdGraph.h"
 #include "Modules/ModuleManager.h"
@@ -887,6 +888,13 @@ void SJointGraphEditorImpl::Construct(const FArguments& InArgs)
             SAssignNew(NotificationListPtr, SNotificationList)
             .Visibility(EVisibility::HitTestInvisible)
         ]
+    ];
+
+    //The trays of the property rows (summary display), over the panel and every node and wire.
+    OverlayWidget->AddSlot()
+    [
+        SNew(SJointPropertyTrayLayer)
+        .Panel(StaticCastSharedPtr<SJointGraphPanel>(GraphPanel))
     ];
 
     GraphPanel->RestoreViewSettings(FVector2D::ZeroVector, -1);

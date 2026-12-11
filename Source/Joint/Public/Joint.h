@@ -3,7 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Subsystem/JointSubsystem.h"
+#include "SubSystem/JointSubsystem.h"
 #include "Modules/ModuleManager.h"
 
 class FJointModule : public IModuleInterface

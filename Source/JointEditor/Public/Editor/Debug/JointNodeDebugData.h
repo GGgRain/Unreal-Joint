@@ -45,14 +45,6 @@ public:
 public:
 
 	/**
-	 * Whether the node will not be played on this playback.
-	 */
-	UPROPERTY(EditAnywhere, Category="Debug")
-	bool bDisabled = false;
-
-public:
-
-	/**
 	 * Test if this data still need to be stored or not.
 	 * It checks whether there is any property for the debug still true so need to keep this instance.
 	 */

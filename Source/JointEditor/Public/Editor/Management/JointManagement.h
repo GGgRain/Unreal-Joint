@@ -31,6 +31,9 @@ public:
 
 	bool ContainsSubTabForId(const FName& TabId);
 
+	/** Open the Joint Management tab and bring its sub tab of the id to the front. */
+	void InvokeSubTab(const FName& TabId);
+
 public:
 
 	const TArray<TSharedPtr<IJointManagementSubTab>>& GetSubTabs() const;
@@ -43,6 +46,9 @@ protected:
 	 * Add your own sub tab definition on here to implement that as well. (This is useful when you are working on the external modules.
 	 */
 	TArray<TSharedPtr<IJointManagementSubTab>> SubTabs;
+
+	/** The tab manager of the open Joint Management tab, which holds the sub tabs. */
+	TWeakPtr<FTabManager> SubTabManager;
 
 public:
 	

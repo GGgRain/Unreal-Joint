@@ -23,6 +23,7 @@
 #include "Node/JointNodeBase.h"
 
 #include "Modules/ModuleManager.h"
+#include "Misc/EngineVersionComparison.h"
 #include "Widgets/Notifications/SNotificationList.h"
 
 
@@ -210,6 +211,21 @@ UJointEdGraph* UJointEdGraph::GetRootGraph() const
 	}
 
 	return CurrentGraph;
+}
+
+const FJointNodeRecord* UJointEdGraph::FindNodeRecord(const FGuid& EdNodeGuid) const
+{
+	//The records of every graph are kept on the root graph of the Joint manager.
+	const UJointEdGraph* RootGraph = JointManager ? JointManager->GetJointGraphAs<UJointEdGraph>() : nullptr;
+	if (!RootGraph) RootGraph = GetRootGraph();
+
+	return RootGraph ? RootGraph->NodeRecords.Find(EdNodeGuid) : nullptr;
+}
+
+FString UJointEdGraph::FindNodeTextId(const FGuid& EdNodeGuid) const
+{
+	const FJointNodeRecord* Record = FindNodeRecord(EdNodeGuid);
+	return Record ? Record->Id : FString();
 }
 
 bool UJointEdGraph::IsRootGraph() const
@@ -830,9 +846,11 @@ void UJointEdGraph::RemoveOrphanedNodes()
 	// Obtain a list of all nodes actually in the asset and discard unused nodes
 	TArray<UObject*> AllInners;
 
-	constexpr bool bIncludeNestedObjects = false;
-
-	GetObjectsWithOuter(GetOuter(), AllInners, bIncludeNestedObjects);
+#if UE_VERSION_OLDER_THAN(5, 8, 0)
+	GetObjectsWithOuter(GetOuter(), AllInners, false);
+#else
+	GetObjectsWithOuter(GetOuter(), AllInners, EGetObjectsFlags::None);
+#endif
 
 	uint16 count = 0;
 
@@ -848,7 +866,12 @@ void UJointEdGraph::RemoveOrphanedNodes()
 
 			TestObject->SetFlags(RF_Transient);
 			TestObject->Rename(NULL, GetTransientPackage(),
-			                   REN_DontCreateRedirectors | REN_NonTransactional | REN_ForceNoResetLoaders);
+			                   REN_DontCreateRedirectors | REN_NonTransactional |
+#if UE_VERSION_OLDER_THAN(5, 8, 0)
+			                   REN_ForceNoResetLoaders);
+#else
+			                   REN_AllowPackageLinkerMismatch);
+#endif
 
 			++count;
 		}

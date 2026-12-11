@@ -120,10 +120,6 @@ TSharedRef<ISlateStyle> FJointEditorStyle::Create()
 	Style->Set("ClassIcon.JointBuildPreset", new Joint_IMAGE_BRUSH("Icon/Ico_JointBuildPreset", Icon16x16));
 	Style->Set("ClassThumbnail.JointNodePreset", new Joint_IMAGE_BRUSH("Icon/Ico_JointNodePreset", Icon128x128));
 	Style->Set("ClassIcon.JointNodePreset", new Joint_IMAGE_BRUSH("Icon/Ico_JointNodePreset", Icon16x16));
-	Style->Set("ClassThumbnail.JointScriptParser", new Joint_IMAGE_BRUSH("Icon/Ico_JointScriptParser", Icon128x128));
-	Style->Set("ClassIcon.JointScriptParser", new Joint_IMAGE_BRUSH("Icon/Ico_JointScriptParser", Icon16x16));
-	Style->Set("ClassThumbnail.JointScriptLinker", new Joint_IMAGE_BRUSH("Icon/Ico_JointScriptLinker", Icon128x128));
-	Style->Set("ClassIcon.JointScriptLinker", new Joint_IMAGE_BRUSH("Icon/Ico_JointScriptLinker", Icon16x16));
 
 	//UX Border 
 
@@ -131,6 +127,21 @@ TSharedRef<ISlateStyle> FJointEditorStyle::Create()
 	Style->Set("JointUI.Border.Solid", new FSlateRoundedBoxBrush(FLinearColor::White, 0.f));
 	Style->Set("JointUI.Border.Round", new FSlateRoundedBoxBrush(FLinearColor::White, 4.f));
 	Style->Set("JointUI.Border.Sphere", new FSlateRoundedBoxBrush(FLinearColor::White, 12.f));
+
+	//The Tree visual style of the graph nodes
+	Style->Set("JointUI.Tree.Header", new FSlateRoundedBoxBrush(FLinearColor::FromSRGBColor(FColor(0x2F, 0x2F, 0x2F)), FVector4(3.f, 3.f, 0.f, 0.f)));
+	Style->Set("JointUI.Tree.Group", new FSlateRoundedBoxBrush(FLinearColor::FromSRGBColor(FColor(0x26, 0x26, 0x26)), 4.f, FLinearColor::FromSRGBColor(FColor(0x36, 0x36, 0x36)), 1.f));
+	Style->Set("JointUI.Tree.Row", new FSlateRoundedBoxBrush(FLinearColor::FromSRGBColor(FColor(0x26, 0x26, 0x26)), 4.f));
+	Style->Set("JointUI.Tree.Well", new FSlateRoundedBoxBrush(FLinearColor::FromSRGBColor(FColor(0x15, 0x15, 0x15)), 3.f, FLinearColor::FromSRGBColor(FColor(0x38, 0x38, 0x38)), 1.f));
+	Style->Set("JointUI.Tree.Badge", new FSlateRoundedBoxBrush(FLinearColor::FromSRGBColor(FColor(0x38, 0x38, 0x38)), 7.f));
+	Style->Set("JointUI.Tree.Accent", new FSlateRoundedBoxBrush(FLinearColor::White, 1.5f));
+	Style->Set("JointUI.Tree.HeaderAlone", new FSlateRoundedBoxBrush(FLinearColor::FromSRGBColor(FColor(0x2F, 0x2F, 0x2F)), 3.f));
+	Style->Set("JointUI.Tree.Capsule", new FSlateRoundedBoxBrush(FLinearColor::White, 7.f));
+	Style->Set("JointUI.Tree.HeaderBand", new FSlateRoundedBoxBrush(FLinearColor::White, FVector4(3.f, 3.f, 0.f, 0.f)));
+	//The pins' tabs, rounded on the side away from the node: an output's on the right, an input's on the left.
+	Style->Set("JointUI.Tree.PinTab.Output", new FSlateRoundedBoxBrush(FLinearColor::White, FVector4(0.f, 3.f, 3.f, 0.f)));
+	Style->Set("JointUI.Tree.PinTab.Input", new FSlateRoundedBoxBrush(FLinearColor::White, FVector4(3.f, 0.f, 0.f, 3.f)));
+	Style->Set("JointUI.Tree.Line", new Joint_IMAGE_BRUSH("Graph/Node/TreeLine", FVector2D(2.f, 6.f), FLinearColor::White, ESlateBrushTileType::Vertical));
 
 	Style->Set("JointUI.Border.NodeShadow", new Joint_BOX_BRUSH("Graph/Node/NodeShadowX48", Icon64x64, FMargin(0.12f)));
 	Style->Set("JointUI.Border.NodeShadowSphere",
@@ -175,6 +186,13 @@ TSharedRef<ISlateStyle> FJointEditorStyle::Create()
 	Joint_AssignTextBlockStyle(Italic_h5, "JointUI.TextBlock.Italic.h5", "Italic", 7, FLinearColor(0.9f,0.9f,0.9f,1))
 	Joint_AssignTextBlockStyle(Italic_h6, "JointUI.TextBlock.Italic.h6", "Italic", 5, FLinearColor(0.9f,0.9f,0.9f,1))
 
+
+	Joint_AssignTextBlockStyle(TreeName, "JointUI.TextBlock.TreeName", "Regular", 9, FLinearColor::White)
+	Joint_AssignTextBlockStyle(TreeClass, "JointUI.TextBlock.TreeClass", "Regular", 8, FLinearColor::FromSRGBColor(FColor(0xA8, 0xA8, 0xA8)))
+	Joint_AssignTextBlockStyle(TreeValue, "JointUI.TextBlock.TreeValue", "Regular", 8, FLinearColor::FromSRGBColor(FColor(0xE6, 0xE6, 0xE6)))
+	Joint_AssignTextBlockStyle(TreeLabel, "JointUI.TextBlock.TreeLabel", "Regular", 8, FLinearColor::FromSRGBColor(FColor(0xC8, 0xC8, 0xC8)))
+	Joint_AssignTextBlockStyle(TreeMuted, "JointUI.TextBlock.TreeMuted", "Regular", 8, FLinearColor::FromSRGBColor(FColor(0x8A, 0x8A, 0x8A)))
+	Joint_AssignInlineEditableTextBlockStyle(InlineEditableTextBlock_TreeName, "JointUI.InlineEditableTextBlock.TreeName", TreeName)
 
 	FTextBlockStyle NodeRenameTextBlockStyle = Regular_h4;
 	NodeRenameTextBlockStyle.ColorAndOpacity = FLinearColor(0.9f, 0.9f, 0.9f, 0.7f);

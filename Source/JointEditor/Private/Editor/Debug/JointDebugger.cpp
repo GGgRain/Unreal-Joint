@@ -105,6 +105,8 @@ void UJointDebugger::OnPausePIE(bool bArg)
 
 void UJointDebugger::OnResumePIE(bool bArg)
 {
+	if (!bResumingForStep) ClearStepActionRequest();
+
 	RestartExecutionOfPausedJointActors();
 }
 
@@ -144,6 +146,8 @@ void UJointDebugger::OnJointEnd(AJointActor* JointInstance, const FGuid& JointGu
 		}
 
 		RemoveInstanceFromKnownInstance(JointInstance);
+
+		if (SteppingInstances.Contains(JointInstance)) FinishStepOf(JointInstance);
 	}
 }
 
@@ -536,6 +540,10 @@ bool UJointDebugger::CheckWhetherToBreakExecution(AJointActor* Instance, const F
 {
 	// If bDebuggerEnabled is false, we do not break execution at all.
 	if (!UJointEditorSettings::Get()->bDebuggerEnabled) return false;
+
+	// Breakpoints are a feature of PIE sessions. Elsewhere (a commandlet, a test, a game world of the editor) a halt would never be resumed,
+	// and pausing would touch every game world and read a PIE session that doesn't exist.
+	if (!Instance || !Instance->GetWorld() || Instance->GetWorld()->WorldType != EWorldType::PIE || !IsPIESimulating()) return false;
 	
 	// We only break on BeginPlay execution types currently. (not sure if anything else makes sense)
 	if (Element.ExecutionType != EJointActorExecutionType::PreBeginPlay) return false;
@@ -557,7 +565,7 @@ bool UJointDebugger::CheckWhetherToBreakExecution(AJointActor* Instance, const F
 	// Helper to perform the common pause actions and return true (break execution).
 	auto DoPause = [&](UJointNodeBase* Node) -> bool
 	{
-		ClearStepActionRequest();
+		FinishStepOf(Instance);
 		AssignDebuggingInstance(Instance);
 		SetLastPausedExecutionForJointActor(Instance, Element);
 		FocusGraphOnNode(Node);
@@ -573,11 +581,6 @@ bool UJointDebugger::CheckWhetherToBreakExecution(AJointActor* Instance, const F
 	// Check whether we have any debug data for the node that can cause the pause action.
 	if (FJointNodeDebugData* DebugData = GetDebugDataForInstanceFrom(DebugDataArr, NodeToCheckInOriginalAsset); DebugData != nullptr)
 	{
-		if (DebugData->bDisabled)
-		{
-			// This node is disabled, so notify that this node will not be played.
-			return true;
-		}
 		if (DebugData->bHasBreakpoint && DebugData->bIsBreakpointEnabled)
 		{
 			// Hit a breakpoint: always stop here.
@@ -586,6 +589,7 @@ bool UJointDebugger::CheckWhetherToBreakExecution(AJointActor* Instance, const F
 	}
 
 	// Check step requests.
+	if (!CanStepStop(Instance)) return false;
 	
 	// Check step into requests. If present, always stop.
 	if (CheckHasStepForwardIntoRequest())
@@ -593,16 +597,22 @@ bool UJointDebugger::CheckWhetherToBreakExecution(AJointActor* Instance, const F
 		return DoPause(NodeToCheck);
 	}
 
-	// Check step over requests. If present, stop only if we are not entering a child node.
+	// Check step over requests. If present, stop only if we are not entering the sub node tree of the last paused node.
 	if (CheckHasStepForwardOverRequest())
 	{
-		// Stop if the current node is not a child of the last paused node.
 		UJointNodeBase* LastPaused = nullptr;
 		if (const FJointActorExecutionElement* Found = JointActorToLastPausedExecutedMap.Find(Instance))
 		{
 			LastPaused = Found->TargetNode.Get();
 		}
-		if (NodeToCheck->GetParentNode() != LastPaused)
+
+		bool bUnderLastPaused = false;
+		for (const UJointNodeBase* Parent = NodeToCheck->GetParentNode(); Parent && !bUnderLastPaused; Parent = Parent->GetParentNode())
+		{
+			bUnderLastPaused = Parent == LastPaused;
+		}
+
+		if (!bUnderLastPaused)
 		{
 			return DoPause(NodeToCheck);
 		}
@@ -724,6 +734,7 @@ void UJointDebugger::ClearDebugSessionData()
 {
 	DebuggingJointInstances.Empty();
 	KnownJointInstances.Empty();
+	JointActorToLastPausedExecutedMap.Empty();
 
 	ClearStepActionRequest();
 }
@@ -751,37 +762,37 @@ void UJointDebugger::StepForwardInto()
 {
 	bRequestedStepForwardInto = true;
 
-	ResumePlaySession();
+	ResumeForStep();
 }
 
 
 bool UJointDebugger::CanStepForwardInto() const
 {
-	return IsPIESimulating() && AreAllGameWorldPaused() && !IsStepActionRequested();
+	return IsPIESimulating() && AreAllGameWorldPaused();
 }
 
 void UJointDebugger::StepForwardOver()
 {
 	bRequestedStepForwardOver = true;
 
-	ResumePlaySession();
+	ResumeForStep();
 }
 
 bool UJointDebugger::CanStepForwardOver() const
 {
-	return IsPIESimulating() && AreAllGameWorldPaused() && !IsStepActionRequested();
+	return IsPIESimulating() && AreAllGameWorldPaused();
 }
 
 void UJointDebugger::StepOut()
 {
 	bRequestedStepOut = true;
 
-	ResumePlaySession();
+	ResumeForStep();
 }
 
 bool UJointDebugger::CanStepOut() const
 {
-	return IsPIESimulating() && AreAllGameWorldPaused() && !IsStepActionRequested();
+	return IsPIESimulating() && AreAllGameWorldPaused();
 }
 
 bool UJointDebugger::CheckHasStepForwardIntoRequest() const
@@ -809,11 +820,39 @@ void UJointDebugger::ClearStepActionRequest()
 	bRequestedStepForwardInto = false;
 	bRequestedStepForwardOver = false;
 	bRequestedStepOut = false;
+
+	SteppingInstances.Empty();
+}
+
+void UJointDebugger::FinishStepOf(AJointActor* Instance)
+{
+	SteppingInstances.Remove(Instance);
+
+	if (SteppingInstances.IsEmpty()) ClearStepActionRequest();
+}
+
+void UJointDebugger::ResumeForStep()
+{
+	SteppingInstances.Empty();
+	for (const TWeakObjectPtr<AJointActor>& Instance : DebuggingJointInstances)
+	{
+		if (Instance.IsValid() && !Instance->IsJointEnded()) SteppingInstances.Add(Instance);
+	}
+
+	TGuardValue<bool> Guard(bResumingForStep, true);
+	ResumePlaySession();
+}
+
+bool UJointDebugger::CanStepStop(AJointActor* Instance) const
+{
+	// An instance that took its step doesn't take another one while the others finish theirs. One that isn't debugged yet (a Joint that a node starts) may stop.
+	return SteppingInstances.IsEmpty() || SteppingInstances.Contains(Instance) || !DebuggingJointInstances.Contains(Instance);
 }
 
 void UJointDebugger::RestartExecutionOfPausedJointActors()
 {
-	for (TWeakObjectPtr<class AJointActor> JointActor : DebuggingJointInstances)
+	// A copy: a resumed actor can stop again, and the node it stops at can belong to a Joint that isn't in the set yet.
+	for (const TWeakObjectPtr<AJointActor>& JointActor : DebuggingJointInstances.Array())
 	{
 		if (!JointActor.IsValid()) continue;
 		

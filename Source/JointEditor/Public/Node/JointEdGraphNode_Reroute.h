@@ -79,5 +79,12 @@ public:
 	
 	UPROPERTY(Transient, VisibleAnywhere, Category="Reroute Node")
 	TArray<TWeakObjectPtr<UJointEdGraphNode>> ConnectedRerouteNodes;
+
+	/**
+	 * Placed by the layout on a link (FJointGraphArranger::RouteLinks), not by the user. It is a part of that link: the text
+	 * documents write it as a point of the link ("via"), and it goes away with the link. Moving it keeps it so.
+	 */
+	UPROPERTY(VisibleAnywhere, Category="Reroute Node")
+	bool bPlacedByLayout = false;
 	
 };

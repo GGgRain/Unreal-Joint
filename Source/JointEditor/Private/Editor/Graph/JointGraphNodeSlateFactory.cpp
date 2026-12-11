@@ -8,6 +8,8 @@
 
 #include "GraphNode/SJointGraphNodeBase.h"
 #include "GraphNode/SJointGraphNodeSubNodeBase.h"
+#include "GraphNode/SJointTreeGraphNode.h"
+#include "JointEditorSettings.h"
 
 #include "Node/SubNode/JointEdGraphNode_Fragment.h"
 
@@ -30,6 +32,35 @@ private:
 	}
 };
 
+namespace JointGraphNodeSlateFactory
+{
+	bool IsTreeStyle() { return UJointEditorSettings::Get()->NodeVisualStyle == EJointNodeVisualStyle::Tree; }
+
+	TSharedRef<SGraphNode> MakeSubNode(UJointEdGraphNode_Fragment* Node)
+	{
+		if (IsTreeStyle()) return SNew(SJointTreeFragmentNode, Node);
+
+		return SNew(SJointGraphNodeSubNodeBase, Node);
+	}
+
+	TSharedRef<SGraphNode> MakeBaseNode(UJointEdGraphNode* Node)
+	{
+		if (IsTreeStyle()) return SNew(SJointTreeGraphNode, Node);
+
+		return SNew(SJointGraphNodeBase, Node);
+	}
+
+	/** The widget the node has for the panel, if it is of the current visual style. */
+	TSharedPtr<SGraphNode> FindNode(const UJointEdGraphNode* Node, const FName& TreeType, const TSharedPtr<SGraphPanel>& Panel)
+	{
+		const TSharedPtr<SJointGraphNodeBase> Slate = Node->GetGraphNodeSlateForPanel(Panel).Pin();
+
+		if (!Slate.IsValid() || Slate->IsA(TreeType) != IsTreeStyle()) return nullptr;
+
+		return Slate;
+	}
+}
+
 TSharedPtr<class SGraphNode> FJointGraphNodeSlateFactory::CreateNode(class UEdGraphNode* InNode) const
 {
 
@@ -40,12 +71,12 @@ TSharedPtr<class SGraphNode> FJointGraphNodeSlateFactory::CreateNode(class UEdGr
 	
 	if (UJointEdGraphNode_Fragment* SubNode = Cast<UJointEdGraphNode_Fragment>(InNode))
 	{
-		return SNew(SJointGraphNodeSubNodeBase, SubNode);
+		return JointGraphNodeSlateFactory::MakeSubNode(SubNode);
 	}
 	
 	if (UJointEdGraphNode* BaseNode = Cast<UJointEdGraphNode>(InNode))
 	{
-		return SNew(SJointGraphNodeBase, BaseNode);
+		return JointGraphNodeSlateFactory::MakeBaseNode(BaseNode);
 	}
 
 
@@ -62,20 +93,20 @@ TSharedPtr<class SGraphNode> FJointGraphNodeSlateFactory::CreateNodeForGraphPane
 	
 	if (UJointEdGraphNode_Fragment* SubNode = Cast<UJointEdGraphNode_Fragment>(InNode))
 	{
-		TWeakPtr<SJointGraphNodeBase> Slate = SubNode->GetGraphNodeSlateForPanel(InGraphPanel);
+		const TSharedPtr<SGraphNode> Slate = JointGraphNodeSlateFactory::FindNode(SubNode, SJointTreeFragmentNode::StaticType(), InGraphPanel);
 		
-		if (Slate.IsValid()) return Slate.Pin();// If the subnode already has a slate for this graph panel, return it instead of creating a new one
+		if (Slate.IsValid()) return Slate;// If the subnode already has a slate for this graph panel, return it instead of creating a new one
 		
-		return SNew(SJointGraphNodeSubNodeBase, SubNode);
+		return JointGraphNodeSlateFactory::MakeSubNode(SubNode);
 	}
 	
 	if (UJointEdGraphNode* BaseNode = Cast<UJointEdGraphNode>(InNode))
 	{
-		TWeakPtr<SJointGraphNodeBase> Slate = BaseNode->GetGraphNodeSlateForPanel(InGraphPanel);
+		const TSharedPtr<SGraphNode> Slate = JointGraphNodeSlateFactory::FindNode(BaseNode, SJointTreeGraphNode::StaticType(), InGraphPanel);
 		
-		if (Slate.IsValid()) return Slate.Pin();// If the subnode already has a slate for this graph panel, return it instead of creating a new one
+		if (Slate.IsValid()) return Slate;// If the subnode already has a slate for this graph panel, return it instead of creating a new one
 		
-		return SNew(SJointGraphNodeBase, BaseNode);
+		return JointGraphNodeSlateFactory::MakeBaseNode(BaseNode);
 	}
 
 	return nullptr;

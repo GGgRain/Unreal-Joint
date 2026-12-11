@@ -1,6 +1,8 @@
 ﻿//Copyright 2022~2024 DevGrain. All Rights Reserved.
 
 #include "Node/JointEdGraphNode.h"
+#include "Editor/Text/JointTextSync.h"
+#include "GraphNode/JointTreeNodeStyle.h"
 
 #include "JointEdGraph.h"
 #include "JointEdGraphSchema.h"
@@ -20,6 +22,7 @@
 
 #include "ToolMenu.h"
 #include "Engine/Blueprint.h"
+#include "Misc/EngineVersionComparison.h"
 
 #include "EditorWidget/SJointGraphEditorActionMenu.h"
 #include "GraphNode/SJointGraphNodeBase.h"
@@ -1067,7 +1070,12 @@ void UJointEdGraphNode::DestroyNode()
 	//Mark the instance's outer to transient package, to make sure it will be GCed
 	if (UJointNodeBase* CastedNodeInstance = GetCastedNodeInstance())
 	{
-		CastedNodeInstance->Rename(nullptr, GetTransientPackage(),REN_DontCreateRedirectors | REN_ForceNoResetLoaders);
+		CastedNodeInstance->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors |
+#if UE_VERSION_OLDER_THAN(5, 8, 0)
+			REN_ForceNoResetLoaders);
+#else
+			REN_AllowPackageLinkerMismatch);
+#endif
 	}
 
 	//Propagate the action to the children nodes as well.
@@ -1704,6 +1712,7 @@ void UJointEdGraphNode::GrabNodeInstanceEdSettingData()
 	{
 		SlateDetailLevel = GetEdNodeSetting().DefaultEdSlateDetailLevel;
 		bIsNodeResizable = GetEdNodeSetting().bDefaultIsNodeResizeable;
+		bTreeCollapsed = GetEdTreeNodeSetting().bCollapsedByDefault;
 	}
 }
 
@@ -1932,6 +1941,21 @@ const FJointEdNodeSetting& UJointEdGraphNode::GetEdNodeSetting() const
 	return DefaultEdNodeSetting;
 }
 
+const FJointEdTreeNodeSetting& UJointEdGraphNode::GetEdTreeNodeSetting() const
+{
+	if (UJointNodeBase* Node = GetCastedNodeInstance())
+	{
+		return Node->EdTreeNodeSetting;
+	}
+
+	return DefaultEdTreeNodeSetting;
+}
+
+FLinearColor UJointEdGraphNode::GetTreeAccentColor() const
+{
+	return JointTreeNodeStyle::GetAccent(GetEdNodeSetting(), GetEdTreeNodeSetting());
+}
+
 void UJointEdGraphNode::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeContextMenuContext* Context) const
 {
 	AddContextMenuActions_Fragments(Menu, "Fragment", Context);
@@ -1992,14 +2016,9 @@ TSubclassOf<UJointNodeBase> UJointEdGraphNode::SupportedNodeClass()
 }
 
 
-FJointScriptLinkerFileEntry UJointEdGraphNode::GetExternalSourceEntry() const
+FJointNodeRecordInfo UJointEdGraphNode::GetNodeRecord(const bool bReadIfChanged) const
 {
-	return ExternalSourceEntry;
-}
-
-bool UJointEdGraphNode::IsLinkedWithExternalSource() const
-{
-	return !ExternalSourceEntry.IsNull();
+	return FJointTextSync::GetNodeRecord(GetJointManager(), NodeGuid, bReadIfChanged);
 }
 
 void UJointEdGraphNode::ModifyGraphNodeSlate(const TSharedPtr<SJointGraphNodeBase>& InGraphNodeSlate)
@@ -2091,6 +2110,15 @@ bool UJointEdGraphNode::CanHaveBreakpoint() const
 UObject* UJointEdGraphNode::GetNodeInstance() const
 {
 	return NodeInstance;
+}
+
+void UJointEdGraphNode::SetNodeInstanceGuid(const FGuid& NewGuid)
+{
+	if (UJointNodeBase* CastedNodeInstance = GetCastedNodeInstance())
+	{
+		CastedNodeInstance->Modify();
+		CastedNodeInstance->NodeGuid = NewGuid;
+	}
 }
 
 bool UJointEdGraphNode::CheckClassDataIsKnown()
@@ -2419,6 +2447,12 @@ void UJointEdGraphNode::CompileAndAttachNodeInstanceCompilationMessages()
 	if (!GetCastedNodeInstance()) return;
 
 	GetCastedNodeInstance()->OnCompileNode(NodeInstanceCompilationMessages);
+
+	if (GetCastedNodeInstance()->bUsePlayerControllerAsRPCFunctionCallspace)
+	{
+		NodeInstanceCompilationMessages.Add(FJointEdLogMessage(EJointEdMessageSeverity::Warning, LOCTEXT("PlayerControllerCallspaceDeprecated",
+			"Use Player Controller As RPC Function Callspace is deprecated and doesn't work with Iris. Use Send Message To Server and On Player Message instead.")));
+	}
 
 	for (const FJointEdLogMessage& NodeInstanceCompilationMessage : NodeInstanceCompilationMessages)
 	{

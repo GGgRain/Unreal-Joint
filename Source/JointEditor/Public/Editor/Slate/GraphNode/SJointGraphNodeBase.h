@@ -212,6 +212,12 @@ public:
 	 */
 	virtual void InitializeSlate();
 
+	/**
+	 * The size of the node's content as if the node had no fixed size: the size that fits it (FJointGraphArranger fits the fixed size
+	 * nodes to it). Measures the widget again, twice; the node keeps its size.
+	 */
+	FVector2D ComputeContentSize();
+
 public:
 	/**
 	 * Populate the basic slates that consists the graph node slate. This includes overlay widgets.
@@ -226,6 +232,12 @@ public:
 public:
 
 	virtual TSharedRef<SWidget> CreateNameBox();
+
+	/** Create the name of the node, which can be renamed in place, with an inline editable text style of FJointEditorStyle. */
+	TSharedRef<SWidget> CreateNameText(const FName& Style);
+
+	/** The tooltip of the name box: made when it is first shown, not for every node the panel makes (it describes the node class with markdown). */
+	TSharedPtr<IToolTip> GetNameBoxToolTip() const;
 
 	virtual TSharedRef<SWidget> CreateDissolvedSubNodeIndication();
 	
@@ -244,11 +256,6 @@ public:
 	
 	virtual TSharedRef<SWidget> PopulateSimpleDisplaySection();
 	
-public:
-	
-	virtual void OnVisibilityChangeModeForSimpleDisplayPropertyEnter();
-	virtual void OnVisibilityChangeModeForSimpleDisplayPropertyExit();
-
 public:
 	
 	virtual TSharedRef<SBorder> CreateNodeBody(const bool bSphere = false);
@@ -281,6 +288,17 @@ public:
 	virtual void PopulateSubNodeSlates();
 
 	/**
+	 * The direction PopulateSubNodeSlates lays the sub node slates and their insert points out in.
+	 * By default, the node's SubNodeBoxOrientation. The Tree style always lays them out vertically.
+	 */
+	virtual EOrientation GetSubNodeSlotOrientation() const;
+
+	/**
+	 * The horizontal alignment of each sub node slate in its slot on the sub node panel. Center by default; the Tree style fills the width.
+	 */
+	virtual EHorizontalAlignment GetSubNodeSlotHAlign() const;
+
+	/**
 	 * Assign sub node slates as this node's sub node slates.
 	 */
 	void AssignSubNode(const TSharedPtr<SGraphNode>& SubNodeWidget);
@@ -300,6 +318,45 @@ public:
 	 * Only the slates assigned on this array will be processed correctly as sub node slates.
 	 */
 	TArray< TSharedPtr<SGraphNode> > SubNodes;
+
+	/** The property rows of the Simple Property Display section, if it shows them (UJointEditorSettings::bUsePropertyRowsForSimpleDisplay). */
+	TSharedPtr<class SJointPropertyRows> GetPropertyRows() const { return PropertyRows.Pin(); }
+
+	/**
+	 * The tray of this node's property rows opened (true) or began to close (false). A ring of the node's accent closes in around the
+	 * node as the tray opens (0.35 s, expo out) and widens out as it fades (0.15 s), so it shows whose properties the tray has.
+	 */
+	void SetPropertyTrayFocus(bool bFocused);
+
+	/** The color of the ring, and of the outline of the tray: the node's accent (as the Tree style shows it). */
+	FLinearColor GetPropertyTrayFocusColor() const;
+
+	/** How far (0 to 1) the ring is shown. */
+	float GetPropertyTrayFocusAlpha() const { return TrayFocusAlpha; }
+
+	/** Paint the ring around the node where it was painted last (the tray layer does, over every node). */
+	void PaintPropertyTrayFocus(FSlateWindowElementList& OutDrawElements, int32 LayerId) const;
+
+protected:
+
+	/** The part of the node body that is not the node (its shadow): the ring goes around the rest. */
+	FMargin FocusRingInset;
+
+private:
+
+	TWeakPtr<class SJointPropertyRows> PropertyRows;
+
+	EActiveTimerReturnType UpdatePropertyTrayFocus(double InCurrentTime, float InDeltaTime);
+	TSharedPtr<class SJointGraphPanel> GetJointGraphPanel() const;
+
+	bool bTrayFocused = false;
+	float TrayFocusAlpha = 0.f;
+	float TrayFocusFrom = 0.f;
+	/** The time the ring has moved (the timer's deltas: the clocks of the timers and of the application can differ). */
+	float TrayFocusElapsed = 0.f;
+	TSharedPtr<FActiveTimerHandle> TrayFocusTimer;
+
+public:
 	
 public:
 
@@ -335,6 +392,15 @@ public:
 	 */
 	virtual bool IsSubNodeWidget() const;
 
+	/**
+	 * Whether this slate is of the Tree visual style. The editor nodes that add their own slates can make them for the style.
+	 * @see JointTreeNodeStyle
+	 */
+	virtual bool IsTreeStyle() const { return false; }
+
+	/** How far the pin boxes reach into the node from its sides: the Tree style puts its pins on the edge of the visible node, in its shadow's margin. */
+	virtual float GetPinBoxInset() const { return 0.f; }
+
 public:
 
 
@@ -368,7 +434,7 @@ protected:
 
 public:
 	
-	void GetNodeColorScheme(const bool bIsSelected, FLinearColor& NormalColor, FLinearColor& HoverColor, FLinearColor& OutlineNormalColor, FLinearColor& OutlineHoverColor) const;
+	virtual void GetNodeColorScheme(const bool bIsSelected, FLinearColor& NormalColor, FLinearColor& HoverColor, FLinearColor& OutlineNormalColor, FLinearColor& OutlineHoverColor) const;
 
 public:
 
@@ -407,6 +473,8 @@ public:
 	TSharedPtr<SBorder> NodeBody = nullptr;
 	
 	TSharedPtr<SHorizontalBox> NameBox = nullptr;
+
+	mutable TSharedPtr<SToolTip> NameBoxToolTip = nullptr;
 	
 	TSharedPtr<SHorizontalBox> DissolveIndicator = nullptr;
 	
@@ -548,6 +616,9 @@ public:
 	virtual void OnMouseEnter( const FGeometry& MyGeometry, const FPointerEvent& MouseEvent ) override;
 	
 	virtual void OnMouseLeave( const FPointerEvent& MouseEvent ) override;
+
+	/** Tell the Joint graph panel that the mouse entered or left this node (the property rows' tray). */
+	void NotifyPanelOfHover(bool bHovered);
 
 	virtual FReply OnMouseButtonUp( const FGeometry& SenderGeometry, const FPointerEvent& MouseEvent ) override;
 

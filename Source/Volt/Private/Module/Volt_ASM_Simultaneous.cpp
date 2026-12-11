@@ -79,3 +79,11 @@ bool UVolt_ASM_Simultaneous::IsActive()
 
 	return bShouldEndWhenAnyEnd ? false : EndCount < NumModule;
 }
+
+void UVolt_ASM_Simultaneous::GetVariableTypes(TArray<TSubclassOf<UVoltVariableBase>>& OutTypes) const
+{
+	for (const UVoltModuleItem* Module : Modules)
+	{
+		if (Module) Module->GetVariableTypes(OutTypes);
+	}
+}
