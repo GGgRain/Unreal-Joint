@@ -102,6 +102,8 @@ Joint is a powerful tool for game developers, designers. You can create complex 
 > [!NOTE]
 > Joint is a "General Purpose Modular Playback System" that can be used on the many range and system, so we expand its range with sub-plugins for each category.
 > And currently we support "Advanced Narrative System" extension in the form of **Joint Native**, and many others can come along, or you can make your own usage with the framework.
+>
+> Want to write Joint graphs as text, outside the engine? **Joint DSL** turns Joint into a scripting language, with a VS Code extension.
 
 Do you like the dialogue production of Animal Crossing, or the dialogue system of The Witcher 3? Or do you want to create your own unique dialogue system? Check out **Joint Native**.
 
@@ -117,6 +119,8 @@ There are some derivative projects that can be worked with Joint!
 
 Currently We provide **Joint Native**, an advanced tool designed to empower developers and storytellers to create highly customizable and dynamic narrative experiences. It supports a wide range of applications, from simple dialogues to complex, interactive storytelling systems inspired by games like Hogwarts Legacy or The Witcher 3. The system offers maximum control over participants, events, and the surrounding world, enabling intricate narrative designs.
 
+**Joint DSL** (MIT License) is a scripting language for Joint. Write dialogue and other Joint graphs as short, readable scripts in any text editor, outside the engine, and each Joint Manager stays in sync with its file. Any plugin built on Joint can add its own vocabulary to it, and [Joint DSL for VS Code](https://github.com/GGgRain/JointDslVSCode) checks your scripts as you type and draws their graphs beside the text.
+
 Also, We also provide **Volt** plugin (MIT License), Unreal Slate Architecture Animation Framework, that was originally developed as a part of Joint to provide cool editor animation and interactions. If you have interest, please take a look into it.
 
 <p align="center">
@@ -125,6 +129,9 @@ Also, We also provide **Volt** plugin (MIT License), Unreal Slate Architecture A
   </a>
   <a href="https://github.com/GGgRain/Unreal-Volt" target="_blank">
     <img src="https://github.com/user-attachments/assets/4246bd04-175f-4f7a-b971-e9a6f9a61a20" height="300" alt="Volt Logo">
+  </a>
+  <a href="https://github.com/GGgRain/Unreal-Joint-DSL" target="_blank">
+    <img src="https://raw.githubusercontent.com/GGgRain/Unreal-Joint-DSL/main/Docs/Images/Banner.png" height="300" alt="Joint DSL Logo">
   </a>
   <a href="https://discord.gg/DzNFax2aBS" target="_blank">
     <img src="https://github.com/user-attachments/assets/5ef181ae-c491-4403-a864-7dbb7d16740f" height="300" alt="More">
@@ -200,7 +207,15 @@ It allows you to dynamically control the total playback length and timing of ele
 
 https://github.com/user-attachments/assets/5d861681-26c1-4696-95d7-25dbf227d936
 
-### 5. PERFECT QOL Features
+### 5. Work on Joint Outside the Engine, With Joint DSL
+
+Joint Managers can be linked to text files and follow them (Joint File Links). With [Joint DSL](https://github.com/GGgRain/Unreal-Joint-DSL), writers and designers write dialogue as scripts in any text editor, check them as they type, and merge them like code, without opening Unreal. Coding agents can read and write the same scripts too.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/GGgRain/JointDslVSCode/main/media/screenshot.png" alt="A Joint DSL script and its graph view in VS Code">
+</p>
+
+### 6. PERFECT QOL Features
 
 Joint provides a bunch of cool editor features that provides the perfect editing experiences that can boost your productivity and stoping you from banging your head against a wall!
 
